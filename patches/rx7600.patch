@@ -84,7 +84,7 @@ index 175eb1c..6c05085 100644
      value
          .parse::<NonZeroUsize>()
 diff --git a/crates/victory-gpu/src/cores.rs b/crates/victory-gpu/src/cores.rs
-index f90970b..ed61198 100644
+index f90970b..94e16a4 100644
 --- a/crates/victory-gpu/src/cores.rs
 +++ b/crates/victory-gpu/src/cores.rs
 @@ -258,8 +258,10 @@ pub(crate) fn settle() {
@@ -115,6 +115,19 @@ index f90970b..ed61198 100644
      // SAFETY: our own thread; the handle stays open.
      let thread = unsafe { OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
      if thread.is_null() {
+@@ -333,7 +336,11 @@ fn ask(what: &str, from: u32) {
+     }
+     ASKED.lock().unwrap_or_else(|e| e.into_inner()).push((thread as usize, part_of(what)));
+     settle();
+-    tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
++    if fast.is_empty() {
++        tracing::info!(what, of, "the processors are all alike: the thread is told its priority only (VICTORY_LANE_PRIORITY)");
++    } else {
++        tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
++    }
+ }
+ 
+ /// Whether the title's threads run on any processor (`VICTORY_TITLE_FREE=1`;
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
 index bddd385..e3d301e 100644
 --- a/crates/victory-gpu/src/host.rs
@@ -518,7 +531,7 @@ index 345b30c..abf9326 100644
          dealloc(
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..6be3054
+index 0000000..8038ac6
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
 @@ -0,0 +1,68 @@
@@ -548,7 +561,7 @@ index 0000000..6be3054
 +#   being the limit), VICTORY_JOIN_BARRIERS_MORE (3-5 ms a frame slower).
 +# - Not set, no gain in a run of their own: VICTORY_LIST_PARK=1 (allocators given back at a reset:
 +#   it works, 173 spare for 1,400 lists, and the memory shared with the card stays 5.85 GB;
-+#   play-20261201-212207) and VICTORY_CARD_WINDOWS_MB=1536 with VICTORY_VRAM_TARGET_PERCENT=62
++#   play-20261201-212215) and VICTORY_CARD_WINDOWS_MB=1536 with VICTORY_VRAM_TARGET_PERCENT=62
 +#   (the card's memory at 98 %, copies in the card's memory 10.7 ms of the submitting thread
 +#   instead of 7.0, 12-13.5 fps; play-20261201-212625).
 +param(
@@ -577,14 +590,14 @@ index 0000000..6be3054
 +    # (lighting, hair, particles 4, volumetrics and water 7) showed no further gain.
 +    VICTORY_TITLE_QUALITY     = 'globalIlluminationQuality=2,lightingQuality=2,ambientLightingQuality=2,hairQuality=2,particleQuality=2,volumetricsQuality=5,waterQuality=5,scatteringVolumeQuality=2'
 +    # Fewer tests around the console's legacy products (docs/card-time.md). The card 77-84 % busy
-+    # where it was 92-99 % (play-20261201-212207); the frame rate the same, the submitting thread
++    # where it was 92-99 % (play-20261201-212215); the frame rate the same, the submitting thread
 +    # being the limit then. It is another set of translations: -Shaders and -WarmAll through this
 +    # script make them.
 +    VICTORY_LEGACY_MUL        = 'data'
 +    # Blocks of 1 MiB and more from the title's default allocator are write-watched memory
 +    # (victory-hle xmem.rs): the submitting thread 56-59 ms where it was 66-71, refreshes 13.9 ms
 +    # for 22.8, copies in the card's memory 2.4 ms for 7.0, 14.4-15.5 fps for 13.2
-+    # (play-20261201-213614 against 212207, the same place).
++    # (play-20261201-213614 against 212215, the same place).
 +    VICTORY_ALLOC_WATCHED_KB  = '1024'
 +}
 +foreach ($k in $More.Keys) { $pc[$k] = $More[$k] }

@@ -234,7 +234,7 @@ Diag build of `base/` at 925ac0a plus our changes. Logs are in `%LOCALAPPDATA%\r
 | 11 (204336) | Quality levels one step under Series S | **14.5–15.5 fps**, 32,000 list calls a frame, card 93–99 % busy |
 | 13 (210150) | Lowest levels that boot; `VICTORY_JOIN_BARRIERS_MORE` swapped | 13.5–14 fps at 5,200 draws: no further gain. The switch costs 3–5 ms a frame |
 
-| 14 (212207) | `VICTORY_LEGACY_MUL=data` shaders; `VICTORY_LIST_PARK=1` (new: a list gives its allocator back at a reset, `host/rec.rs`) | 13.2 fps at 4,700 draws. Card 77–84 % busy (was 92–99 %): the submit thread (66–71 ms) is the limit again. Parking works (173 spare allocators for 1,400 lists) but shared memory stays 5.85 GB: plan item 5 gives nothing |
+| 14 (212215) | `VICTORY_LEGACY_MUL=data` shaders; `VICTORY_LIST_PARK=1` (new: a list gives its allocator back at a reset, `host/rec.rs`) | 13.2 fps at 4,700 draws. Card 77–84 % busy (was 92–99 %): the submit thread (66–71 ms) is the limit again. Parking works (173 spare allocators for 1,400 lists) but shared memory stays 5.85 GB: plan item 5 gives nothing |
 | 15 (212625) | Windows in card memory: `VICTORY_CARD_WINDOWS_MB=1536`, `VICTORY_VRAM_TARGET_PERCENT=62`, `VICTORY_TEXTURE_ROOM_PERCENT=70`, `VICTORY_POOL_EVACUATE=1` | 12–13.5 fps. Card memory 98 %, card copies 10.7 ms of the submit thread (was 7.0): plan item 4 costs more than it gives |
 
 | 16 (213614) | `VICTORY_ALLOC_WATCHED_KB=1024` (new: blocks of 1 MiB and more from `XMemAllocDefault` are write-watched memory below 2^40, `victory-hle` `xmem.rs`) | **Submit thread 56–59 ms (was 66–71)**, refreshes 13.9 ms (22.8), card copies 2.4 ms (7.0), 14.4–15.5 fps at 4,600 draws. A 21 MB committed buffer in host-heap memory had been compared whole 2.1 times a frame (11.7 ms) |
