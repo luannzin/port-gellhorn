@@ -98,7 +98,6 @@ Found on 2026-12-01 and 2026-12-02, each from the log or the pictures of a run. 
 | What limits the cutscene | Unknown | The processor: the card idles 20 to 60 ms a frame while textures load |
 | Small textures each take 64 KiB of the card's memory | 6,606 MB of the card in use in the cell, 92 % of its budget | 5,370 MB, 72 %, with `VICTORY_POOL_SMALL=1`. One run, right pictures; not the default yet |
 | How fast the PC and the card exchange data | Unknown | 6.9 GB a second, all that PCIe 3.0 x8 gives. Inside the card 89 to 129 |
-
 | The card reads 3 GB of the game's memory out of the PC's RAM | 51 ms of the card a frame in the cell | 45 ms with 1 GB of it on the card (`VICTORY_CARD_WINDOWS_MB=1024`), 44 with 2 GB. One run each; not the default yet |
 
 The last two go together: packing the small textures makes the room, and the game's memory fills it.
