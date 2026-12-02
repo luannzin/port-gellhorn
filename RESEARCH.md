@@ -491,6 +491,34 @@ into the plan below. Tags: measured, from code, inferred.
 | 9 | The step ceiling raised | Ends the 6 % slow motion above 66.7 ms a frame | A 100 ms ceiling, timers logged |
 | 10 | Cutscene sound | Not heard yet. If its pace tracks the frames over 66.7 ms, item 9 is its fix | Compare per window in the logs; otherwise a core of its own for the mixer |
 
+### Plan state (2026-12-02, 02:40)
+
+No plan run reached the world. Three unattended boots (021203, 021718, 022038) stopped at
+Rockstar's terms and privacy screen. The keys sent by `VICTORY_KEYS` changed only a checkbox there;
+nothing was confirmed, and accepting is the owner's to do.
+
+| # | State |
+|---|---|
+| 2 | Code ready: `pipeline.rs` logs each builder pipeline's program in diagnostics builds |
+| 3 | No DIMMs. The page file is fixed at 32,768 MB since the reboot at 01:57 |
+| 5 | Code ready: `VICTORY_FRAMEGEN_ASYNC=1` gives frame generation the async flag and allows it; `VICTORY_AB` can swap it, and each swap makes the context again |
+| 10 | Dropped: the owner listened to the cutscene and called the sound good |
+| others | Not started |
+
+Also added: the submit thread's line says how much of its time is presenting
+(`queue/behind.rs`), so a limiter's wait no longer reads as work; `VICTORY_ANISOTROPY=2` to `16`
+(`sampler.rs`), off, for plain trilinear samplers with wrapped addresses, not those written in
+shader code.
+
+**Save reads** (measured, code, one part inferred). Runs 003320 and 005820 each logged the `Player`
+container failing three times with "os error 32", and 011800 three times with "no save version has
+a readable manifest". `current` in `xgamesave.rs` deleted older versions with `?`, so one it could
+not delete cost the read. Inferred: that was the first error, since the container holds `v12` and an
+empty `v5` emptied at 23:41:51. Deleting is now best effort, with a test that holds a file of the
+leftover open. The second error is not explained: `v12` has its manifest. Whether a failed read
+restarts the prologue or brings the terms screen back is not known; the three boots stopped before
+any save read.
+
 ### What this PC can't reach
 
 - **Ray-traced light and shadows.** 20 to 29 ms of the card on an RX 7900 XTX or 9070 XT and

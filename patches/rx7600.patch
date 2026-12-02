@@ -426,10 +426,57 @@ index f90970b..94e16a4 100644
  
  /// Whether the title's threads run on any processor (`VICTORY_TITLE_FREE=1`;
 diff --git a/crates/victory-gpu/src/framegen.rs b/crates/victory-gpu/src/framegen.rs
-index e381c9c..361cd10 100644
+index e381c9c..8ab0e3d 100644
 --- a/crates/victory-gpu/src/framegen.rs
 +++ b/crates/victory-gpu/src/framegen.rs
-@@ -1457,19 +1457,40 @@ impl Swap {
+@@ -89,6 +89,7 @@ mod ffi {
+     pub const SWAPCHAIN_DX12_VERSION: u32 = 4 << 22;
+ 
+     // Creation flags of frame generation (bits 1 to 4 are the upscaler's).
++    pub const ASYNC_WORKLOADS: u32 = 1 << 0;
+     pub const DISPLAY_RESOLUTION_MOTION_VECTORS: u32 = 1 << 1;
+     pub const MOTION_VECTORS_JITTER_CANCELLATION: u32 = 1 << 2;
+     pub const DEPTH_INVERTED: u32 = 1 << 3;
+@@ -568,6 +569,18 @@ fn surface_format(format: DXGI_FORMAT) -> Option<u32> {
+     })
+ }
+ 
++/// `VICTORY_FRAMEGEN_ASYNC` (default `0`): `1` lets the generation run on a
++/// compute queue beside the title's own work, instead of on the presenting
++/// thread's queue.
++fn async_on() -> bool {
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = crate::ab::pick("VICTORY_FRAMEGEN_ASYNC") {
++        return on;
++    }
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_FRAMEGEN_ASYNC").is_some_and(|v| v == "1"))
++}
++
+ /// Frame generation's creation flags from the upscaler's (the same bits for
+ /// motion vectors at display resolution, jitter cancellation, inverted and
+ /// infinite depth) and the swap chain's format (scRGB is HDR).
+@@ -581,7 +594,9 @@ fn create_flags(upscaler: u32, format: DXGI_FORMAT) -> u32 {
+     } else {
+         0
+     };
+-    (upscaler & shared) | hdr
++    // (Another answer makes another context: the flags are in its key.)
++    let async_workloads = if async_on() { ffi::ASYNC_WORKLOADS } else { 0 };
++    (upscaler & shared) | hdr | async_workloads
+ }
+ 
+ /// What a frame generation context is made for.
+@@ -996,7 +1011,7 @@ fn configuration(
+         generate: Some(generate),
+         generate_context: context,
+         enabled,
+-        allow_async: false,
++        allow_async: enabled && async_on(),
+         hudless: Resource::EMPTY,
+         flags: debug_flags(),
+         only_generated: false,
+@@ -1457,19 +1472,40 @@ impl Swap {
          at: Option<(u32, u32)>,
          buffer: (u32, u32),
          format: DXGI_FORMAT,
@@ -476,7 +523,7 @@ index e381c9c..361cd10 100644
          };
          if self
              .hudless_full
-@@ -1489,11 +1510,13 @@ impl Swap {
+@@ -1489,11 +1525,13 @@ impl Swap {
          // SAFETY: an open list; our two textures, the title's copy kept in
          // the common state between uses and ours in `read`.
          unsafe {
@@ -495,7 +542,7 @@ index e381c9c..361cd10 100644
              match at {
                  Some((x, y)) => {
                      // Black around the picture, as the buffer has it.
-@@ -1537,14 +1560,14 @@ impl Swap {
+@@ -1537,14 +1575,14 @@ impl Swap {
                      l.CopyResource(full, &title);
                  }
              }
@@ -801,6 +848,82 @@ index 20b46e7..8fff259 100644
      let [asked, made, folded] = [0, 1, 2].map(|i| STATS[i].swap(0, Relaxed) as f64 / frames);
      if asked > 0.0 {
          tracing::info!(
+diff --git a/crates/victory-gpu/src/pipeline.rs b/crates/victory-gpu/src/pipeline.rs
+index c5b7273..cfd024d 100644
+--- a/crates/victory-gpu/src/pipeline.rs
++++ b/crates/victory-gpu/src/pipeline.rs
+@@ -632,6 +632,8 @@ fn hand_out(
+     let builder = of_builder(&shaders);
+     #[cfg(windows)]
+     if builder {
++        #[cfg(feature = "diagnostics")]
++        tracing::info!(program = shaders[0].program_name(), "a pipeline counted as a stage of the structure builder (VICTORY_BVH_BUILDER)");
+         // Another stage: the group is looked at again at its next dispatch.
+         let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+         b.pipelines.push(host.clone());
+diff --git a/crates/victory-gpu/src/queue/behind.rs b/crates/victory-gpu/src/queue/behind.rs
+index 866c241..31c4bdd 100644
+--- a/crates/victory-gpu/src/queue/behind.rs
++++ b/crates/victory-gpu/src/queue/behind.rs
+@@ -959,6 +959,7 @@ impl Work for Job {
+ 
+     fn go(self, forced: bool) {
+         let began = Instant::now();
++        let presents = matches!(self, Job::Present(..));
+         let _doing = crate::timeline::span(match self {
+             Job::Run(..) => "the line: a submission",
+             Job::Joined(..) => "the line: submissions joined",
+@@ -1025,7 +1026,11 @@ impl Work for Job {
+         }
+         // (The mark was this submission's alone.)
+         crate::port_journal::set_mark(0);
+-        STATS[BUSY].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
++        let spent = began.elapsed().as_micros() as u64;
++        STATS[BUSY].fetch_add(spent, Relaxed);
++        if presents {
++            STATS[PRESENTING].fetch_add(spent, Relaxed);
++        }
+     }
+ }
+ 
+@@ -1045,8 +1050,9 @@ static QUEUED: AtomicU64 = AtomicU64::new(0);
+ /// times they found things in it (the sum of their numbers) and the most; what
+ /// threads of the title waited, in microseconds, for room in the line, at a
+ /// present, and for a drain, and the drains; what our thread worked; waits
+-/// not met at a present.
+-static STATS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
++/// not met at a present; parts prepared together; of what our thread worked,
++/// its presents (a limiter or frame generation blocks there).
++static STATS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+ const RUNS: usize = 0;
+ const PRESENTS: usize = 1;
+ const DEPTH: usize = 2;
+@@ -1059,6 +1065,8 @@ const BUSY: usize = 8;
+ const FORCED: usize = 9;
+ /// Parts prepared together with the one before them.
+ const JOINED: usize = 10;
++/// [`BUSY`]'s time of the presents.
++const PRESENTING: usize = 11;
+ 
+ /// Since the last frame-rate line, with [`crate::host::joins`]: what ended
+ /// the taking along behind a submission (each prepared pass ends at one).
+@@ -1401,7 +1409,7 @@ pub(super) fn line(frames: f64) {
+     let ms = |i: usize| s[i] / 1000.0 / frames;
+     tracing::info!(
+         "submissions prepared by a thread of ours, per frame (VICTORY_ASYNC_SUBMIT): {:.1} in {:.1} presents, {:.1} in the line \
+-         when one was added (at most {:.0}); that thread worked {:.1} ms; threads of the title waited {:.1} ms for room in the \
++         when one was added (at most {:.0}); that thread worked {:.1} ms ({:.1} of it presenting); threads of the title waited {:.1} ms for room in the \
+          line, {:.1} ms at presents, {:.1} ms in {:.1} drains; waits not met at a present {:.2}; {:.1} of the \
+          submissions were prepared together with the one before them (VICTORY_JOIN_PARTS)",
+         s[RUNS] / frames,
+@@ -1409,6 +1417,7 @@ pub(super) fn line(frames: f64) {
+         s[DEPTH] / s[RUNS].max(1.0),
+         s[DEEPEST],
+         ms(BUSY),
++        ms(PRESENTING),
+         ms(ROOM),
+         ms(AT_PRESENT),
+         ms(DRAINING),
 diff --git a/crates/victory-gpu/src/replay/hook.rs b/crates/victory-gpu/src/replay/hook.rs
 index e18c3c3..8f7e504 100644
 --- a/crates/victory-gpu/src/replay/hook.rs
@@ -865,6 +988,92 @@ index 7adc6e0..b89ba21 100644
          if let Some((_, state)) = of(this) {
              let mut inner = lock(&state.inner);
              let bytes = std::mem::take(&mut inner.bytes);
+diff --git a/crates/victory-gpu/src/sampler.rs b/crates/victory-gpu/src/sampler.rs
+index 43c5f70..52f6fb6 100644
+--- a/crates/victory-gpu/src/sampler.rs
++++ b/crates/victory-gpu/src/sampler.rs
+@@ -26,10 +26,21 @@ struct Fields {
+     border: [f32; 4],
+ }
+ 
++/// `VICTORY_ANISOTROPY=<2 to 16>`: samplers the title made plain trilinear with
++/// wrapped addresses (its material textures) read with that many anisotropic
++/// samples. Off. Samplers written in shader code are not changed.
++fn forced_anisotropy() -> Option<u32> {
++    static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
++    *N.get_or_init(|| std::env::var("VICTORY_ANISOTROPY").ok()?.trim().parse::<u32>().ok().filter(|n| (2..=16).contains(n)))
++}
++
+ impl Fields {
+     fn host(&self) -> D3D12_SAMPLER_DESC {
++        self.host_with(forced_anisotropy())
++    }
++
++    fn host_with(&self, forced: Option<u32>) -> D3D12_SAMPLER_DESC {
+         let linear = |f: u32| u32::from(f == 1 || f == 3);
+-        let aniso = self.mag >= 2 || self.min >= 2;
+         // The console compares when the instruction says so, with the
+         // sampler's function; the host needs a comparison sampler for that.
+         // A sampler given a real test (less ... greater-or-equal) is one;
+@@ -37,6 +48,12 @@ impl Fields {
+         const LESS: u32 = 2;
+         const GREATER_EQUAL: u32 = 7;
+         let compares = (LESS..=GREATER_EQUAL).contains(&self.compare);
++        let forced = forced.filter(|_| {
++            (self.mag, self.min, self.mip, self.mode) == (1, 1, 2, 0)
++                && self.address[..2] == [1, 1]
++                && !compares
++        });
++        let aniso = forced.is_some() || self.mag >= 2 || self.min >= 2;
+         let reduction = match self.mode {
+             1 => 2,
+             2 => 3,
+@@ -65,10 +82,10 @@ impl Fields {
+                 self.bias
+                     .clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
+             },
+-            MaxAnisotropy: if aniso {
+-                self.anisotropy.clamp(1, 16)
+-            } else {
+-                1
++            MaxAnisotropy: match forced {
++                Some(n) => n,
++                None if aniso => self.anisotropy.clamp(1, 16),
++                None => 1,
+             },
+             ComparisonFunc: if reduction == 1 {
+                 D3D12_COMPARISON_FUNC(self.compare as i32)
+@@ -200,6 +217,30 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn forced_anisotropy_takes_material_samplers_only() {
++        let material = Fields {
++            mag: 1,
++            min: 1,
++            mip: 2,
++            mode: 0,
++            address: [1; 3],
++            anisotropy: 0,
++            compare: 0,
++            min_lod: 0.0,
++            max_lod: 8.0,
++            bias: 0.0,
++            border: [0.0; 4],
++        };
++        let filter = |f: Fields| f.host_with(Some(8)).Filter.0;
++        assert_eq!((filter(material), material.host_with(Some(8)).MaxAnisotropy), (0x55, 8));
++        assert_eq!(material.host_with(None).MaxAnisotropy, 1);
++        // Clamped (a screen or shadow texture), comparing, point minified.
++        assert_eq!(filter(Fields { address: [3, 1, 1], ..material }), 0x15);
++        assert_eq!(filter(Fields { compare: 4, ..material }), 0x95);
++        assert_eq!(filter(Fields { min: 0, ..material }), 0x5);
++    }
++
+     #[test]
+     fn bias_address_and_comparison_stay_in_host_bounds() {
+         let mut w = [0u32; 27];
 diff --git a/crates/victory-hle/Cargo.toml b/crates/victory-hle/Cargo.toml
 index 538a849..31cc1fd 100644
 --- a/crates/victory-hle/Cargo.toml
@@ -1602,6 +1811,65 @@ index 39e1719..bb95c21 100644
  pub(crate) fn module() -> HleModule {
      HleModule {
          name: "dsp",
+diff --git a/crates/victory-hle/src/modules/xgamesave.rs b/crates/victory-hle/src/modules/xgamesave.rs
+index 29db201..c921391 100644
+--- a/crates/victory-hle/src/modules/xgamesave.rs
++++ b/crates/victory-hle/src/modules/xgamesave.rs
+@@ -205,7 +205,8 @@ fn load(dir: &Path) -> std::io::Result<Option<(String, String, Vec<String>)>> {
+ /// The container's newest readable committed version, if any. Removes what
+ /// a crash left: unfinished versions, and versions older than that one.
+ /// An unreadable newer folder (a stray, or a broken manifest) is neither
+-/// taken nor removed, and never costs the version below it.
++/// taken nor removed, and never costs the version below it. A leftover that
++/// cannot be removed now (another program has it open) waits for the next call.
+ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
+     let mut committed = Vec::new();
+     let mut highest = 0;
+@@ -213,7 +214,7 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
+         let file = entry.file_name();
+         let file = file.to_string_lossy();
+         if file.ends_with(".new") {
+-            std::fs::remove_dir_all(entry.path())?;
++            let _ = std::fs::remove_dir_all(entry.path());
+         } else if let Some(n) = version_number(&file) {
+             highest = highest.max(n);
+             if entry.file_type().is_ok_and(|t| t.is_dir()) {
+@@ -231,7 +232,7 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
+             continue;
+         };
+         for old in &committed[at + 1..] {
+-            std::fs::remove_dir_all(dir.join(format!("v{old}")))?;
++            let _ = std::fs::remove_dir_all(dir.join(format!("v{old}")));
+         }
+         return Ok(Some(Version {
+             dir: version,
+@@ -1474,6 +1475,26 @@ mod tests {
+         }
+     }
+ 
++    /// A leftover another program has open cannot be removed; the save reads.
++    #[cfg(windows)]
++    #[test]
++    fn a_leftover_in_use_does_not_cost_the_save() {
++        use std::os::windows::fs::OpenOptionsExt;
++        let dir = tempfile::tempdir().unwrap();
++        let root = dir.path();
++        assert_eq!(update(root, "one", &[("a", Some("a"))]), S_OK);
++        assert_eq!(update(root, "two", &[("a", Some("a"))]), S_OK);
++        let slot = container_dir(root, "Slot");
++        for leftover in ["v1", "v3.new"] {
++            std::fs::create_dir(slot.join(leftover)).unwrap();
++            let file = slot.join(leftover).join("0");
++            std::fs::write(&file, b"old").unwrap();
++            let _open = std::fs::File::options().read(true).share_mode(0).open(&file).unwrap();
++            assert_eq!(state(root).unwrap().0, "two", "{leftover}");
++            assert!(file.exists(), "{leftover}");
++        }
++    }
++
+     /// With no readable version at all, reads and updates fail and nothing
+     /// is removed.
+     #[test]
 diff --git a/crates/victory-hle/src/modules/xmem.rs b/crates/victory-hle/src/modules/xmem.rs
 index 345b30c..abf9326 100644
 --- a/crates/victory-hle/src/modules/xmem.rs

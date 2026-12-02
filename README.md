@@ -100,7 +100,8 @@ From `base\`, in this order. The game stays closed for the first two.
   option of `play.ps1` passes through, and `-More @{ NAME = 'value' }` wins over the script.
 
 Close the browser and anything else that holds memory first. With 12.5 GB free the game fits, and
-with less Windows starts paging.
+with less Windows starts paging. The page file here is fixed at 32 GB since 2026-12-02; no run has
+measured what that changes.
 
 ## How it works
 
@@ -118,8 +119,8 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Twenty files of ReVIctory changed or added, 1,175 lines added and 174 taken out, with ReVIctory
-PR #11 (frame generation on Series S) applied. In the order they mattered:
+Twenty-four files of ReVIctory changed or added, 1,277 lines added and 188 taken out, with
+ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
   `D3D12SDKPath`, and `build.rs` copies `D3D12Core.dll` beside it. Windows 10's own runtime stops
@@ -145,6 +146,16 @@ PR #11 (frame generation on Series S) applied. In the order they mattered:
 - **The light stand-in's bounds without its light** (`VICTORY_AMBIENT=bounds`, `ambient.rs`), and
   in diagnostics builds `VICTORY_AB` can swap `VICTORY_AMBIENT` and `VICTORY_AMBIENT_ALPHA`, and
   frames captured with `VICTORY_CAPTURE` carry the switches in their names.
+- **A save that reads when an old version of it can't be deleted** (`xgamesave.rs`). ReVIctory
+  deletes older versions as it reads, and one that was in use failed the whole read. Two runs here
+  failed to read the player's save three times each with "os error 32", most likely from this: an
+  empty folder of an old version is still there. It now stays for the next read, and a test covers
+  it. Not run in the game yet. A third run failed with another error, not explained.
+- **Two switches not measured yet, both off**: `VICTORY_FRAMEGEN_ASYNC=1` lets frame generation
+  use a compute queue, and `VICTORY_ANISOTROPY=2` to `16` filters the game's plain wrapped
+  textures anisotropically.
+- **More in the log**: how much of the submit thread's time is presenting, and in diagnostics
+  builds the names of the pipelines counted as the structure builder's.
 
 ## What didn't work
 
@@ -185,7 +196,7 @@ reacts at the rendered rate.
   decoded the Opus packets it queues, and at 95 % busy the sound ran at 70 % of real time. The
   decoding now runs on a thread of its own (`VICTORY_APU_ASYNC`, on; `0` turns it off). Swapped
   every 20 s through the prologue's cutscene, the sound ran at 97 to 100 % of real time with it
-  and at 68 to 97 % without. Not heard by a person yet.
+  and at 68 to 97 % without. The owner listened to the cutscene with it on and called it good.
 - **Light and air** had soft bright halos around lamp-lit faces and a bright haze in rooms. The
   title ray traces its indirect light in its own compute shaders, ReVIctory's builder for their
   structures is off (it cost some 40 ms a frame on an RX 7900 XTX), so every ray misses and
