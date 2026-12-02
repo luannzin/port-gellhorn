@@ -1,4 +1,6 @@
-# revictory-rx7600
+# Port Gellhorn
+
+*Leonida's forgotten town, and this PC port: GTA VI on the hardware nobody planned for.*
 
 [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) on a PC far below what it asks for: a
 Radeon RX 7600 with 8 GB, a 14-core Xeon E5-2680 v4 from 2016 and 16 GB of RAM, on Windows 10.
@@ -70,8 +72,8 @@ It needs git, [rustup](https://rustup.rs) and the Visual Studio Build Tools with
 development with C++*.
 
 ```powershell
-git clone https://github.com/luannzin/revictory-rx7600
-cd revictory-rx7600
+git clone https://github.com/luannzin/port-gellhorn
+cd port-gellhorn
 .\setup.ps1 -Game 'D:\path\to\the\folder\with\game_scarlett_master.exe'
 ```
 
