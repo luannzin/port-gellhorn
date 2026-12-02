@@ -258,7 +258,7 @@ index 175eb1c..6c05085 100644
      value
          .parse::<NonZeroUsize>()
 diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
-index 068b660..1eb29c0 100644
+index 068b660..1035b16 100644
 --- a/apps/victory/src/run.rs
 +++ b/apps/victory/src/run.rs
 @@ -51,12 +51,12 @@ fn use_fsr(
@@ -302,7 +302,7 @@ index 068b660..1eb29c0 100644
      unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
      cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
  }
-@@ -307,6 +314,14 @@ pub fn run(
+@@ -307,6 +314,16 @@ pub fn run(
              None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
          }
      }
@@ -313,10 +313,21 @@ index 068b660..1eb29c0 100644
 +        let size = image.info().size_of_image as usize;
 +        // SAFETY: the image stays mapped and nothing of it has run yet.
 +        unsafe { victory_loader::frame_rate::raise_longest_step(image.base(), size) };
++        // SAFETY: the image stays mapped for the run.
++        unsafe { victory_loader::detail::hold_asked(image.base(), size) };
 +    }
      // The title's per-frame constant ring (VICTORY_TITLE_CBV_ALIGN,
      // VICTORY_TITLE_RING_PAGES; each off without it): constant buffers on
      // 256 bytes, a bigger ring.
+@@ -437,7 +454,7 @@ pub fn run(
+ #[cfg(all(windows, feature = "diagnostics"))]
+ fn diagnostics(image: &victory_loader::LoadedImage, cfg: &victory_core::Config) {
+     victory_loader::dump_stacks_on_schedule();
+-    victory_loader::profile_on_schedule(victory_hle::frame_phase);
++    victory_loader::profile_on_schedule(victory_hle::frame_phase, victory_hle::symbol);
+     victory_hle::modules::audio::capture::start();
+     watch(image.base(), image.info().size_of_image as usize);
+     timers(image.base(), image.info().size_of_image as usize);
 diff --git a/crates/victory-gpu/src/ambient.rs b/crates/victory-gpu/src/ambient.rs
 index 20533c7..b68345d 100644
 --- a/crates/victory-gpu/src/ambient.rs
@@ -441,57 +452,10 @@ index f90970b..94e16a4 100644
  
  /// Whether the title's threads run on any processor (`VICTORY_TITLE_FREE=1`;
 diff --git a/crates/victory-gpu/src/framegen.rs b/crates/victory-gpu/src/framegen.rs
-index e381c9c..8ab0e3d 100644
+index e381c9c..361cd10 100644
 --- a/crates/victory-gpu/src/framegen.rs
 +++ b/crates/victory-gpu/src/framegen.rs
-@@ -89,6 +89,7 @@ mod ffi {
-     pub const SWAPCHAIN_DX12_VERSION: u32 = 4 << 22;
- 
-     // Creation flags of frame generation (bits 1 to 4 are the upscaler's).
-+    pub const ASYNC_WORKLOADS: u32 = 1 << 0;
-     pub const DISPLAY_RESOLUTION_MOTION_VECTORS: u32 = 1 << 1;
-     pub const MOTION_VECTORS_JITTER_CANCELLATION: u32 = 1 << 2;
-     pub const DEPTH_INVERTED: u32 = 1 << 3;
-@@ -568,6 +569,18 @@ fn surface_format(format: DXGI_FORMAT) -> Option<u32> {
-     })
- }
- 
-+/// `VICTORY_FRAMEGEN_ASYNC` (default `0`): `1` lets the generation run on a
-+/// compute queue beside the title's own work, instead of on the presenting
-+/// thread's queue.
-+fn async_on() -> bool {
-+    #[cfg(feature = "diagnostics")]
-+    if let Some(on) = crate::ab::pick("VICTORY_FRAMEGEN_ASYNC") {
-+        return on;
-+    }
-+    static ON: OnceLock<bool> = OnceLock::new();
-+    *ON.get_or_init(|| std::env::var_os("VICTORY_FRAMEGEN_ASYNC").is_some_and(|v| v == "1"))
-+}
-+
- /// Frame generation's creation flags from the upscaler's (the same bits for
- /// motion vectors at display resolution, jitter cancellation, inverted and
- /// infinite depth) and the swap chain's format (scRGB is HDR).
-@@ -581,7 +594,9 @@ fn create_flags(upscaler: u32, format: DXGI_FORMAT) -> u32 {
-     } else {
-         0
-     };
--    (upscaler & shared) | hdr
-+    // (Another answer makes another context: the flags are in its key.)
-+    let async_workloads = if async_on() { ffi::ASYNC_WORKLOADS } else { 0 };
-+    (upscaler & shared) | hdr | async_workloads
- }
- 
- /// What a frame generation context is made for.
-@@ -996,7 +1011,7 @@ fn configuration(
-         generate: Some(generate),
-         generate_context: context,
-         enabled,
--        allow_async: false,
-+        allow_async: enabled && async_on(),
-         hudless: Resource::EMPTY,
-         flags: debug_flags(),
-         only_generated: false,
-@@ -1457,19 +1472,40 @@ impl Swap {
+@@ -1457,19 +1457,40 @@ impl Swap {
          at: Option<(u32, u32)>,
          buffer: (u32, u32),
          format: DXGI_FORMAT,
@@ -538,7 +502,7 @@ index e381c9c..8ab0e3d 100644
          };
          if self
              .hudless_full
-@@ -1489,11 +1525,13 @@ impl Swap {
+@@ -1489,11 +1510,13 @@ impl Swap {
          // SAFETY: an open list; our two textures, the title's copy kept in
          // the common state between uses and ours in `read`.
          unsafe {
@@ -557,7 +521,7 @@ index e381c9c..8ab0e3d 100644
              match at {
                  Some((x, y)) => {
                      // Black around the picture, as the buffer has it.
-@@ -1537,14 +1575,14 @@ impl Swap {
+@@ -1537,14 +1560,14 @@ impl Swap {
                      l.CopyResource(full, &title);
                  }
              }
@@ -579,7 +543,7 @@ index e381c9c..8ab0e3d 100644
          once!(info, picture = ?size, buffer = ?buffer, "FidelityFX frame generation: the HUD-less picture (taken before the title's UI composite) goes with the generated frames; the title's UI is kept out of interpolation");
          Resource {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index bddd385..426bdee 100644
+index bddd385..6a130ad 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -1594,8 +1594,7 @@ fn trim_batch_buffers() {
@@ -592,7 +556,37 @@ index bddd385..426bdee 100644
      pub(crate) list: rec::Rec,
      /// Work for submission time, in recorded order.
      deferred: Mutex<Deferred>,
-@@ -5008,8 +5007,7 @@ impl Host {
+@@ -3190,6 +3189,29 @@ fn late_writes() -> bool {
+ /// (address, end).
+ type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
+ 
++/// Whether what shaders write to a copy in the card's memory stays there: not
++/// looked for on the card, not fetched, not put into title memory
++/// (`VICTORY_CARD_KEEP_MB=<n>`: for copies of n MiB or more, all of it
++/// write-combined title memory, which the title's CPU writes and seldom reads;
++/// off by default. `VICTORY_AB` swaps it as `VICTORY_CARD_KEEP`). What it takes
++/// for granted: nothing else reads those bytes through title memory, neither
++/// the CPU nor another host copy of the same pages.
++fn card_keeps(shadow: &crate::shadow::Shadow) -> bool {
++    static LEAST: OnceLock<u64> = OnceLock::new();
++    let least = *LEAST.get_or_init(|| {
++        std::env::var("VICTORY_CARD_KEEP_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) << 20
++    });
++    let (start, len) = shadow.span();
++    if least == 0 || len < least || !crate::watch::write_combined(start as usize, (start + len) as usize) {
++        return false;
++    }
++    #[cfg(feature = "diagnostics")]
++    if crate::ab::pick("VICTORY_CARD_KEEP") == Some(false) {
++        return false;
++    }
++    true
++}
++
+ /// What [`Host::submit`] hands back for a submission it sent and did not
+ /// wait for.
+ struct Sent {
+@@ -5008,8 +5030,7 @@ impl Host {
                  hudless: std::sync::atomic::AtomicBool::new(false),
                  prepared: std::sync::atomic::AtomicU64::new(0),
                  prep: Mutex::new(None),
@@ -602,7 +596,25 @@ index bddd385..426bdee 100644
                  deferred: Mutex::default(),
                  scratch: Mutex::default(),
                  states: Mutex::default(),
-@@ -7616,7 +7614,7 @@ impl HostList {
+@@ -5175,10 +5196,14 @@ impl Host {
+         }
+         // The ranges this submission's shaders may write, per copy.
+         let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
+-        let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
++        let mut declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
++        declared.retain(|(shadow, _)| !card_keeps(shadow));
+         // (Of a copy with a declared range here, that says it.)
+-        let looked: Vec<&crate::picked::Range> =
+-            picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).collect();
++        let looked: Vec<&crate::picked::Range> = picked
++            .looked
++            .iter()
++            .filter(|l| !card_keeps(&l.0) && !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0)))
++            .collect();
+         // With the relay: the order of the queue is held from here until
+         // what is taken is on the queue, and the taking is numbered.
+         let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
+@@ -7616,7 +7641,7 @@ impl HostList {
  
      /// Stable identity of this host list across moves into `Detached` (R2).
      pub(crate) fn id(&self) -> usize {
@@ -611,7 +623,7 @@ index bddd385..426bdee 100644
      }
  
      /// Attaches an R2 `SubmissionPrep` (and this list's cut part index) to this
-@@ -7681,7 +7679,7 @@ impl HostList {
+@@ -7681,7 +7706,7 @@ impl HostList {
              crate::flash::ran(self);
          }
          #[cfg(feature = "diagnostics")]
@@ -620,7 +632,7 @@ index bddd385..426bdee 100644
          #[cfg(feature = "diagnostics")]
          self.rt_ran();
          self.changed_something();
-@@ -7722,13 +7720,9 @@ impl HostList {
+@@ -7722,13 +7747,9 @@ impl HostList {
                  give_batch_buffers(buffers);
              }
          }
@@ -637,7 +649,7 @@ index bddd385..426bdee 100644
              fail(format_args!("a host command list did not reset ({e})"));
          }
          #[cfg(feature = "diagnostics")]
-@@ -11937,7 +11931,10 @@ impl Host {
+@@ -11937,7 +11958,10 @@ impl Host {
                  let at = boxed.map(|(_, at)| at);
                  let (x, y) = at.unwrap_or((0, 0));
                  let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
@@ -1076,6 +1088,75 @@ index 43c5f70..52f6fb6 100644
      #[test]
      fn bias_address_and_comparison_stay_in_host_bounds() {
          let mut w = [0u32; 27];
+diff --git a/crates/victory-gpu/src/shader_cache.rs b/crates/victory-gpu/src/shader_cache.rs
+index b91e078..229e662 100644
+--- a/crates/victory-gpu/src/shader_cache.rs
++++ b/crates/victory-gpu/src/shader_cache.rs
+@@ -154,6 +154,15 @@ fn build() -> [u8; 32] {
+             bytes.extend_from_slice(b"VICTORY_LEGACY_MUL=");
+             bytes.extend_from_slice(form.as_bytes());
+         }
++        // Quad reads guarded (`VICTORY_QUAD_GUARD`), likewise.
++        if victory_shader::emit::quad_guard_on() {
++            bytes.extend_from_slice(b"VICTORY_QUAD_GUARD=1");
++        }
++        // What ray node tests answer (`VICTORY_BVH_MISS`), likewise.
++        if let Some(form) = victory_shader::emit::bvh_miss() {
++            bytes.extend_from_slice(b"VICTORY_BVH_MISS=");
++            bytes.extend_from_slice(form.as_bytes());
++        }
+         bytes
+     });
+     let mut hash = blake3::Hasher::new();
+diff --git a/crates/victory-gpu/src/timeline.rs b/crates/victory-gpu/src/timeline.rs
+index 3bdbcf7..efb4510 100644
+--- a/crates/victory-gpu/src/timeline.rs
++++ b/crates/victory-gpu/src/timeline.rs
+@@ -32,6 +32,8 @@ pub use hooks::import;
+ #[cfg(all(windows, feature = "diagnostics"))]
+ pub use record::{Span, span};
+ #[cfg(all(windows, feature = "diagnostics"))]
++pub use report::symbol;
++#[cfg(all(windows, feature = "diagnostics"))]
+ pub(crate) use record::{called, card_wait, on, polled, presented, sent, ticks, title_thread, told};
+ 
+ /// A span of ours: from where it is made until it is dropped.
+diff --git a/crates/victory-gpu/src/timeline/report.rs b/crates/victory-gpu/src/timeline/report.rs
+index d07a5e8..9a6a8be 100644
+--- a/crates/victory-gpu/src/timeline/report.rs
++++ b/crates/victory-gpu/src/timeline/report.rs
+@@ -186,8 +186,12 @@ impl Names {
+             return name.clone();
+         }
+         let (file, at, ours) = Self::module(address);
+-        let name = match self.symbols.as_ref().filter(|_| ours).and_then(|s| s.name(address)) {
+-            Some(name) => name,
++        // (The system's calls are exports by name; other modules have too
++        // few for the nearest one to say anything.)
++        let calls = file == "ntdll.dll";
++        let name = match self.symbols.as_ref().filter(|_| ours || calls).and_then(|s| s.name(address)) {
++            Some(name) if ours => name,
++            Some(name) => format!("ntdll!{name}"),
+             None => format!("{}+{at:#x}", file.strip_suffix(".dll").unwrap_or(&file)),
+         };
+         self.known.insert(address, name.clone());
+@@ -215,6 +219,16 @@ impl Names {
+     }
+ }
+ 
++thread_local! {
++    static NAMES: std::cell::RefCell<Names> = std::cell::RefCell::new(Names::new());
++}
++
++/// A name for an address of a stack, for the sampling profiler (its one
++/// thread asks).
++pub fn symbol(address: usize) -> String {
++    NAMES.with_borrow_mut(|names| names.of(address))
++}
++
+ /// A part of a chain: what was done, or waited for, from when to when.
+ #[derive(Clone, Debug, PartialEq)]
+ pub(super) struct Part {
 diff --git a/crates/victory-hle/Cargo.toml b/crates/victory-hle/Cargo.toml
 index 538a849..31cc1fd 100644
 --- a/crates/victory-hle/Cargo.toml
@@ -1088,6 +1169,19 @@ index 538a849..31cc1fd 100644
      "Win32_UI_Input_KeyboardAndMouse",
      "Win32_UI_Input_XboxController",
      "Win32_UI_WindowsAndMessaging",
+diff --git a/crates/victory-hle/src/lib.rs b/crates/victory-hle/src/lib.rs
+index c7548e4..5c776a3 100644
+--- a/crates/victory-hle/src/lib.rs
++++ b/crates/victory-hle/src/lib.rs
+@@ -41,7 +41,7 @@ pub extern "system" fn title_queue_hook(phase: i32, closure: usize) {
+     let _ = (phase, closure);
+ }
+ #[cfg(all(windows, feature = "diagnostics"))]
+-pub use victory_gpu::frame_phase;
++pub use victory_gpu::{frame_phase, timeline::symbol};
+ pub use victory_gpu::frames_begun;
+ 
+ pub mod bink;
 diff --git a/crates/victory-hle/src/modules/apu.rs b/crates/victory-hle/src/modules/apu.rs
 index 9027da0..e34c21c 100644
 --- a/crates/victory-hle/src/modules/apu.rs
@@ -2280,6 +2374,157 @@ index 1be130b..192fce0 100644
      /// `clzero` loops run as plain stores: the lines they name are zero and no other byte,
      /// and the pointer, the scratch register and the flags come out as from the loop.
      #[test]
+diff --git a/crates/victory-loader/src/detail.rs b/crates/victory-loader/src/detail.rs
+new file mode 100644
+index 0000000..61cefb8
+--- /dev/null
++++ b/crates/victory-loader/src/detail.rs
+@@ -0,0 +1,145 @@
++//! The title's level-of-detail and culling globals held at values of ours: fewer draws for the
++//! submitting thread and the card, at the price of simpler models nearer and small objects gone
++//! sooner. Each off without its switch:
++//!
++//! - `VICTORY_LOD_SCALE`, 0.05 to 1 (the title's own 1): detailed models reach `s * 950 + 50` metres;
++//! - `VICTORY_SMALL_CULL`, 0.25 to 16 (its own 1): higher culls small objects sooner;
++//! - `VICTORY_VEHICLE_LOD_BIAS`, -2 to 4 (its own 0): higher picks lower vehicle models;
++//! - `VICTORY_WORLD_DIST_SCALE`, 0.2 to 1: the three distances at which the world's models step
++//!   down, times this.
++//!
++//! The title's `settings.xml` has the first three, but the console build did not take them on this
++//! PC (play-20261201-195627), and it stores 1.0 into the scale again later, so the globals are put
++//! back twice a second. The places are ToLIManl/VIctory-Hydra's (ecbd78be7), that they have to be
++//! held is VIctory-xmem df5e808's (itsachudknocklife); both GPL-3.0.
++
++use std::ops::RangeInclusive;
++
++use crate::resolution::Site;
++
++const LOD_SCALE: usize = 0xa15e200;
++const LOD_METRES: usize = 0x6b520b0;
++const SMALL_CULL: usize = 0x684984c;
++const VEHICLE_LOD_BIAS: usize = 0x8fe0850;
++/// Three distances, metres.
++const WORLD_LODS: usize = 0x7453e24;
++
++/// Where the title stores into or loads from three of them: compared, so that nothing is written
++/// in another build of the title.
++#[cfg(any(windows, test))]
++const USES: [(Site, usize); 3] = [
++    (
++        Site {
++            at: 0x4fd06cb,
++            what: "world LOD distances",
++            bytes: &[0xc5, 0xfa, 0x10, 0x0d, 0x51, 0x37, 0x48, 0x02], // vmovss xmm1, [+0x7453e24]
++        },
++        WORLD_LODS,
++    ),
++    (
++        Site {
++            at: 0x224360a,
++            what: "world LOD scale",
++            bytes: &[
++                0xc5, 0xfa, 0x10, 0x86, 0xd4, 0x00, 0x00, 0x00, // vmovss xmm0, [rsi+0d4h]
++                0xc5, 0xfa, 0x11, 0x05, 0xe6, 0xab, 0xf1, 0x07, // vmovss [+0xa15e200], xmm0
++            ],
++        },
++        LOD_SCALE,
++    ),
++    (
++        Site {
++            at: 0x2243651,
++            what: "small-object cull threshold",
++            bytes: &[
++                0xc5, 0xfa, 0x10, 0x86, 0x0c, 0x01, 0x00, 0x00, // vmovss xmm0, [rsi+10ch]
++                0xc5, 0xfa, 0x11, 0x05, 0xeb, 0x61, 0x60, 0x04, // vmovss [+0x684984c], xmm0
++            ],
++        },
++        SMALL_CULL,
++    ),
++];
++
++fn number(spec: &str, range: RangeInclusive<f32>) -> Option<f32> {
++    spec.trim().parse().ok().filter(|v| range.contains(v))
++}
++
++/// The globals and their values, asked for by the switches as `get` reads them.
++fn wanted(get: impl Fn(&str) -> Option<String>) -> Vec<(usize, f32)> {
++    let asked = |name: &str, range| get(name).and_then(|spec| number(&spec, range));
++    let mut held = Vec::new();
++    if let Some(s) = asked("VICTORY_LOD_SCALE", 0.05..=1.0) {
++        held.extend([(LOD_SCALE, s), (LOD_METRES, s * 950.0 + 50.0)]);
++    }
++    held.extend(asked("VICTORY_SMALL_CULL", 0.25..=16.0).map(|t| (SMALL_CULL, t)));
++    held.extend(asked("VICTORY_VEHICLE_LOD_BIAS", -2.0..=4.0).map(|b| (VEHICLE_LOD_BIAS, b)));
++    held
++}
++
++/// Holds what the switches ask for, for the rest of the run.
++///
++/// # Safety
++/// The image of `size` bytes at `base` stays mapped.
++#[cfg(windows)]
++pub unsafe fn hold_asked(base: usize, size: usize) {
++    use crate::frame_rate::Patched;
++    let held = wanted(|name| std::env::var(name).ok());
++    let world = std::env::var("VICTORY_WORLD_DIST_SCALE").ok().and_then(|spec| number(&spec, 0.2..=1.0));
++    if held.is_empty() && world.is_none() {
++        return;
++    }
++    // SAFETY: the caller's promise.
++    if !USES.iter().all(|(site, _)| unsafe { crate::resolution::matches(base, size, site) } == Patched::Done) {
++        tracing::warn!("detail: another build of the title, nothing held");
++        return;
++    }
++    tracing::info!(?held, ?world, "detail: the title's LOD and culling globals held");
++    std::thread::spawn(move || {
++        let mut scaled = [f32::NAN; 3];
++        loop {
++            // SAFETY: aligned globals in the data of the title's image, which stays mapped; the
++            // title reads and writes them with plain 32-bit loads and stores as well.
++            unsafe {
++                for &(offset, value) in &held {
++                    ((base + offset) as *mut f32).write_volatile(value);
++                }
++                for (i, scaled) in scaled.iter_mut().enumerate() {
++                    let Some(world) = world else { break };
++                    let place = ((base + WORLD_LODS) as *mut f32).add(i);
++                    let titles = place.read_volatile();
++                    if titles != *scaled {
++                        *scaled = titles * world;
++                        place.write_volatile(*scaled);
++                        tracing::info!(i, titles, scaled = *scaled, "detail: a world LOD distance");
++                    }
++                }
++            }
++            std::thread::sleep(std::time::Duration::from_millis(500));
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_uses_are_the_titles_of_those_globals() {
++        for (site, global) in USES {
++            let end = site.bytes.len();
++            let rel = i32::from_le_bytes(site.bytes[end - 4..].try_into().unwrap());
++            assert_eq!((site.at + end) as i64 + i64::from(rel), global as i64, "{}", site.what);
++        }
++    }
++
++    #[test]
++    fn switches_outside_their_range_hold_nothing() {
++        let get = |name: &str| match name {
++            "VICTORY_LOD_SCALE" => Some(" 0.5 ".to_owned()),
++            "VICTORY_SMALL_CULL" => Some("nan".to_owned()),
++            "VICTORY_VEHICLE_LOD_BIAS" => Some("9".to_owned()),
++            _ => None,
++        };
++        assert_eq!(wanted(get), [(LOD_SCALE, 0.5), (LOD_METRES, 525.0)]);
++    }
++}
 diff --git a/crates/victory-loader/src/frame_rate.rs b/crates/victory-loader/src/frame_rate.rs
 index b5755c4..e5ff142 100644
 --- a/crates/victory-loader/src/frame_rate.rs
@@ -2360,12 +2605,410 @@ index b5755c4..e5ff142 100644
      /// The title's own arithmetic: its 30 is the 33,333 us the log shows,
      /// on a 60 Hz display and on a 120 Hz one.
      #[test]
+diff --git a/crates/victory-loader/src/lib.rs b/crates/victory-loader/src/lib.rs
+index 03ea83e..30b6dde 100644
+--- a/crates/victory-loader/src/lib.rs
++++ b/crates/victory-loader/src/lib.rs
+@@ -27,6 +27,7 @@ pub mod constant_ring;
+ mod crash;
+ #[cfg(windows)]
+ pub mod descriptor_sites;
++pub mod detail;
+ pub mod frame_rate;
+ pub mod glass_ssr;
+ #[cfg(windows)]
+diff --git a/crates/victory-loader/src/profile.rs b/crates/victory-loader/src/profile.rs
+index 2888d9d..77c6e71 100644
+--- a/crates/victory-loader/src/profile.rs
++++ b/crates/victory-loader/src/profile.rs
+@@ -8,7 +8,9 @@
+ //! its `to` writes nothing and says so. A thread that waits is sampled like one that
+ //! runs: its top frame says which (`ntdll`'s system calls).
+ //!
+-//! The file: `thread <id> <start> <cpu ms> <samples> <name>`, then
++//! The file: for each thread that ran most `summary`, then `in` and `at`
++//! lines with the part of its samples in and at a function; then
++//! `thread <id> <start> <cpu ms> <samples> <name>`, then
+ //! `stack <thread> <phase> <count> <frame>;<frame>;...` (innermost first, as
+ //! `module+rva`), where the phase is what the caller's function says of the
+ //! frame at that moment.
+@@ -29,6 +31,9 @@ use crate::stacks::{frames_of, name_of, other_threads, start_of};
+ const BUSIEST: usize = 28;
+ /// How often they are chosen anew.
+ const CHOOSE: Duration = Duration::from_secs(1);
++/// The threads summed by function in the file, and the functions of each.
++const SUMMED: usize = 12;
++const MOST: usize = 70;
+ 
+ /// What `VICTORY_PROFILE` says: from, to, every, the file.
+ fn asked(list: &str) -> Option<(Duration, Duration, Duration, String)> {
+@@ -101,9 +106,12 @@ fn turn(from: Duration, to: Duration, now: Duration) -> Turn {
+     }
+ }
+ 
++/// What a profile asks of its caller: what the frame is at (at each round),
++/// and a name for an address (when the file is written).
++type Asks = (fn() -> u32, fn(usize) -> String);
++
+ /// Reads `VICTORY_PROFILE` and, if set, starts the thread that samples.
+-/// `phase` is asked at each round.
+-pub fn profile_on_schedule(phase: fn() -> u32) {
++pub fn profile_on_schedule(phase: fn() -> u32, symbol: fn(usize) -> String) {
+     let Ok(list) = std::env::var("VICTORY_PROFILE") else {
+         return;
+     };
+@@ -114,12 +122,12 @@ pub fn profile_on_schedule(phase: fn() -> u32) {
+     }
+     std::thread::spawn(move || {
+         for one in all {
+-            profile(one, start, phase);
++            profile(one, start, (phase, symbol));
+         }
+     });
+ }
+ 
+-fn profile((from, to, every, file): (Duration, Duration, Duration, String), start: Instant, phase: fn() -> u32) {
++fn profile((from, to, every, file): (Duration, Duration, Duration, String), start: Instant, (phase, symbol): Asks) {
+     std::thread::sleep(from.saturating_sub(start.elapsed()));
+     match turn(from, to, start.elapsed()) {
+         Turn::Elapsed => {
+@@ -179,7 +187,7 @@ fn profile((from, to, every, file): (Duration, Duration, Duration, String), star
+         std::thread::sleep(every.saturating_sub(round.elapsed()));
+     }
+     choose(&mut threads, &mut chosen);
+-    if let Err(e) = write(&file, &threads, &counts, &phases, rounds) {
++    if let Err(e) = write(&file, &threads, &counts, &phases, rounds, symbol) {
+         eprintln!("VIctory: the profile was not written: {e}");
+     } else {
+         eprintln!("VIctory: the profile is in {file}");
+@@ -216,15 +224,56 @@ fn choose(threads: &mut HashMap<u32, Thread>, chosen: &mut Vec<u32>) {
+     *chosen = ran.into_iter().take(BUSIEST).map(|(_, id)| id).collect();
+ }
+ 
++/// The samples of thread `id` by function: those in it (in any frame,
++/// counted once a sample), and those at it (in the innermost), most first.
++fn summed(
++    id: u32,
++    counts: &HashMap<(u32, u32, Vec<u64>), u64>,
++    mut name: impl FnMut(u64) -> String,
++) -> [(&'static str, Vec<(String, u64)>); 2] {
++    let (mut within, mut at) = (HashMap::new(), HashMap::new());
++    for ((_, _, frames), n) in counts.iter().filter(|((thread, ..), _)| *thread == id) {
++        let names: Vec<String> = frames.iter().map(|f| name(*f)).collect();
++        for (i, name) in names.iter().enumerate() {
++            if i == 0 {
++                *at.entry(name.clone()).or_default() += n;
++            }
++            if !names[..i].contains(name) {
++                *within.entry(name.clone()).or_default() += n;
++            }
++        }
++    }
++    [("in", within), ("at", at)].map(|(kind, sums)| {
++        let mut sums: Vec<_> = sums.into_iter().collect();
++        sums.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
++        sums.truncate(MOST);
++        (kind, sums)
++    })
++}
++
+ fn write(
+     file: &str,
+     threads: &HashMap<u32, Thread>,
+     counts: &HashMap<(u32, u32, Vec<u64>), u64>,
+     phases: &HashMap<u32, u64>,
+     rounds: u64,
++    symbol: fn(usize) -> String,
+ ) -> std::io::Result<()> {
+     let mut out = std::io::BufWriter::new(std::fs::File::create(file)?);
+     writeln!(out, "rounds {rounds}")?;
++    // First what is read most: the threads that ran most, each with the
++    // functions it was in (`in`, itself or one it called) and at (`at`).
++    let mut symbols: HashMap<u64, String> = HashMap::new();
++    let mut busiest: Vec<_> = threads.iter().filter(|(_, t)| t.samples > 0).collect();
++    busiest.sort_by_key(|(_, t)| std::cmp::Reverse(t.now - t.first));
++    for (id, t) in busiest.into_iter().take(SUMMED) {
++        writeln!(out, "summary {id} {} ms of the processor, {} samples, {}", (t.now - t.first) / 10_000, t.samples, t.name)?;
++        for (kind, sums) in summed(*id, counts, |f| symbols.entry(f).or_insert_with(|| symbol(f as usize)).clone()) {
++            for (name, n) in sums {
++                writeln!(out, "{kind} {id} {:.1}% {name}", n as f64 * 100.0 / t.samples as f64)?;
++            }
++        }
++    }
+     for (phase, n) in phases {
+         writeln!(out, "phase {phase} {n}")?;
+     }
+@@ -307,6 +356,17 @@ mod tests {
+         assert!(unread.is_empty());
+     }
+ 
++    /// A function on the stack twice counts once a sample, and only the
++    /// innermost frame is where the thread was.
++    #[test]
++    fn samples_are_summed_by_function() {
++        let counts = HashMap::from([((7, 0, vec![1, 2, 2, 3]), 4), ((7, 1, vec![2, 3]), 1), ((8, 0, vec![3]), 9)]);
++        let [(_, within), (_, at)] = summed(7, &counts, |f| f.to_string());
++        let of = |sums: &[(String, u64)], name: &str| sums.iter().find(|s| s.0 == name).map(|s| s.1);
++        assert_eq!([of(&within, "1"), of(&within, "2"), of(&within, "3")], [Some(4), Some(5), Some(5)]);
++        assert_eq!([of(&at, "1"), of(&at, "2"), of(&at, "3")], [Some(4), Some(1), None]);
++    }
++
+     fn temp_file(name: &str) -> String {
+         let path = std::env::temp_dir().join(name);
+         let _ = std::fs::remove_file(&path);
+@@ -328,7 +388,7 @@ mod tests {
+                 file.clone(),
+             ),
+             start,
+-            || 0,
++            (|| 0, locate),
+         );
+         assert!(
+             !std::path::Path::new(&file).exists(),
+@@ -351,7 +411,7 @@ mod tests {
+                 file.clone(),
+             ),
+             start,
+-            || 0,
++            (|| 0, locate),
+         );
+         let text = std::fs::read_to_string(&file).expect("the earlier file is still there");
+         let _ = std::fs::remove_file(&file);
+@@ -372,7 +432,7 @@ mod tests {
+                 file.clone(),
+             ),
+             start,
+-            || 0,
++            (|| 0, locate),
+         );
+         let text = std::fs::read_to_string(&file).expect("a late window still writes its profile");
+         let _ = std::fs::remove_file(&file);
+diff --git a/crates/victory-shader/src/emit/intersect.rs b/crates/victory-shader/src/emit/intersect.rs
+index cabbe71..af1328a 100644
+--- a/crates/victory-shader/src/emit/intersect.rs
++++ b/crates/victory-shader/src/emit/intersect.rs
+@@ -39,6 +39,45 @@ thread_local! {
+         const { std::cell::Cell::new(None) };
+ }
+ 
++/// What a program's node tests answer ([`super::super::bvh_miss`]).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::emit) enum Rays {
++    /// What the structure holds.
++    Walk,
++    /// Every node missed.
++    Miss,
++    /// A triangle just short of the ray's end.
++    Blocked,
++}
++
++thread_local! {
++    /// Of the program being translated ([`note_program`]).
++    pub(in crate::emit) static RAYS: std::cell::Cell<Rays> = const { std::cell::Cell::new(Rays::Walk) };
++}
++
++/// Notes what the node tests of `container` answer, before it is translated.
++pub(in crate::emit) fn note_program(container: &[u8]) {
++    RAYS.set(rays_of(container, super::super::bvh_miss()));
++}
++
++/// A shadow program (`CS_RaytraceShadows_*`) traces one ray in a block of pixels and marks it
++/// shadowed only when its walk ends on a triangle, so a miss leaves a lit dot in the shade.
++pub(in crate::emit) fn rays_of(container: &[u8], form: Option<&str>) -> Rays {
++    const SHADOWS: &[u8] = b"CS_RaytraceShadows";
++    match form {
++        None => Rays::Walk,
++        Some("1") if container.windows(SHADOWS.len()).any(|w| w == SHADOWS) => Rays::Blocked,
++        Some(_) => Rays::Miss,
++    }
++}
++
++/// The child a box gives with [`Rays::Blocked`]: a triangle one node past the structure's start,
++/// not 0, which the title's walk takes for "no hit".
++const BLOCKER: u32 = 8;
++
++/// Where along the ray the [`BLOCKER`] is.
++const BLOCKER_AT: f32 = 0.996;
++
+ /// Where the instruction's node is.
+ #[derive(Clone, Copy)]
+ enum NodeAt {
+@@ -133,6 +172,36 @@ impl<'a> Lower<'a> {
+             inverse: [f[7], f[8], f[9]],
+         };
+         let c = self.cur;
++        let rays = RAYS.get();
++        if rays != Rays::Walk {
++            // Nothing is read.
++            let (k4, k6, k7) = (self.s.m.i32(4), self.s.m.i32(6), self.s.m.i32(7));
++            let kind = self.s.m.bin(c, Bin::And, pointer, k7);
++            let pair = self.s.m.bin(c, Bin::And, pointer, k6);
++            let is_box = self.s.m.cmp(c, pred::EQ, pair, k4);
++            let none = self.s.m.i32(bvh::NONE);
++            let miss = bvh::MISS.map(|f| self.s.m.i32(f.to_bits()));
++            let (mut boxes, mut leaf) = ([none; 4], miss);
++            if rays == Rays::Blocked {
++                boxes[0] = self.s.m.i32(BLOCKER);
++                let is_triangle = self.s.m.cmp(c, pred::IULT, kind, k4);
++                let at = self.s.m.f32(BLOCKER_AT.to_bits());
++                let t = self.s.m.bin(c, Bin::Mul, ray.extent, at);
++                let far = self.s.m.f32(1e38f32.to_bits());
++                let near = self.s.m.cmp(c, pred::OLT, t, far);
++                let t = self.s.m.select(c, near, t, far);
++                let [one, u, v] = [1.0f32, 0.25, 0.25].map(|f| self.s.m.i32(f.to_bits()));
++                let hit = [self.as_int(t), one, u, v];
++                for (leaf, hit) in leaf.iter_mut().zip(hit) {
++                    *leaf = self.s.m.select(c, is_triangle, hit, *leaf);
++                }
++            }
++            for k in 0..4 {
++                let r = self.s.m.select(c, is_box, boxes[k], leaf[k]);
++                self.write(inst, Reg::V(dst + k as u8), r, guard);
++            }
++            return Ok(());
++        }
+         let resource_node = match nodes {
+             BvhNodes::Resource => {
+                 let src = self
+diff --git a/crates/victory-shader/src/emit/intersect_tests.rs b/crates/victory-shader/src/emit/intersect_tests.rs
+index 72693cd..f8a4ccb 100644
+--- a/crates/victory-shader/src/emit/intersect_tests.rs
++++ b/crates/victory-shader/src/emit/intersect_tests.rs
+@@ -682,6 +682,26 @@ fn a_descriptor_of_numbers_is_title_memory_read_through_the_directory() {
+     }
+ }
+ 
++#[test]
++fn rays_without_structures_read_nothing_and_only_shadow_rays_are_blocked() {
++    use super::lower::intersect::{RAYS, Rays, rays_of};
++    let shadows = b"..CS_RaytraceShadows_Mixed_22f3acbc_Wrapped..";
++    assert_eq!(rays_of(shadows, None), Rays::Walk);
++    assert_eq!(rays_of(shadows, Some("1")), Rays::Blocked);
++    assert_eq!(rays_of(shadows, Some("lit")), Rays::Miss);
++    assert_eq!(rays_of(b"..CS_ScreenProbes_TraceRays_BVH..", Some("1")), Rays::Miss);
++    for rays in [Rays::Miss, Rays::Blocked] {
++        for wide in [true, false] {
++            RAYS.set(rays);
++            let built = build(wide, WHOLE);
++            RAYS.set(Rays::Walk);
++            let (shader, _) = built.expect("lowers");
++            assert!(!shader.root_srvs.contains(&super::SLOT_MEMORY), "{rays:?} wide={wide}");
++            assert!(!shader.root_uavs.contains(&super::SLOT_FAULTS), "{rays:?} wide={wide}");
++        }
++    }
++}
++
+ #[test]
+ fn a_structure_that_returns_triangle_ids_is_refused_by_name() {
+     // Triangle return mode 0 (bit 24 of dword 3 clear): the last two
+diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
+index 63325ee..10f5cf8 100644
+--- a/crates/victory-shader/src/emit/lower.rs
++++ b/crates/victory-shader/src/emit/lower.rs
+@@ -1759,6 +1759,12 @@ thread_local! {
+     pub(super) static TEST_F16_MODE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+ }
+ 
++/// `VICTORY_QUAD_GUARD=1` ([`Lower::quad_read_guarded`]). Part of the shader cache's key when on.
++pub fn quad_guard_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_GUARD").is_some_and(|v| v == "1"))
++}
++
+ /// `VICTORY_CS_DERIVATIVES=1`: a compute program's samples with an implicit
+ /// level (`image_sample`, `image_sample_b`; 1842 in the title, nearly all
+ /// in the ray-tracing material resolves and the deferred apply passes) take
+@@ -6134,6 +6140,26 @@ impl<'a> Lower<'a> {
+         r.unwrap_or(x)
+     }
+ 
++    /// [`Self::quad_read`], and with `VICTORY_QUAD_GUARD=1` 0 from a lane that does not run this
++    /// block: on the console such a lane's register holds what it last held, 0 for a sum it never
++    /// added to; the host's value is undefined, so quad sums take in noise. A second read of `x`
++    /// with a marker over it tells whether the neighbour is here. (VIctory-xmem 0bab220, ramc1312,
++    /// GPL-3.0.)
++    pub(super) fn quad_read_guarded(&mut self, x: V, lanes: [u8; 4]) -> V {
++        let r = self.quad_read(x, lanes);
++        if !quad_guard_on() || lanes == [0, 1, 2, 3] {
++            return r;
++        }
++        let magic = self.s.m.i32(0x5AC3_1F27);
++        let marked = self.s.m.bin(self.cur, Bin::Xor, x, magic);
++        let other = self.quad_read(marked, lanes);
++        let c = self.cur;
++        let expect = self.s.m.bin(c, Bin::Xor, r, magic);
++        let ran = self.s.m.cmp(c, pred::EQ, other, expect);
++        let zero = self.s.m.i32(0);
++        self.s.m.select(c, ran, r, zero)
++    }
++
+     /// `x` in the first lane of this host wave where `guard` holds, and whether it has such a
+     /// lane: the console reads the first lane of EXEC, and a lane that got here with EXEC clear
+     /// (a guard, not a branch) is not one. With none, `x` of the wave's first lane here.
+diff --git a/crates/victory-shader/src/emit/mod.rs b/crates/victory-shader/src/emit/mod.rs
+index 26265a1..42e6010 100644
+--- a/crates/victory-shader/src/emit/mod.rs
++++ b/crates/victory-shader/src/emit/mod.rs
+@@ -138,7 +138,7 @@ use crate::{ShaderError, io, ir, resource, structure};
+ 
+ pub use bitcode::census;
+ pub use sampler::StaticSampler;
+-pub use lower::{host_settings, legacy_mul_key, set_host_max_wave, set_host_rdna, set_thread_max_wave};
++pub use lower::{host_settings, legacy_mul_key, quad_guard_on, set_host_max_wave, set_host_rdna, set_thread_max_wave};
+ pub use rect::rect_list_gs;
+ pub use shader::{
+     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
+@@ -233,6 +233,23 @@ pub fn bvh_page_reuse() -> bool {
+     *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_PAGE_REUSE").is_none_or(|v| v != "0"))
+ }
+ 
++/// Whether ray node tests answer without reading the title's ray-tracing structures, which are
++/// never built while its structure builder is off (`VICTORY_BVH_MISS`; unset: they read what lies
++/// there; never with `VICTORY_BVH_BUILDER=1`). `1`: every node is missed, but the rays of the
++/// shadow programs are blocked; `lit`: those miss as well. Part of the translation: the shader
++/// cache keys on it when it is set. After rorodev6's victory-nvidia-megafork and VIctory-NVIDIA
++/// 8e53c2c5 (Stas Darevskiy), by way of VIctory-SandBar (GPL-3.0).
++pub fn bvh_miss() -> Option<&'static str> {
++    static FORM: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
++    *FORM.get_or_init(|| {
++        if std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1") {
++            return None;
++        }
++        let asked = std::env::var("VICTORY_BVH_MISS").ok()?;
++        ["1", "lit"].into_iter().find(|form| *form == asked.trim())
++    })
++}
++
+ /// The f32 denormal mode a translation declares (DXIL's `fp32-denorm-mode`
+ /// on the entry), `VICTORY_F32_DENORM`: unset, none (DXIL's "any": the
+ /// driver picks, as before); `ftz` flushes them, as the console does (every
+@@ -466,6 +483,7 @@ pub struct UserData {
+ /// a program: with that on for every program, 69 compute programs that
+ /// already translated came out changed (`CS_RaytracingResolve`, ...).
+ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
++    lower::intersect::note_program(container);
+     match translate_plain(container) {
+         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
+             lower::with_first_half_pairs(|| translate_plain(container))
+diff --git a/crates/victory-shader/src/emit/valu.rs b/crates/victory-shader/src/emit/valu.rs
+index 12fa0c8..bef361c 100644
+--- a/crates/victory-shader/src/emit/valu.rs
++++ b/crates/victory-shader/src/emit/valu.rs
+@@ -155,7 +155,7 @@ impl Lower<'_> {
+         } else if let Dpp::Row { ctrl, .. } = dpp
+             && self.helpers_read(quad)
+         {
+-            self.quad_read(x, [0, 1, 2, 3].map(|i| (ctrl >> (2 * i) & 3) as u8))
++            self.quad_read_guarded(x, [0, 1, 2, 3].map(|i| (ctrl >> (2 * i) & 3) as u8))
+         } else {
+             self.read_lane(x, src)
+         };
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..4976eaf
+index 0000000..e9d6c1c
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,81 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -2432,6 +3075,11 @@ index 0000000..4976eaf
 +    # for 22.8, copies in the card's memory 2.4 ms for 7.0, 14.4-15.5 fps for 13.2
 +    # (play-20261201-213614 against 212215, the same place).
 +    VICTORY_ALLOC_WATCHED_KB  = '1024'
++    # What shaders write to a card copy of 4 MiB or more of write-combined memory stays on the
++    # card. Swapped every 10 s in the first room: 52-58 ms a frame with it, 57-65 without, faster
++    # in all ten pairs (play-20261202-161206); on from the start for 400 s at 1 MiB, the pictures
++    # right and no device error (153201). Not tried outside the prologue's cutscene and that room.
++    VICTORY_CARD_KEEP_MB      = '4'
 +    # No light added by the stand-in for the traced indirect light (play.ps1 sets 0.8), only its
 +    # bounds on missed reflections, glass and haze. Swapped every 20 s through the prologue's
 +    # cutscene (play-20261202-005820): at 0.8 the rooms filled with a bright haze and lamp-lit

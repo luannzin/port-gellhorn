@@ -18,6 +18,7 @@ too.
 > online.
 
 - [Benchmark](#benchmark)
+- [What the runs found](#what-the-runs-found)
 - [Install](#install)
 - [Use](#use)
 - [How it works](#how-it-works)
@@ -47,11 +48,16 @@ Each row adds to the one above it. Every figure is from that run's own log, per 
 | Texture pool at 2,048 MB, quality one step lower | 14.5 to 15.5 | 65 to 70 ms | 59 to 64 ms | 93 to 99 % |
 | Shaders translated with `VICTORY_LEGACY_MUL=data` | 13.2 | 76 ms | 66 to 71 ms | 77 to 84 % |
 | Big default-allocator blocks write-watched | 14.4 to 15.5 | 65 to 69 ms | 56 to 59 ms | 84 to 86 % |
-| The last run | **15.2 to 15.6** | **64 to 66 ms** | 54 to 59 ms | 77 to 80 % |
+| The last run of 2026-12-01 | 15.2 to 15.6 | 64 to 66 ms | 54 to 59 ms | 77 to 80 % |
+| Texture pool at 3,072 MB, FSR 4 asked for, frame generation (play-20261202-152458) | 17.1 to 18.5 | 54 to 58 ms | 52 to 54 ms | 95 to 100 % |
+| What shaders write to big copies stays on the card (play-20261202-153918) | **18.3 to 18.7** | **52 to 55 ms** | 47 to 51 ms | 95 to 100 % |
 
-The texture pool has been at 3,072 MB since 2026-12-02, because at 2,048 MB the cutscene's cast
-freezes (see [Known problems](#known-problems)). The first room after it ran at 14 to 15 frames a
-second with it, rough numbers from a PC that was also playing a video.
+The last two rows are from a PC that was in other use for part of the day. The last step was also
+swapped on and off every 10 seconds in one run (play-20261202-161206): 52 to 58 ms a frame with it
+and 57 to 65 without, faster in all ten pairs.
+
+The texture pool is at 3,072 MB because at 2,048 MB the cutscene's cast freezes (see
+[Known problems](#known-problems)).
 
 The room's view changes what a frame costs: the same spot gave 2,300 to 6,300 draws a frame
 between runs. Read a difference under about a tenth as nothing. That is why the row with the data
@@ -66,9 +72,34 @@ than mine:
 | [Leonida Continued](https://github.com/ProjectLeonida/mandy) | RTX 4060 Ti 16 GB, Ryzen 5 7600X, 32 GB | 16 to 18 standing |
 | Leonida Continued | RX 6800, 6 cores, 32 GB | 14 to 16 walking downtown |
 
-A frame here still takes twice what 30 frames a second allow, on both sides at once: the thread
-that hands the game's work to the card needs 54 to 59 ms, and the card about 50. The card's time
-has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms.
+A frame here still takes almost twice what 30 frames a second allow, on both sides at once: the
+thread that hands the game's work to the card needs 47 to 51 ms, and the card about 51. The card's
+time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 960x540 instead of
+1280x720 (44 % fewer pixels) it still needs 46 ms, so most of it does not follow the picture's size.
+In the prologue's cutscene the card waits for the processor instead, 20 to 60 ms a frame.
+
+## What the runs found
+
+Found on 2026-12-01 and 2026-12-02, each from the log or the pictures of a run. The details are in
+[RESEARCH.md](RESEARCH.md), section 9c.
+
+| Found | Before | Now |
+|---|---|---|
+| Windows 10's own Direct3D refuses every pipeline | No picture | Draws, with the Agility SDK in `victory.exe` |
+| The game's big memory blocks were compared whole, 2.1 times a frame | Submit thread 66 to 71 ms | 56 to 59 ms |
+| What shaders write came back to the processor every frame, and the game rarely reads it | 57 to 65 ms a frame | 52 to 58 ms, faster in ten of ten pairs |
+| No thread had its priority on a processor whose cores are all alike | 72.1 ms a frame | 66.6 ms |
+| The thread that mixes sound also decoded it | Sound at 68 to 97 % of real time | 97 to 100 % |
+| The cutscene's cast freezes with a texture limit of 2 GB | Frozen in 2 of 2 boots | Right in 6 of 6, at 3 GB |
+| The stand-in for traced light made haze and halos | Haze in every room of the cutscene | Gone, the game's own light |
+| Game time runs slow below 15 frames a second | 72 % of real time in the cutscene | 93 % with a switch, off until driving is tried |
+| Frame generation did not run with the Series S profile | 15 to 20 shown | 30 to 40 shown |
+| Where the card's time goes | Unknown | 1,317 kinds of work, the costliest 3.3 ms. 44 % fewer pixels save 5 ms of 51 |
+| What limits the cutscene | Unknown | The processor: the card idles 20 to 60 ms a frame while textures load |
+| Small textures each take 64 KiB of the card's memory | 23,250 of them: 1,453 MB in the cell | They need 201 MB. Being tested |
+
+The last one is the most promising. The card is at 92 % of its budget in the cell, 889 textures there
+are held at 512 texels because of it, and in the cutscene the same waste comes to 1.7 GB.
 
 ## Install
 
@@ -123,7 +154,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Twenty-four files of ReVIctory changed or added, 1,340 lines added and 188 taken out, with
+Thirty-six files of ReVIctory changed or added, 1,739 lines added and 204 taken out, with
 ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
@@ -138,6 +169,11 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   threads onto the fast cores and gives them their priority there. On this Xeon no core is faster,
   so no thread was ever registered, and the submit thread ran under the game's own job workers.
   Swapped every 12 seconds in one run: 66.6 ms a frame with it, 72.1 without.
+- **What shaders write to big copies stays on the card** (`VICTORY_CARD_KEEP_MB`, `host.rs`; 4 in
+  the script). 17 to 22 MB a frame came back from the card into write-combined memory, which the
+  processor reads slowly and the game rarely reads, and two buffers were 78 % of it. It is 4 to 6 ms
+  a frame in the first room. It takes for granted that the game never reads those bytes; the
+  prologue's cutscene and the room are right with it, and no other place has been tried.
 - **The frame recorder with the new runtime** (`replay/hook.rs`, `replay/record.rs`). With the
   Agility SDK 1.621 a command list changes its method table when it closes. The recorder put its
   copy back only after a reset, and crashed at the first close.
@@ -161,14 +197,26 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   most 1/15 s a frame, so it runs in slow motion below that rate. Over part of the prologue's
   cutscene the game ran at 72 % of real time without it and 93 % with it, and in the first room
   at 88 and 97 %. One run each way. No driving has been tried with it: physics takes longer steps.
-- **Two switches not measured yet, both off**: `VICTORY_FRAMEGEN_ASYNC=1` lets frame generation
-  use a compute queue, and `VICTORY_ANISOTROPY=2` to `16` filters the game's plain wrapped
-  textures anisotropically.
-- **More in the log**: how much of the submit thread's time is presenting.
+- **A switch not measured yet, off**: `VICTORY_ANISOTROPY=2` to `16` filters the game's plain
+  wrapped textures anisotropically.
+- **Two tries at the dark speckles, both off.** `VICTORY_BVH_MISS=1` lets ray tests answer without
+  reading the ray-tracing structures, which nobody builds here (after rorodev6's
+  victory-nvidia-megafork and VIctory-NVIDIA 8e53c2c5 by Stas Darevskiy, by way of VIctory-SandBar).
+  One run, no errors and no loss of speed; whether the speckles go is not shown.
+  `VICTORY_QUAD_GUARD=1` gives 0 for a pixel neighbour that did not run (after VIctory-xmem 0bab220
+  by ramc1312). Not run yet. Both are another set of translations and need `-Shaders` and
+  `-WarmAll` with the same `-More`.
+- **The game's detail distances held** (`VICTORY_LOD_SCALE`, `VICTORY_SMALL_CULL`,
+  `VICTORY_VEHICLE_LOD_BIAS`, `VICTORY_WORLD_DIST_SCALE`, `detail.rs`, off; the places in the game
+  were found by ToLIManl's VIctory-Hydra ecbd78be7, and that they must be held by itsachudknocklife's
+  VIctory-xmem df5e808). No gain in the first room, which has little to cut. Not tried on a street.
+- **More in the log**: how much of the submit thread's time is presenting, and profiles of the
+  processor's threads with function names.
 
 ## What didn't work
 
-Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md), section 9a.
+Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md), sections 9a and
+9c.
 
 | Tried | Result |
 |---|---|
@@ -176,9 +224,16 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 | `VICTORY_OUTPUT=1280x720` | The game divides by zero when the world loads: its upscaler has tables for 1080p only |
 | Windows of title memory on a 1 MiB grid | 4,370 MB of copies over 2,402 MB of memory, and the device was lost at the limit on shared memory |
 | Quality levels lower than one step | No further gain. Global illumination above 2 or ambient lighting above 3 stops the game at start |
-| Windows of title memory in the card's memory | The card's memory at 98 %, the submit thread 3.7 ms slower |
+| Windows of title memory in the card's memory | The card's memory at 98 %, the submit thread 3.7 ms slower. With the texture pool at 3,072 MB: 101 to 104 % of the card's budget and 3 to 4 frames a second |
+| Texture pool at 1,536 MB | The story's loading screen holds 2.1 to 2.7 GB of textures. At 1,536 MB the game loads and drops the same ones without end (2,350 batches a second), which I first took for a stuck menu |
+| Texture pool at 3,072 MB while loading, 1,536 MB in play | Loads in ten seconds, then 17 to 20 frames a second in the cutscene. But the diner scene is never shown: its voices play over the prison cell. In the cell itself 48.5 to 51 ms a frame against 52 to 54 in seven of seven pairs, with about 5 % fewer draws and no sunlight on Lucia |
+| A sixteenth of the texture changes the game makes a frame | 14 to 19 frames a second in the cutscene, with the wrong clothes on Lucia and walls missing in the cell. A sixteenth of the bytes alone: 6 to 18, as without |
+| Frame generation on a compute queue | The card's driver closes the game when the world starts, both times |
+| 960x540 rendered | 19.0 to 19.9 frames a second for 18.1 to 18.5, and a coarser picture |
+| Four light passes in every second frame | 1.3 to 3.1 ms a frame, not kept: lights drawn half as often can flicker |
+| The ray-tracing preparation left out, no waits between the card's jobs, larger groups of work, the card's memory line at 62 % | Nothing, or mostly under 1 ms |
 | Meltdown and Spectre mitigations off in the kernel | The submit thread 54 to 59 ms against 56 to 59: nothing, so they belong back on |
-| `VICTORY_ASK_SPREAD`, `VICTORY_SUBMIT_PREP`, `VICTORY_JOIN_BARRIERS_MORE`, `VICTORY_LIST_PRIORITY`, `VICTORY_TITLE_FREE` | Nothing, or a few ms worse |
+| `VICTORY_ASK_SPREAD`, `VICTORY_SUBMIT_PREP`, `VICTORY_JOIN_BARRIERS_MORE`, `VICTORY_LIST_PRIORITY`, `VICTORY_TITLE_FREE`, `VICTORY_ASK_NORESET`, `VICTORY_JOIN_BORROW`, `VICTORY_LANE_CORE`, `VICTORY_LAND_HELPER`, `VICTORY_ASK_NEAR`, `VICTORY_LANE_PRIORITY`, `VICTORY_UNDER_WIDE` | Nothing, or a few ms worse, in the room, where the card is the limit |
 | `victory replay` for the card's time | It needs 8.6 to 9.5 GB of card memory for one frame: over the budget of an 8 GB card, so its times aren't the card's |
 
 ## Frame generation
@@ -224,6 +279,9 @@ compared at full size yet.
   showed. The script here now keeps only the stand-in's bounds on missed reflections and glass
   (`VICTORY_AMBIENT=bounds`, new); F7 adds light back while playing where a place is too dark.
   Places outside the cutscene are not checked yet.
+- **Dark speckles** show in places, and the owner still sees them. The pictures of the cutscene and
+  the first room have none at half size, so nothing here can tell yet whether `VICTORY_BVH_MISS=1`
+  removes them. With the ray-tracing preparation left out, the room's walls fill with such specks.
 - About 280 draws a frame are left out in the test room. They are the ray-tracing structure
   builder's stages, which is off, so nothing is missing from the picture for it.
 - **A place seen for the first time stutters** until a warm has made its pipelines, and entering
@@ -234,7 +292,8 @@ compared at full size yet.
 
 All of the layer is [ReVIctory](https://github.com/ReTerryDavis/ReVIctory)'s, which is a fork of
 [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and builds on the people its README
-names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) was read as a reference. The patch
+names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) was read as a reference. Parts after
+other forks name theirs in [What the patch changes](#what-the-patch-changes), all GPL-3.0. The patch
 and the measurements here were made with [Claude Code](https://claude.com/claude-code).
 
 ## License

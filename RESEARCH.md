@@ -503,7 +503,7 @@ nothing was confirmed, and accepting is the owner's to do.
 |---|---|
 | 2 | Done. Run 023613 logged 53 builder pipelines, the number the docs count for a whole run, all before the start screen, and none has a program name. The title's own programs carry one (`CS_PedStandardSkinning_11`), so no character, cloth or face program is among them (inferred) and the shape test is not why characters stop. The log line is gone again |
 | 3 | No DIMMs. The page file is fixed at 32,768 MB since the reboot at 01:57 |
-| 5 | Code ready: `VICTORY_FRAMEGEN_ASYNC=1` gives frame generation the async flag and allows it; `VICTORY_AB` can swap it, and each swap makes the context again |
+| 5 | Code ready: `VICTORY_FRAMEGEN_ASYNC=1` gives frame generation the async flag and allows it; `VICTORY_AB` can swap it, and each swap makes the context again. Later: it loses the device when the world starts (153018, 165717), and was taken out |
 | 10 | Dropped: the owner listened to the cutscene and called the sound good |
 | others | Not started |
 
@@ -620,6 +620,163 @@ diag runs of the same settings (093959, 094443). The cutscene's start ran slower
 end faster (12 to 13). One run on a PC that was also playing a video: nothing to conclude. The
 release build took 10 min 28 s at idle priority. The cast was right (the waitress in the pictures),
 and the most same-page maps a second were 11.
+
+### Where a frame goes, and what does not help (2026-12-02, 15:00)
+
+All in the first room, diag build, texture limit 3,072 MB, one run each unless said. The PC was also
+playing a video for part of the day, so a difference under about a tenth means nothing.
+
+**Two walls of the same height.** The submit thread works 53.5 to 55 ms a frame and the card is
+96 to 99 % busy for about 55. Making only one of them shorter gives no frames.
+
+**The card is waiting, not full.** Its sensors read 2.82 GHz, memory activity 12 to 14 % and 97 to
+101 W of 165. It runs some 8,000 small commands a frame, with 694 waits between groups of them. The
+costliest passes by name: `CS_ScreenProbes_ActivateRays` 2.95 ms, `CS_Gather_Classified_11` 2.86,
+alias copies 1.79, `CS_GatherRaymarchedLocalLightsClassified20` 1.65.
+
+**The submit thread is our code, not the driver.** A profile with names gives it 41 % waiting, 9 % in
+`GetWriteWatch` and about 3 % in `amdxc64.dll` and `D3D12Core.dll`. Patching AMD's DLL could gain
+about 3 % of one thread. Asking Windows what changed takes 8 to 12 ms a frame: 343 questions over
+1,132 MB, 5,300 pages found written. Another 235 blocks a frame are made read-only to see the next
+write (12.5 ms, 186 of them streamed pages), and 241 writes a frame fault on one of those (24 ms of
+waiting, all threads). `VICTORY_GUARD_HOT` is made to leave such blocks open, but it counted a block
+as hot only if it was written again within 53 ms, and a frame here takes 58. With that window at
+200 ms it found them: 90 faults a frame instead of 255, and 5 ms of waiting instead of 20. The frame
+was 1 ms longer all the same, because the submit thread then compares those blocks at every refresh.
+The change was taken out again.
+
+| Tried | Frames a second | Read as |
+|---|---|---|
+| FSR 4 against FSR 3.1 | 16.9 against 17.1 | The picture's size is not the limit |
+| `VICTORY_LANE_CORE`, `VICTORY_JOIN_BORROW`, `VICTORY_TARGET_BARRIERS`, swapped in one run | 57 to 64 ms in every phase | Nothing, the first 1 to 3 ms worse |
+| Small buffers on the card (`VICTORY_CARD_BUFFERS_MIN_KB=64`) | 16.4 to 17.3 against 17.7 | Nothing, though compares fell from 17 MB in 273 ranges to 6.6 in 14 |
+| Constants copied (`VICTORY_PORT_CONSTANTS=0`) | 13 to 14 | 3 to 4 worse |
+| `VICTORY_GUARD_HOT=400` with a wider window, and `VICTORY_ASK_EARLY=4`, swapped every 10 s (150502) | 57 to 58 ms with the first, 56 to 57 with the second or with neither | Nothing, the first 1 ms worse |
+| 43 pipelines of the ray-tracing preparation left out, swapped every 10 s (151243) | Medians 55 to 60 ms in both states | Nothing |
+| Four light passes in every second frame, swapped every 10 s (151848) | 56.8 ms against 57.2 | Nothing, but pictures were saved, so a gain of the card could not show |
+| No waits between the card's jobs (`VICTORY_BARRIER_TEST`, swapped every 10 s, the picture wrong) | 55 to 57 ms a frame against 56 to 58, the card about 91 % busy against 96 | At most some 4 ms of the card: not where the time is |
+| Frame generation on a compute queue (`VICTORY_FRAMEGEN_ASYNC`), swapped every 10 s (153018) and on from the start (165717) | The card's driver closed the game ("invalid call") when the world started, both times | Does not work here; the switch was taken out |
+
+**Copies back that nobody asked for.** 17 to 22 MB a frame come back from the card's copies, 98 % of
+them into write-combined memory, which the processor reads slowly and the title rarely reads. Two
+buffers are 78 % of it. Landing them takes 22 ms of the relay thread and some 156 ms of other threads' time.
+
+`VICTORY_CARD_KEEP_MB=4` (new, off by default, 4 in `play-rx7600.ps1`) leaves what shaders write to such a copy of 4 MiB or
+more on the card. Swapped every 10 s in run 145745, with pictures saved in both states, the median
+frame was 49 to 53 ms with it and 55 to 57 without, in every one of the twelve pairs. Pictures of the
+cutscene and the room look the same either way. Run 153201 had it on from the start, at 1 MiB, for
+400 s: 16.7 to 17.7 frames a second in the room while saving pictures (15.6 with pictures and without
+it, from run 145745's means), no device error, and the cast, the cutscene and the yard right in the
+pictures. What it takes for granted is that nothing reads those bytes through title memory; a place
+not visited yet may break that.
+
+Run 153918 had it on without pictures: 18.3 to 18.7 frames a second, and the card 95 to 100 % busy.
+`VICTORY_SUBMIT_PREP`, `VICTORY_ASK_SPREAD` and `VICTORY_ASK_NORESET`, swapped every 8 s in all eight
+combinations, stayed between 53 and 55 ms. So did `VICTORY_JOIN_BORROW`, `VICTORY_LANE_CORE` and
+`VICTORY_LAND_HELPER` in run 154714, between 52 and 55, and `VICTORY_ASK_NEAR`,
+`VICTORY_LANE_PRIORITY` and `VICTORY_UNDER_WIDE` in run 155516, between 52 and 55. Larger groups
+(`VICTORY_JOIN_LISTS=128`, `VICTORY_JOIN_PARTS=16`, run 160311) gave 17.7 to 18.3 frames a second. The card is now the limit, so a shorter
+submit thread can show no gain by itself.
+
+Run 161206 swapped `VICTORY_CARD_KEEP_MB=4` every 10 s with the card's own stamps and no pictures:
+in the ten pairs from phase 14 on, 51.8 to 57.5 ms a frame with it and 57.2 to 65.3 without, faster in
+every pair by 0.7 to 9.5 ms and mostly by 4 to 6.
+
+Run 161812 repeated the four light passes in every second frame, with the setting on, the card's own
+stamps and no pictures: 52.0 to 53.7 ms with them skipped and 53.6 to 56.7 without, faster in all
+nine pairs by 1.3 to 3.1 ms, about 3 %. A light drawn in every second frame can flicker, which those
+runs did not look for, so the switch is not kept. Run 162423 did the same with the 43 pipelines of the
+ray-tracing preparation left out: 0.2 to 2.6 ms less in the nine pairs, under 1 ms in seven of them.
+
+`VICTORY_LOD_SCALE=0.5` (run 163028, `VICTORY_CARD_KEEP_MB` off) gave 16.2 to 17.8 frames a second in
+the room, where runs without either had 16.5 to 18.5. The stronger set (`VICTORY_LOD_SCALE=0.25`,
+`VICTORY_SMALL_CULL=2.5`, `VICTORY_WORLD_DIST_SCALE=0.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5`, run 163604)
+gave 14.6 to 15.6 while saving pictures, where a run with pictures and without it had about 15.6: no
+gain either. A room seen from inside has little to cut; a street may answer differently, and somebody
+has to drive there.
+
+**Pixels are about a fifth of the card's time.** At 960x540 (`-Fsr4K performance`, run 170423) the room
+ran at 19.0 to 19.9 frames a second and the card worked 45 to 47 ms a frame; at 1280x720 (run 165857,
+the rest alike) 18.1 to 18.5 and 49 to 53 ms. That is 44 % fewer pixels for 4 to 5 ms, so some 10 of
+the card's 51 ms follow the picture's size and about 40 do not: geometry, work at a fixed size, or
+the cost of the commands themselves.
+
+**The cutscene has another limit than the room.** In run 161206's cutscene the card worked 36 to
+59 ms a frame and then idled 20 to 60 ms between submissions: the processor's side is the limit
+there. In the room the card idled 3 to 8 ms: there the card is.
+
+**Less of the PC's memory, perhaps the bigger gain (run 160839, not proven).** With a texture limit of
+1,536 MB, windows up to 1,536 MB on the card and the card's memory line at 62 %, the cutscene ran at
+19 to 23 frames a second, where the runs at the 3,072 MB limit had 9 to 14. The card used 5,220 MB of
+the PC's memory there, and 6,400 to 6,700 in the others. The run ended in the game's own crash report
+(0x80000003) after about three minutes, with 84 % of the PC's memory in use. Three things changed at
+once, and a limit below 3,072 MB froze the cast before (it would also draw less), so each is being
+run by itself. `VICTORY_CARD_WINDOWS_MB=1536` alone (run 170956) is not it: the card's memory went to
+101 to 104 % of its budget, and the game to 3 to 7 frames a second in the cutscene and 3.4 to 3.8 in
+the room. The limit alone (runs 171520 and 172615, the second with the keys 12 s later) never came out of
+the story's loading screen, as the first try with all three (before 160839) did not. I first read that
+as a menu my timed keys had missed, and dropped the limit for it. The owner asked whether it was only
+a long load, and it was: in every one of these runs the pool fills right after the last key, and then
+2,350 to 2,900 batches a second begin and end until the run is closed. The loading screen holds 2.1 to 2.7 GB of
+levels at the 3,072 MB limit, so at 1,536 MB the title takes and drops the same ones. Run 160839 got
+out of it after 25 s.
+`VICTORY_VRAM_TARGET_PERCENT=62` alone (run 172046) is not it either: 12.5 to 15.5 frames a second in
+most of the cutscene, 17.6 to 19.4 in the room, and still 6,550 MB of the card's memory in use, for a
+target of 4,360.
+
+**A big limit in loading screens and a small one in play.** The title raises its job list caps in loading
+screens (+0x9c3e1c8 is 0x100000 there), so the limit (+0x9c3e060) can be written to follow it
+(`VICTORY_TITLE_TEX_POOL_PLAY_MB`). With 3,072 and 1,536 MB (run 174204, with pictures) the load took ten
+seconds, the cutscene ran at 17 to 20 frames a second and the cell at 18 to 20, with 5,200 MB of shared
+memory instead of 6,400. The pictures say why: the diner scene is never shown. At the waitress's line
+"Ele não se importa de você ficar com a mesa" the run with 3,072 MB shows Lucia in the diner and this
+one shows the cell. Standing in the cell after the cutscene is the game itself (a guard comes later, as
+the owner says), so only the same line of dialogue compares two runs. In the cell the sunlight on Lucia and
+the window frame is missing and the photo on the wall is blurred.
+
+Swapped every 20 s (run 174810), the cell took 48.5 to 51.2 ms a frame with the small limit and 52.1 to
+53.7 without, in seven of seven pairs, with 4,190 to 4,530 draws against 4,430 to 4,640. In the
+cutscene one stretch with the small limit, after the scene had loaded at the big one, ran at 49.8 ms a
+frame with the card 90 to 100 % busy, and the stretches around it with the big limit at 133 and 96 ms with
+the card idle half of the time. They are different shots, so it only says that the cutscene is slow while
+textures load.
+
+**Loading less a frame.** The title's caps (1,024 pages, 512 changes, 128 new textures a list) times a
+quarter (run 175948, pictures): 11 to 16 frames a second in the cutscene, the cast, clothes and walls right
+in the pictures looked at. Times a sixteenth (180445): 14 to 19, with Lucia in prison clothes in the diner
+and the cell without walls. The pages' cap alone at a sixteenth (181117): 6 to 18, as without. So the
+speed came from what was not loaded, and it is not a way to get it.
+
+**Small textures take 1.45 GB of the card's memory and need 0.2.** The line "small textures placed at 64
+KiB" of run 173548: 23,250 textures of 64 KiB or less take 1,453 MB in the cell, where 4 KiB steps would
+give them 201 MB, and 34,347 take 2,146 MB for 388 in the cutscene. The card is at 92 % of its 7,147 MB
+budget in the cell: 889 textures are held at 512 texels for it, 106,939 were made at a few levels, and
+16,097 MB of copies were let go to make room. `VICTORY_POOL_SMALL=1` places them at 4 KiB steps. It is off
+in ReVIctory because two runs of 2026-11-25 lost the device on another card in such textures. ToLIManl's
+VIctory-Hydra reports 12.5 to 13 frames a second with it and 10 without on an RTX 2060 with the Series S
+profile, no loss, 818 MB less in use, and keeps such textures in blocks of their own. Being tested.
+
+**Where the PC's memory goes** (run 173548, in the cell). Of the 6,191 MB shared with the card: 3,004 MB
+in 726 windows of title memory (`shadow.rs:7347`), 745 MB of buffers (`shadow.rs:6769`), 448 MB of
+upload blocks (`pool.rs:783`), and 1,673 MB that the ledger does not name, the host lists' command
+allocators among them. Windows allows half of the RAM for this, 7,449 MB.
+
+A clue about the dark speckles: with the 43 ray preparation pipelines left out (151243), the walls of
+the room are covered with specks of the same kind. Ray tests that read structures nobody built look
+like that.
+
+`VICTORY_BVH_MISS=1` makes such a test answer "nothing hit" without reading, and in the shadow
+programs "blocked" (`lit` makes those miss as well). The shader set took 379 s, and 380 of
+88,591 pipelines had to be compiled again (113 s); 6 of them ended the process that made them, with
+0xc0000005. The set without the switch also counts 6 as bad of the same 88,591. Run 164956 played 400 s with
+it: no device error, 15.1 to 15.5 frames a second in the room with pictures and the card keep off
+(about 15.6 without the switch). Five of its pictures and seven of run 153201's, which did not have
+it, show no such specks at half size, so it is not shown that the switch removes them.
+
+A warning about the picture runs: saving the pictures adds about 8 ms a frame to the submit thread,
+so the card looked 80 to 88 % busy in them and no gain on its side could show. Run 152458 measured
+the card by its own stamps with no pictures: it works 53 ms of a 57 ms frame, 45 of them the game's
+drawing queue and 8 its compute queue, and the submit thread works 53. Both are nearly full.
 
 ### What this PC can't reach
 
