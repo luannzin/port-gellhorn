@@ -18,6 +18,7 @@ too.
 - [Benchmark](#benchmark)
 - [Install](#install)
 - [Use](#use)
+- [How it works](#how-it-works)
 - [What the patch changes](#what-the-patch-changes)
 - [What didn't work](#what-didnt-work)
 - [Frame generation](#frame-generation)
@@ -98,6 +99,20 @@ From `base\`, in this order. The game stays closed for the first two.
 
 Close the browser and anything else that holds memory first. With 12.5 GB free the game fits, and
 with less Windows starts paging.
+
+## How it works
+
+None of this part is mine. ReVIctory loads the Xbox Series build's own x86-64 code into its
+process and answers what the game asks of the console. It implements the console-only system
+DLLs, `xgameruntime.dll`, `xmem.dll` and `d3d12_xs.dll` among them, with DirectStorage and audio.
+The console's Direct3D 12 command lists, which arrive through `d3d12_xs`, are translated to PC
+Direct3D 12, and the game's RDNA 2 shaders are recompiled to DXIL ahead of time. Console and PC
+differ most in memory: the console's processor and graphics chip share one, a PC's don't, so
+everything one writes and the other reads has to be noticed and copied. Most of a frame's cost on
+this PC is that.
+
+The patch here doesn't change how any of it works. It makes it start on Windows 10 and removes
+costs that only show on a PC like this one.
 
 ## What the patch changes
 
