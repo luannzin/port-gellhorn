@@ -760,6 +760,16 @@ the budget instead of 92), 38 MB in small textures that still take 64 KiB, no de
 diner, the sunlight and the cell right in the pictures looked at. The speed is as without (16 to 17
 frames a second with pictures); what it gives is room.
 
+A second run without pictures (182834): 13.5 to 15.9 frames a second in the cutscene (11.6 to 13.5 in the
+default boot 173548), the cell the same at 17 to 19.
+
+**Windows of title memory on the card, in that room** (`VICTORY_CARD_WINDOWS_MB`, with the packed
+textures). Without them the card needs about 51 ms a frame in the cell (94.5 % busy at 18.5 frames a
+second). With 1,024 MB it is 88 % busy at 19.1 to 20.0 frames a second, about 45 ms, and 6,125 MB of
+the card in use (run 183403). With 2,048 MB it is 82 % busy at 18.1 to 19.0, about 44 ms, and 6,694 MB in
+use (run 183933). So the card is faster by 6 to 7 ms and the submit thread is the limit again, at 46 to
+50 ms. No device error in either. One run each.
+
 **The card itself** (the driver's sensors, read during 182233). In the cell the chip is 100 % busy at
 2,760 to 2,830 MHz, 78 °C at its hottest point, and its memory 11 to 16 % busy: neither heat nor the
 memory's speed holds it back. In the cutscene the chip's clock falls to 1,650 to 1,720 MHz while it is
