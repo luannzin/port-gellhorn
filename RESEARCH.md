@@ -403,7 +403,9 @@ owner's overlay showed 35 and 38 frames a second in the cutscene with frame gene
   neutral pose (not a T-pose). Nothing is dropped for want of a pipeline in that scene. In run
   005820 the characters moved: the guard holds the cell door, the counsellor gestures with her
   pen, frames apart. So the poses did not reproduce with the preset and this build; the run did
-  not change `VICTORY_ALLOC_WATCHED_KB`, `VICTORY_LEGACY_MUL` or `VICTORY_TITLE_QUALITY`.
+  not change `VICTORY_ALLOC_WATCHED_KB`, `VICTORY_LEGACY_MUL` or `VICTORY_TITLE_QUALITY`. In the
+  owner's run play-20261202-011800 (outside limiter at 30 shown, 15.0 rendered) Lucia stood up
+  from her chair in the interview and then stayed in her idle animation. See 9c.
 - **Light and air.** The owner's two screenshots of the cutscene (the interview room, lamp on the
   desk) show soft bright halos around Lucia, the phone and the flag, about 50 to 70 pixels wide at
   1080p, a dark blotch in the lamp's beam, and a fine dot pattern on the back wall. The title ray
@@ -428,6 +430,83 @@ owner's overlay showed 35 and 38 frames a second in the cutscene with frame gene
 - **About 280 draws left out a frame** are the ray-tracing structure builder's stages, which is
   off (the log's own reason), not missing pipelines.
 
+## 9c. After run 011800: findings and plan (2026-12-02)
+
+The owner played with an outside frame limiter at 30 shown frames and found it smoother. Three
+things were left: the cutscene's characters stopping (above), the frame rate dropping on entering
+a new room before it settles, and a picture below the consoles'. I read the run's log with a
+helper, had another searching the other layers' issues and PRs, and had Fable 5.2 review it all
+into the plan below. Tags: measured, from code, inferred.
+
+### What the log says
+
+- **Left-out work** (measured, code). The frame line's "dropped" counts compute dispatches as well
+  as draws. In the cutscene it is 1,100 to 2,200 a frame in both 011800 and 005820, and every
+  reason line says a stage of the structure builder, which is off. So the count does not tell the
+  bad run from the good one. A pipeline counts as a builder stage when it has a spilled user-data
+  table (`pipeline.rs:336-348`, `spill.rs:39-62`), a test of its shape, not of where it came from;
+  the docs count 52 builder programs and 53 pipelines. No other compute is known to be caught,
+  but the log can't name what was left out (`draw.rs:4089`). Visible skinning
+  (`CS_PedStandardSkinning_11`) runs.
+- **Game time** (code, measured). A frame's step is the real time since the last one, held
+  between 1/rate and 1/15 s (`frame_rate.rs:27-33`). Under the limiter 8 of 15 sampled frames were
+  over 66.7 ms, so game time ran at about 94 % of real time. In 005820 the game ran at 0.4 to
+  0.8 frames a second for 30 s of the cutscene and the characters still moved, so a slow clock
+  alone is not the cause.
+- **Room-entry stutter** (measured). Each one is a streaming burst on a PC out of RAM. At the
+  first world frame: 233 MB free, 14,131 page faults, 953 ms refreshing title memory (909 of it
+  taking stale pages), the card 2 % busy. At a room entry: DirectStorage from under 90 requests a
+  second to 1,300 to 4,300, one request 2.6 s (1.3 ms of it reading), 1,669 waiting, 1.1 GB more
+  textures uploaded, 3,600 to 5,000 page faults (about 500 when steady), preparing 54.7 ms a frame
+  against 37.8. Pipelines waited 0 to 0.2 ms. Not pipelines, not the card.
+- **Sound in the cutscene** ran at 93 to 97 % of real time, the mixer 79 to 88 % busy with
+  Opus decoding on its own thread: 5,900 to 7,100 packets a second against 2,300 to 2,700 in
+  gameplay.
+
+### What other layers found (2026-12-02)
+
+- VIctory-SandBar issue #11: faces froze in their rest pose because the face pass wrote to a
+  mirrored pool on the card that never came back to title memory.
+- HUMAN PR #21: head, skinning and face pipelines were dropped on their first frames when a shared
+  wait budget ran out on a cold cache.
+- El1xr PR #474: the 1/15 s step ceiling patched (`VICTORY_SIM_MAX_STEP_MS`); not tried on
+  cutscene animation.
+- VIctory-xmem issue #159: slow stretches follow texture volume, not draws; PR #93: reads of
+  title memory on the card moved to a copy queue.
+- El1xr PR #420: ray tracing at about 14 fps against 19.7 without on its card, reflections back,
+  mirrors black. No layer has traced light and shadows at a playable rate.
+
+### Plan, most value for the effort on this PC first
+
+| # | What | Why | Test (no driving) |
+|---|---|---|---|
+| 1 | The 15 fps limit inside the layer, and the freeze reproduced | Inferred: the title retires its DirectStorage batches in order once or twice a frame (`dstorage.rs:958-967`), so fewer frames stream less, and the cutscene's next animations can arrive late on a PC that is paging. The bad run had the limiter, the good one didn't. At title rate 15 the step is fixed at 1/15 s and the title's own limiter paces frames evenly, which frame generation wants | Two `-SkipIntro` boots with capture: `VICTORY_FRAME_INTERVAL_MS=66.667` with `VICTORY_TITLE_FPS=off` (as the outside limiter), then title rate 15. Compare the interview's frames with 005820's and the DirectStorage waits |
+| 2 | Name the 53 "builder" pipelines | If a ped, cloth or face program is among them, the shape test is a real bug | Diagnostics: log each builder pipeline's program name once (`pipeline.rs:632`), one boot |
+| 3 | RAM | The only item that ends the stutter instead of easing it | Two more 8 GB DIMMs (four channels). Free now: a fixed 32 GB page file; it grew from 6.8 to 28 GB in a run |
+| 4 | Uploads spread out | Preparing goes from 38 to 55 ms in a burst | `VICTORY_AB=20,VICTORY_UPLOAD_AHEAD` (first uploads on their own copy queue, at most 96 MB in flight); `VICTORY_DSTORAGE_PRIORITY=below` in a boot of its own, watching item 1 |
+| 5 | Frame generation off the submit thread | `allow_async: false` (`framegen.rs:999`) makes frames inside the present, on the thread that limits us | A switch for it, swapped by `VICTORY_AB`; submit thread ms and shown rate |
+| 6 | The Series S quality levels back | The preset's lower levels gave 13.4 to 15 fps, inside the noise, and the card is no longer the limit (77 to 80 % busy) | Two boots with capture, with and without `VICTORY_TITLE_QUALITY` |
+| 7 | The light stand-in outside the cutscene | `bounds` may leave dark rooms black | `VICTORY_AB=20,VICTORY_AMBIENT` with capture into the first gameplay room; a low share (0.3) if rooms go black |
+| 8 | Work that only serves rays skipped while the builder is off | 1 to 3 ms of the card (inferred) | After item 2 |
+| 9 | The step ceiling raised | Ends the 6 % slow motion above 66.7 ms a frame | A 100 ms ceiling, timers logged |
+| 10 | Cutscene sound | Not heard yet. If its pace tracks the frames over 66.7 ms, item 9 is its fix | Compare per window in the logs; otherwise a core of its own for the mixer |
+
+### What this PC can't reach
+
+- **Ray-traced light and shadows.** 20 to 29 ms of the card on an RX 7900 XTX or 9070 XT and
+  about 1 GB of arenas (`docs/ray-tracing-cost.md`); here roughly 50 to 70 ms more, on a card at
+  90 % memory, where passes over the budget run 20 to 30 times slower.
+- **Tracing the static world only.** The top level is built every frame with the dynamic
+  instances in it, and the traces alone were 24 ms on the 7900 XTX.
+- **The Series X profile.** Shared memory reached 7,424 of 7,449 MB with Series S, and another
+  layer loses the device on 8 GB cards with it.
+- **Better textures.** The log says the card has no room for more; quality is bound by its
+  memory.
+- **HDR** is possible and cheap, with an HDR screen.
+
+So the ceiling here is the Series S picture at its own quality levels with a tuned stand-in, 15
+real frames shown as 30. The consoles' look needs a 16 GB card and 32 GB of RAM.
+
 ## 10. Sources
 
 - PortWatch VI tracker: <https://portwatch-vi.xyz/> and <https://portwatch-vi.xyz/data/tracker.json>
@@ -439,4 +518,8 @@ owner's overlay showed 35 and 38 frames a second in the cutscene with frame gene
 - Notebookcheck: <https://www.notebookcheck.net/GTA-6-PC-ports-reach-gameplay-despite-Take-Two-s-GitHub-DMCA.1459752.0.html>
 - TweakTown: <https://www.tweaktown.com/news/114877/gta-6-pc-port-takedown-confirmed-take-two-cites-rockstars-ban-on-reverse-engineering/index.html>
 - Make Tech Easier: <https://maketecheasier.com/take-two-dmca-github-leonida-takedown/>
+- VIctory-SandBar issue #11 (faces in rest pose): <https://github.com/SandBar-developer/VIctory-SandBar/issues/11>
+- HUMAN PR #21 (skinning and face pipelines dropped): <https://github.com/HumanlyDev/HUMAN/pull/21>
+- El1xr PR #474 (step ceiling) and #420 (ray tracing): <https://github.com/kylepelham/El1xr/pull/474>, <https://github.com/kylepelham/El1xr/pull/420>
+- VIctory-xmem issue #159 and PR #93 (streaming stutter): <https://github.com/lobomfz/VIctory-xmem/issues/159>, <https://github.com/lobomfz/VIctory-xmem/pull/93>
 - 80.lv, launch-day sales (the game released 2026-11-19 on PS5 and Xbox Series): <https://80.lv/articles/report-gta-6-generated-nearly-usd2b-in-sales-by-launch-day>
