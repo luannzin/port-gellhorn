@@ -49,6 +49,10 @@ Each row adds to the one above it. Every figure is from that run's own log, per 
 | Big default-allocator blocks write-watched | 14.4 to 15.5 | 65 to 69 ms | 56 to 59 ms | 84 to 86 % |
 | The last run | **15.2 to 15.6** | **64 to 66 ms** | 54 to 59 ms | 77 to 80 % |
 
+The texture pool has been at 3,072 MB since 2026-12-02, because at 2,048 MB the cutscene's cast
+freezes (see [Known problems](#known-problems)). The first room after it ran at 14 to 15 frames a
+second with it, rough numbers from a PC that was also playing a video.
+
 The room's view changes what a frame costs: the same spot gave 2,300 to 6,300 draws a frame
 between runs. Read a difference under about a tenth as nothing. That is why the row with the data
 shaders is slower than the one above it: the card got lighter, and the scene got heavier.
@@ -119,7 +123,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Twenty-three files of ReVIctory changed or added, 1,275 lines added and 188 taken out, with
+Twenty-four files of ReVIctory changed or added, 1,340 lines added and 188 taken out, with
 ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
@@ -151,6 +155,12 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   failed to read the player's save three times each with "os error 32", most likely from this: an
   empty folder of an old version is still there. It now stays for the next read, and a test covers
   it. Not run in the game yet. A third run failed with another error, not explained.
+- **Game time that keeps to the clock below 15 frames a second** (`VICTORY_SIM_MAX_STEP_MS=100`,
+  `frame_rate.rs`, off; the two places in the game were found by
+  [El1xr](https://github.com/kylepelham/El1xr/pull/474), GPL-3.0). The game moves its time by at
+  most 1/15 s a frame, so it runs in slow motion below that rate. Over part of the prologue's
+  cutscene the game ran at 72 % of real time without it and 93 % with it, and in the first room
+  at 88 and 97 %. One run each way. No driving has been tried with it: physics takes longer steps.
 - **Two switches not measured yet, both off**: `VICTORY_FRAMEGEN_ASYNC=1` lets frame generation
   use a compute queue, and `VICTORY_ANISOTROPY=2` to `16` filters the game's plain wrapped
   textures anisotropically.
@@ -183,17 +193,23 @@ From outside the game, AMD's AFMF 2 in the driver or Lossless Scaling over the b
 (`-Borderless`) also double it, but they make frames over the HUD too. Either way the game still
 reacts at the rendered rate.
 
+The upscaler behind it is FSR 3.1.6 unless `-FsrVersion 4` is given. With it FSR 4.1.2 loads on the
+RX 7600 (run 101028, the same cutscene, shared memory up to 7,310 of 7,449 MB). No picture has been
+compared at full size yet.
+
 ## Known problems
 
 - **15 to 20 frames a second rendered**, not 30; 30 to 40 only with frame generation.
 - **The picture is below the consoles'.** It is the Series S profile at 1280x720, upscaled, and
   the title's ray-traced light has no structures to hit (see Light and air).
-- **Characters in the prologue's cutscene stop following it** in some runs: in the owner's run
-  of 2026-12-02 01:18 Lucia stood up from her chair and then stayed in her idle animation. In run
-  005820 the same scene played right. It happened again in run 075028. One boot of it with the
-  texture limit at 4 GB instead of 2 GB (`VICTORY_TITLE_TEX_POOL_MB`) played right, at 9 to 14
-  frames a second where the frozen run had 13 to 18, and with shared memory over its budget. One
-  run each way is not proof: 005820 played right with 2 GB. The preset still has 2 GB.
+- **Characters in the prologue's cutscene stopped following it** with the texture limit at 2 GB
+  (`VICTORY_TITLE_TEX_POOL_MB`): Lucia stood idle and the waitress was gone, in the owner's run of
+  2026-12-02 01:18 and in 2 of 2 boots on 2026-12-02. With the limit at 3 GB the cast was right in
+  6 of 6 boots, judged from pictures, and at 4 GB in one boot the owner watched. The preset now has
+  3 GB. The cutscene costs 3 to 5 frames a second against the frozen runs. One run from before,
+  005820, had 2 GB and an animated cast, and why the limit freezes the cast is not known; the
+  measurements are in [RESEARCH.md](RESEARCH.md), section 9c. Shared memory peaks at 7.2 to 7.3 GB
+  of its 7.45.
 - **Sound** broke up and dragged where the title's mixer thread ran out of processor: it also
   decoded the Opus packets it queues, and at 95 % busy the sound ran at 70 % of real time. The
   decoding now runs on a thread of its own (`VICTORY_APU_ASYNC`, on; `0` turns it off). Swapped

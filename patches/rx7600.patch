@@ -258,7 +258,7 @@ index 175eb1c..6c05085 100644
      value
          .parse::<NonZeroUsize>()
 diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
-index 068b660..0b4ec31 100644
+index 068b660..1eb29c0 100644
 --- a/apps/victory/src/run.rs
 +++ b/apps/victory/src/run.rs
 @@ -51,12 +51,12 @@ fn use_fsr(
@@ -302,6 +302,21 @@ index 068b660..0b4ec31 100644
      unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
      cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
  }
+@@ -307,6 +314,14 @@ pub fn run(
+             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
+         }
+     }
++    // Game time keeps to the wall clock below 15 frames a second
++    // (VICTORY_SIM_MAX_STEP_MS; the title's 1/15 s without it).
++    #[cfg(windows)]
++    if execute {
++        let size = image.info().size_of_image as usize;
++        // SAFETY: the image stays mapped and nothing of it has run yet.
++        unsafe { victory_loader::frame_rate::raise_longest_step(image.base(), size) };
++    }
+     // The title's per-frame constant ring (VICTORY_TITLE_CBV_ALIGN,
+     // VICTORY_TITLE_RING_PAGES; each off without it): constant buffers on
+     // 256 bytes, a bigger ring.
 diff --git a/crates/victory-gpu/src/ambient.rs b/crates/victory-gpu/src/ambient.rs
 index 20533c7..b68345d 100644
 --- a/crates/victory-gpu/src/ambient.rs
@@ -2265,12 +2280,92 @@ index 1be130b..192fce0 100644
      /// `clzero` loops run as plain stores: the lines they name are zero and no other byte,
      /// and the pointer, the scratch register and the flags come out as from the loop.
      #[test]
+diff --git a/crates/victory-loader/src/frame_rate.rs b/crates/victory-loader/src/frame_rate.rs
+index b5755c4..e5ff142 100644
+--- a/crates/victory-loader/src/frame_rate.rs
++++ b/crates/victory-loader/src/frame_rate.rs
+@@ -41,6 +41,10 @@
+ //! compared before anything is written; a site whose bytes differ is left
+ //! alone and said so (another build of the title).
+ 
++use crate::constant_ring::Immediate;
++#[cfg(windows)]
++use crate::constant_ring::{apply_immediates, matches};
++
+ /// The switch: the interval in milliseconds our frame clock ticks at
+ /// (`victory-gpu`'s `frame`), 0 for no wait at all. `None` if unset or
+ /// malformed (said why).
+@@ -227,6 +231,50 @@ pub unsafe fn apply(base: usize, size: usize, rate: u32, sites: &[Site]) -> Vec<
+ /// The timers' shortest step in seconds, `1 / rate` (data, a float).
+ pub const MIN_STEP: usize = 0x6849844;
+ 
++/// The two loads of the timers' longest step, the 1/15 s at +0x6159ec0: in
++/// +0x2226040, and in +0x22264d0 for the timer it steps itself. A longer frame
++/// moves game time by 1/15 s only: slow motion below 15 frames a second.
++/// (Found by El1xr, https://github.com/kylepelham/El1xr/pull/474, GPL-3.0.)
++const STEP_LOADS: [Immediate; 2] = [
++    // vmovss xmm3, [rip+3f33e73h]
++    Immediate { window: 0x2226045, imm: 4, bytes: &[0xc5, 0xfa, 0x10, 0x1d, 0x73, 0x3e, 0xf3, 0x03] },
++    // vmovss xmm0, [rip+3f33685h]
++    Immediate { window: 0x2226833, imm: 4, bytes: &[0xc5, 0xfa, 0x10, 0x05, 0x85, 0x36, 0xf3, 0x03] },
++];
++
++/// A float of the image holding 0.1 s.
++const STEP_100_MS: usize = 0x6159dfc;
++
++/// The displacement with which `load` reads the image's `at`.
++fn displacement(load: &Immediate, at: usize) -> u32 {
++    (at as i64 - (load.window + load.bytes.len()) as i64) as i32 as u32
++}
++
++/// `VICTORY_SIM_MAX_STEP_MS=100`: the timers' longest step is 0.1 s.
++///
++/// # Safety
++/// The image of `size` bytes at `base` stays mapped and no thread runs its
++/// code yet.
++#[cfg(windows)]
++pub unsafe fn raise_longest_step(base: usize, size: usize) {
++    let Ok(spec) = std::env::var("VICTORY_SIM_MAX_STEP_MS") else { return };
++    if spec.trim() != "100" {
++        eprintln!("VIctory: VICTORY_SIM_MAX_STEP_MS={spec}: expected 100");
++        return;
++    }
++    // SAFETY: as the caller says.
++    if unsafe { matches(base, size, STEP_100_MS, &0.1f32.to_le_bytes()) } != Ok(true) {
++        tracing::warn!("the timers' longest step not raised, the title's float there is not 0.1 (another build?)");
++        return;
++    }
++    for load in &STEP_LOADS {
++        // SAFETY: as the caller says.
++        unsafe {
++            apply_immediates(base, size, std::slice::from_ref(load), displacement(load, STEP_100_MS), "longest timer step (VICTORY_SIM_MAX_STEP_MS)");
++        }
++    }
++}
++
+ /// Gives the title another rate while it runs (the overlay's menu): the
+ /// reads [`apply`] patched, and what the title made of them before, its frame
+ /// time and its timers' shortest step. Whether all were there to change.
+@@ -331,6 +379,13 @@ mod tests {
+         assert_eq!(title_rate(0.0, Some("lots")), None);
+     }
+ 
++    #[test]
++    fn the_longest_steps_loads_read_the_titles_fifteenth() {
++        for load in &STEP_LOADS {
++            assert_eq!(load.bytes[load.imm..], displacement(load, 0x6159ec0).to_le_bytes());
++        }
++    }
++
+     /// The title's own arithmetic: its 30 is the 33,333 us the log shows,
+     /// on a 60 Hz display and on a 120 Hz one.
+     #[test]
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..b1e6ad4
+index 0000000..4976eaf
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,76 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -2316,9 +2411,11 @@ index 0000000..b1e6ad4
 +    VICTORY_SNAPSHOT_POOL     = '64'
 +    VICTORY_RIPE_BLOCKS       = '2'
 +    VICTORY_UP_QUEUE_KEEP_MB  = '64'
-+    # 2,048 against 3,072 (play-20261201-200241): memory shared with the card 5.8 GB instead of
-+    # 6.7, the card's own at 90 % of its budget instead of 96 %.
-+    VICTORY_TITLE_TEX_POOL_MB = '2048'
++    # At 2,048 the prologue's cast stops moving after the exterior shot, with the title mapping
++    # the same pages over and over (37,000 to 43,000 a second; play-20261202-075028, 094921). At
++    # 3,072 it does not (093959, 094443), and the memory shared with the card peaks at 7.15 and
++    # 7.17 GB of its 7.45. At 3,977, a Series S's own, it reaches 7.57 (075822).
++    VICTORY_TITLE_TEX_POOL_MB = '3072'
 +    # One step under the Series S levels (play-20261201-204336): 14.5-15.5 fps where the runs
 +    # before had 12.5-13.4, 32,000 list calls a frame instead of 42,000-47,000; scenes differ,
 +    # so read it as "not slower". The title stops at start (0x80000003) with

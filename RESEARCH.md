@@ -555,6 +555,72 @@ Two helpers looked further (files and lines in their reports, inferred unless ma
 - Next tests: the same boot with 3,072 MB, each limit twice; `VICTORY_DSTORAGE_LOG=<file>` in a good
   and a bad boot, to compare which reads came before the cut; then `VICTORY_SOFT_PAGES=0`.
 
+### The freeze follows the texture limit (2026-12-02, 10:00)
+
+The same boot with each limit, all from the day's diagnostics build with capture on. "Same page"
+is the most pages a second the title mapped again to the page they already had (the
+`streamed pages in our table` line).
+
+| Run | Limit | Cast | Over-limit mark in the scene | Same page a second, at most | Title frames a second | Shared memory, at most |
+|---|---|---|---|---|---|---|
+| 075028 | 2,048 MB | frozen | 74 to 100 % | 36,594 | 13 to 18 | 6.5 GB |
+| 094921 | 2,048 MB | frozen | 86 to 100 % | 42,935 | 10 to 18 | 6.1 GB |
+| 093959 | 3,072 MB | right | 18 to 64 % | 1 | 8 to 12.5 | 7,153 MB |
+| 094443 | 3,072 MB | right | 17 to 75 % | 0 | 7 to 12.7 | 7,172 MB |
+| 095536 | 3,072 MB | right | 18 to 51 % | 0 | 10 to 13 | 7,242 MB |
+| 101028 | 3,072 MB | right | 27 to 80 % | 0 | 6 to 12.7 | 7,310 MB |
+| 101414 | 3,072 MB | right | 32 to 64 % | 0 | 8 to 14 | 7,252 MB |
+| 075822 | 3,977 MB | right | 0 %, two windows 11 and 35 % | 0 | 9 to 14 | 7,574 MB |
+
+The owner watched 075822. In the others the cast was judged from pictures taken every eighth frame: frozen means
+Lucia standing idle after the exterior shot and no waitress, right means the waitress there and
+Lucia seated and changing pose. 095536 also had FSR 4 and the raised clock step, 101028 FSR 4 alone
+and 101414 the raised step alone, below. Someone was watching a video on this PC for part of the
+morning, so the frame rates are rough.
+
+Read as: below the title's own 3,977 MB the pool fills, the title marks it over the limit, and at
+2,048 MB it then maps the same pages to the processor over and over, with DirectStorage nearly idle
+(Fable 5.2 found the storm in the logs; that it is the title retrying a load is inferred). Three
+points are open. Run 005820 had 2,048 MB, at most 6,466 same-page maps a second and an animated
+cast, so the limit alone is not the whole cause. 011800 (2,048 MB, frozen) had six windows of the storm. The caller of the maps is not known. And
+two runs of each are few.
+
+The preset now has 3,072 MB. The scene costs about 3 to 5 frames a second against the frozen runs,
+part of it because the cast is drawn and moving; the first room after it ran at 14 to 15.
+
+**Other leads from Fable** (from code, inferred): `VICTORY_TITLE_PRIORITIES=0` in `play.ps1` turns
+off the layer's own fix for idle title threads that starve, which fits the slow good runs;
+`VICTORY_SOFT_PAGES` reads of pages with no data yet. Both are tests for later.
+
+**FSR 4.** The runs had never asked for it: `play.ps1` defaults `-FsrVersion` to 3, and the log says
+`asked="FSR 3.1" version="3.1.6"`. With `-FsrVersion 4` run 095536 loaded 4.1.2 on the RX 7600.
+Frame generation stays 3.1.6. In 095536 two pictures of one shot have dark speckles on Lucia's
+face, and a plain shirt where the 3.1 runs have a patterned one, which looks like textures still
+loading. The same shot is clean in 101028 and 101414, so neither change alone does it. No
+sharpness comparison at full size yet. With FSR 4 the shared memory peaked at 7,310 MB of 7,449.
+
+**The clock step.** `VICTORY_SIM_MAX_STEP_MS=100` points the two loads of the title's 1/15 s
+ceiling (title+0x2226045, title+0x2226833, found by El1xr PR #474) at the image's 0.1. Game time
+against the title's real timer, over part of the cutscene at 9.6 to 14 frames a second and then in
+the first room at 14 to 15 (`VICTORY_TIMER_LOG=1`, one run each way):
+
+| | Cutscene | First room |
+|---|---|---|
+| Title's own 1/15 s (101028) | 26.2 s in 36.2 (72 %) | 10.6 s in 12.1 (88 %) |
+| Raised to 0.1 s (101414) | 38.4 s in 41.3 (93 %) | 5.9 s in 6.1 (97 %) |
+| Raised to 0.1 s, FSR 4 too (095536) | 28.1 s in 30.2 (93 %) | not read |
+
+Off by default. It leaves less real time for streaming per second of game time, and the physics
+step gets longer; no driving has been tried with it.
+
+**The release profile.** Every run above is the diagnostics profile (no LTO, 16 codegen units).
+Run 101810 is thin LTO with one unit, with the diagnostics feature so that the keys work, 3,072 MB
+and FSR 3.1. The first room ran at 14.7 to 15.7 frames a second against 12.5 to 15.9 in the two
+diag runs of the same settings (093959, 094443). The cutscene's start ran slower (1 to 8) and its
+end faster (12 to 13). One run on a PC that was also playing a video: nothing to conclude. The
+release build took 10 min 28 s at idle priority. The cast was right (the waitress in the pictures),
+and the most same-page maps a second were 11.
+
 ### What this PC can't reach
 
 - **Ray-traced light and shadows.** 20 to 29 ms of the card on an RX 7900 XTX or 9070 XT and
