@@ -754,7 +754,22 @@ budget in the cell: 889 textures are held at 512 texels for it, 106,939 were mad
 16,097 MB of copies were let go to make room. `VICTORY_POOL_SMALL=1` places them at 4 KiB steps. It is off
 in ReVIctory because two runs of 2026-11-25 lost the device on another card in such textures. ToLIManl's
 VIctory-Hydra reports 12.5 to 13 frames a second with it and 10 without on an RTX 2060 with the Series S
-profile, no loss, 818 MB less in use, and keeps such textures in blocks of their own. Being tested.
+profile, no loss, 818 MB less in use, and keeps such textures in blocks of their own. One run here
+(182233, five minutes, with pictures): 5,370 MB of the card in use in the cell instead of 6,606 (72 % of
+the budget instead of 92), 38 MB in small textures that still take 64 KiB, no device error, and the
+diner, the sunlight and the cell right in the pictures looked at. The speed is as without (16 to 17
+frames a second with pictures); what it gives is room.
+
+**The card itself** (the driver's sensors, read during 182233). In the cell the chip is 100 % busy at
+2,760 to 2,830 MHz, 78 °C at its hottest point, and its memory 11 to 16 % busy: neither heat nor the
+memory's speed holds it back. In the cutscene the chip's clock falls to 1,650 to 1,720 MHz while it is
+half idle. Windows' hardware scheduling of the card is off (`HwSchMode` 1) and has never been tried here.
+
+**The road between the PC and the card** (a copy test of 4 GB, no game running): 6.8 to 7.0 GB a
+second either way, all that PCIe 3.0 x8 gives, so nothing is wrong with the slot. Inside the card
+the same copy runs at 89 to 129 GB a second. The base's notes say that every draw takes its vertices,
+indices and constants out of the windows of title memory, which lie on the PC's side of that road
+(`shadow.rs`, `VICTORY_CARD_WINDOWS_MB`).
 
 **Where the PC's memory goes** (run 173548, in the cell). Of the 6,191 MB shared with the card: 3,004 MB
 in 726 windows of title memory (`shadow.rs:7347`), 745 MB of buffers (`shadow.rs:6769`), 448 MB of

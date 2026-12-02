@@ -96,10 +96,11 @@ Found on 2026-12-01 and 2026-12-02, each from the log or the pictures of a run. 
 | Frame generation did not run with the Series S profile | 15 to 20 shown | 30 to 40 shown |
 | Where the card's time goes | Unknown | 1,317 kinds of work, the costliest 3.3 ms. 44 % fewer pixels save 5 ms of 51 |
 | What limits the cutscene | Unknown | The processor: the card idles 20 to 60 ms a frame while textures load |
-| Small textures each take 64 KiB of the card's memory | 23,250 of them: 1,453 MB in the cell | They need 201 MB. Being tested |
+| Small textures each take 64 KiB of the card's memory | 6,606 MB of the card in use in the cell, 92 % of its budget | 5,370 MB, 72 %, with `VICTORY_POOL_SMALL=1`. One run, right pictures; not the default yet |
+| How fast the PC and the card exchange data | Unknown | 6.9 GB a second, all that PCIe 3.0 x8 gives. Inside the card 89 to 129 |
 
-The last one is the most promising. The card is at 92 % of its budget in the cell, 889 textures there
-are held at 512 texels because of it, and in the cutscene the same waste comes to 1.7 GB.
+Packing small textures makes no frame faster by itself. It makes room on the card, and what to put
+there is the next test: the 3 GB of game memory the card now reads out of the PC's RAM.
 
 ## Install
 
