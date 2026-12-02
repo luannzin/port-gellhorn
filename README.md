@@ -6,8 +6,8 @@ ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your
 for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
-frames a second. Now it holds **15 frames a second** in the first gameplay room with the picture
-right. This repository is what got it there: one patch on top of a pinned ReVIctory
+frames a second. Now it shows **30 to 40 frames a second** with FSR frame generation, the HUD kept
+out of the made frames, from **15 to 20 rendered**. This repository is what got it there: one patch on top of a pinned ReVIctory
 commit, a launch script with this PC's settings, and every run's numbers, the ones that failed
 too.
 
@@ -116,7 +116,8 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Seven files of ReVIctory changed and two added, 358 lines in all. In the order they mattered:
+Twenty files of ReVIctory changed or added, 1,175 lines added and 174 taken out, with ReVIctory
+PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
   `D3D12SDKPath`, and `build.rs` copies `D3D12Core.dll` beside it. Windows 10's own runtime stops
@@ -135,6 +136,13 @@ Seven files of ReVIctory changed and two added, 358 lines in all. In the order t
   copy back only after a reset, and crashed at the first close.
 - **Command allocators given back at a reset** (`VICTORY_LIST_PARK`, `host/rec.rs`). It works, and
   it saved no memory here, so the script leaves it off.
+- **SSE4a instructions replaced at their first fault** (`console_insn.rs`). `extrq` and `insertq`
+  were emulated in an exception handler on every pass; now 0 faults a second.
+- **The sound's pace in the log, and Opus off the mixer's thread** (`dsp.rs`, `apu.rs`,
+  `VICTORY_APU_ASYNC`). See [Known problems](#known-problems).
+- **The light stand-in's bounds without its light** (`VICTORY_AMBIENT=bounds`, `ambient.rs`), and
+  in diagnostics builds `VICTORY_AB` can swap `VICTORY_AMBIENT` and `VICTORY_AMBIENT_ALPHA`, and
+  frames captured with `VICTORY_CAPTURE` carry the switches in their names.
 
 ## What didn't work
 
@@ -153,19 +161,42 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 
 ## Frame generation
 
-Not measured yet. ReVIctory's own FSR frame generation needs the Series X profile, which doesn't
-fit in 8 GB. What is left works from outside the game: AMD's AFMF 2 in the driver, or Lossless
-Scaling, over the borderless window (`-Borderless`). Either shows 15 frames as 30. The game still
-reacts at 15, and at that rate a made-up frame shows its seams.
+ReVIctory's own FSR frame generation now runs with the Series S profile too (ReVIctory PR #11,
+applied here), with the HUD kept out of the made frames: `-Fsr4K quality -FrameGen`. In run
+play-20261202-003320 the game rendered 15 to 20 frames a second through the prologue's cutscene
+and first rooms, up to 23, and the screen showed 30 to 40, every made frame with the HUD-less
+picture. The owner's overlay showed 35 to 40 in the cutscene, and they felt little or no input
+lag. With an outside frame limiter at 30 shown frames (15 rendered) the picture was smoother still.
+From outside the game, AMD's AFMF 2 in the driver or Lossless Scaling over the borderless window
+(`-Borderless`) also double it, but they make frames over the HUD too. Either way the game still
+reacts at the rendered rate.
 
 ## Known problems
 
-- **15 frames a second**, not 30.
-- **Some characters in the prologue stand in a neutral pose** where they should be animated.
-- **Sound breaks up** at this frame rate.
-- **About 280 draws a frame are left out** in the test room for want of a pipeline that never
-  gets made.
-- **A place seen for the first time stutters** until a warm has made its pipelines.
+- **15 to 20 frames a second rendered**, not 30; 30 to 40 only with frame generation.
+- **The picture is below the consoles'.** It is the Series S profile at 1280x720, upscaled, and
+  the title's ray-traced light has no structures to hit (see Light and air).
+- **Characters in the prologue's cutscene stop following it** in some runs: in the owner's run
+  of 2026-12-02 01:18 Lucia stood up from her chair and then stayed in her idle animation. In run
+  005820 the same scene played right. Not traced yet.
+- **Sound** broke up and dragged where the title's mixer thread ran out of processor: it also
+  decoded the Opus packets it queues, and at 95 % busy the sound ran at 70 % of real time. The
+  decoding now runs on a thread of its own (`VICTORY_APU_ASYNC`, on; `0` turns it off). Swapped
+  every 20 s through the prologue's cutscene, the sound ran at 97 to 100 % of real time with it
+  and at 68 to 97 % without. Not heard by a person yet.
+- **Light and air** had soft bright halos around lamp-lit faces and a bright haze in rooms. The
+  title ray traces its indirect light in its own compute shaders, ReVIctory's builder for their
+  structures is off (it cost some 40 ms a frame on an RX 7900 XTX), so every ray misses and
+  ReVIctory adds an estimate of the light from what the screen shows (`VICTORY_AMBIENT`, 0.8 in
+  its script). Swapped every 20 s through the prologue's cutscene, that added light made the
+  halos and the haze, and without it the title's own light was right in every room the cutscene
+  showed. The script here now keeps only the stand-in's bounds on missed reflections and glass
+  (`VICTORY_AMBIENT=bounds`, new); F7 adds light back while playing where a place is too dark.
+  Places outside the cutscene are not checked yet.
+- About 280 draws a frame are left out in the test room. They are the ray-tracing structure
+  builder's stages, which is off, so nothing is missing from the picture for it.
+- **A place seen for the first time stutters** until a warm has made its pipelines, and entering
+  a new room drops the frame rate for some seconds before it settles.
 - Everything [ReVIctory lists](https://github.com/ReTerryDavis/ReVIctory#status) for itself.
 
 ## Credits

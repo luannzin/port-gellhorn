@@ -319,6 +319,115 @@ expected to give, with how to test it:
 | 6 | Resizable BAR by a patched BIOS (ReBarUEFI lists X99 boards) and Windows 11, then `VICTORY_WINDOWS_BAR_MB` | 3 ms of 29 on the reference PC; more behind PCIe 3.0 | Flashing the board's firmware can leave it dead | — |
 | 7 | Frame generation outside the layer (AMD AFMF 2 in the driver, or Lossless Scaling, which is installed) | 15 fps shown as 30 | Not real frames: at a base of 15 fps, visible ghosts and a frame more of latency | By eye |
 
+## 9b. Sound, frame generation, console instructions (2026-12-02)
+
+The owner played borderless at 12–20 fps with Lossless Scaling's 2x frame generation, above 30
+shown most of the time. Four problems remained: sound that crackles and drags, wrong light and
+air, characters that stand still in a neutral pose through the prologue's cutscene, and marks on
+the player character. This section covers what I measured and changed for the first one, and
+what is set up for the others.
+
+### Sound: the title's mixer runs out of processor
+
+I added a line to the log every ten seconds (`audio pace`, `victory-hle` `dsp.rs`). It counts the
+gaps between two DSP blocks of a stream by size (a block is 1,024 frames, 21.3 ms) and the
+mixer thread's waits. It also gives that thread's share of a processor, counted in cycles,
+because the system's thread times miss a thread that works a millisecond and sleeps.
+
+Run play-20261202-003320 booted into the world without input (Series S, PC FSR quality with FSR
+frame generation). The mixer is one thread, already at priority 15. It waits on an event with no
+time limit, 25 to 170 times a second, and decodes the Opus packets it queues on the same thread
+(the layer decodes them when they are queued). Over 24 windows:
+
+| Mixer thread busy | Opus decoding on it | Sound against real time |
+|---|---|---|
+| 56 % (main menu) | 205 ms a second | 97 % |
+| 66–73 % | 170–200 ms a second | 98–99 % |
+| 79–84 % | 265–330 ms a second | 72–94 % |
+| 94–96 % | 350–375 ms a second | 68–75 % |
+
+The thread is short of processor time, and our Opus decoding is the part that grows. Two
+switches I tried in the same run did nothing, as the reviewer of the plan expected:
+
+- `VICTORY_AUDIO_BOOST=1` raises the threads that feed the audio units to time critical. The
+  mixer was at 15 already ("was=15" in the log).
+- `VICTORY_PRECISE_WAITS=1` ends the title's waits of 2 to 50 ms on a high-resolution timer. The
+  mixer's waits have no time limit, so it never applies to them.
+
+I took both out of the code again afterwards, with the count of the mixer's waits: they hooked
+every wait of every title thread for no measured gain.
+
+The fix to test is `VICTORY_APU_ASYNC=1`. Packets are decoded on a worker thread of the
+connection's own, as the console's decoder works beside the title, and results still come in the
+order of their commands; one not decoded yet answers "pending", which the title polls for. Other ports did the
+same (VIctory-xmem PR #155 and issue #137, El1xr PR #407). One packet's samples no longer take a
+new 46 KB block each.
+
+Run play-20261202-005820 booted into the prologue without input and swapped it every 20 s
+(`VICTORY_AB`), 21 windows of ten seconds through the cutscene:
+
+| | Mixer thread busy | Sound against real time |
+|---|---|---|
+| Decoding on the mixer | 62–95 % | 68–100 %; 78 % and 68 % at 390–415 ms of decoding a second |
+| Decoding on its own thread | 36–88 % | 92–100 %; 98 % and 97 % at 310–440 ms of decoding a second |
+
+Two windows (one each side) had a stream that was silent for 21 and 117 s between shots, which
+pulls their mean gap down; they are left out above. The title never asked for a result still being
+decoded. `VICTORY_APU_ASYNC` is on by default now (`0` turns it off). Nobody has listened to it
+yet.
+
+### Console instructions
+
+`extrq` and `insertq` (SSE4a, AMD only) were emulated in an exception handler on every pass. The
+first fault at an immediate form now replaces it with a jump to plain code, as foxhound PR #386
+does. In run 003320: 0 such faults a second, 12 places replaced. I also fixed three races the
+review found: a thread that faulted on bytes another thread was replacing could crash, the
+instruction was decoded from bytes that could change under it, and a failed patch used up stub
+memory.
+
+### FSR frame generation on Series S
+
+ReVIctory PR #11 (series-s-fsr-hudless, by SAVillena) is applied: the PC FSR and FSR 3.1.6 frame
+generation run with the Series S profile, and the HUD is kept out of the made frames, since on
+Series S the title draws its UI on a display plane of its own. Run 003320: 19 of 19 frames
+generated, 19 with the HUD-less picture, 30 shown from 15. Start it with `-Fsr4K quality
+-FrameGen`; the DLLs are in `bin\fidelityfx-2.4.0`.
+
+Over the whole of run 003320 the log's frame line gave 15 to 20 rendered frames a second through
+the cutscene and the first rooms, up to 23, with dips to 9 to 13 when a new place streamed in. The
+owner's overlay showed 35 and 38 frames a second in the cutscene with frame generation.
+
+### Still open
+
+- **Neutral poses in the prologue's cutscene.** The owner says the characters stand still in a
+  neutral pose (not a T-pose). Nothing is dropped for want of a pipeline in that scene. In run
+  005820 the characters moved: the guard holds the cell door, the counsellor gestures with her
+  pen, frames apart. So the poses did not reproduce with the preset and this build; the run did
+  not change `VICTORY_ALLOC_WATCHED_KB`, `VICTORY_LEGACY_MUL` or `VICTORY_TITLE_QUALITY`.
+- **Light and air.** The owner's two screenshots of the cutscene (the interview room, lamp on the
+  desk) show soft bright halos around Lucia, the phone and the flag, about 50 to 70 pixels wide at
+  1080p, a dark blotch in the lamp's beam, and a fine dot pattern on the back wall. The title ray
+  traces its indirect light and its lamps' shadows in compute shaders of its own
+  (`base/docs/fork-ray-tracing.md`); with ReVIctory's structure builder off every ray misses, and
+  the stand-in (`VICTORY_AMBIENT=0.8` in the preset) fills in an estimate from the screen. Its
+  bound on the alpha light froxels (`VICTORY_AMBIENT_ALPHA`, default 2) caps each froxel column
+  by the estimate seen there. The froxels are 32 by 16 by 64, so a column is 40 by 45 pixels of
+  the 1280x720 picture: a lit face raises the cap of the columns around it, and the lamp's beam
+  in front of the dark ceiling is cut to twice the ceiling's light. That fit both marks, and was
+  wrong. Run 005820 swapped the alpha bound and the stand-in's added light every 20 s
+  (`VICTORY_AB=20,VICTORY_APU_ASYNC,VICTORY_AMBIENT_ALPHA,VICTORY_AMBIENT`, a diagnostics-only
+  hook added for it) and saved every 8th frame (`VICTORY_CAPTURE`, `VICTORY_CAPTURE_WORLD`; the
+  file names now carry the switches). The halos and haze follow the added light alone: the desk
+  scene with the alpha bound on and no added light (frames 5774, 5902, 6030) has a clean beam
+  from the lamp, no halo around Lucia and the counsellor's office lit by the window and the lamp.
+  The same cell-block shot either side of a switch (frames 5006 with it, 5022 without) goes from
+  a bright haze that washes out the cell and the floor to a clear picture. Every room of the
+  cutscene was right without it. `VICTORY_AMBIENT=bounds` (new) keeps the estimate for the
+  bounds on missed reflections, glass and haze and adds no light; `play-rx7600.ps1` uses it.
+  Gameplay places, darker rooms and night are not checked.
+- **About 280 draws left out a frame** are the ray-tracing structure builder's stages, which is
+  off (the log's own reason), not missing pipelines.
+
 ## 10. Sources
 
 - PortWatch VI tracker: <https://portwatch-vi.xyz/> and <https://portwatch-vi.xyz/data/tracker.json>

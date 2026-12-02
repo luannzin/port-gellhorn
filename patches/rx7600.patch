@@ -48,6 +48,180 @@ index 0000000..f79a143
 +        }
 +    }
 +}
+diff --git a/apps/victory/src/fsr_4k.rs b/apps/victory/src/fsr_4k.rs
+index 7476fc4..b565732 100644
+--- a/apps/victory/src/fsr_4k.rs
++++ b/apps/victory/src/fsr_4k.rs
+@@ -90,12 +90,53 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
+         *field::<8>(image, 0x007e_9421)? == [0xb8, 6, 0, 0, 0, 0x0f, 0x45, 0xc1],
+         "Unexpected Series X temporal renderer selection"
+     );
++    render_size(image, preset)?;
++    // The original selector has already run its capability check. An
++    // explicit FSR session uses renderer 7 every time it queries this.
++    *field::<8>(image, 0x007e_9421)? = [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90];
++    tracing::info!(
++        renderer = 7,
++        preset = preset.name(),
++        quality = preset.mode(),
++        expected_render = ?preset.render_size(),
++        output = ?[3840, 2160],
++        "Selected Series X FSR with the stock 4K frontend"
++    );
++    Ok(())
++}
++
++/// Series S: the title renders through FSR already (its console FSR, 1280x720 to 1920x1080, FFX's
++/// quality ratio); the PC FidelityFX build serves those calls (`run.rs`). Quality leaves the title
++/// as it is; the other presets record their SDK mode and scale in the same render-size selection
++/// as Series X's. Ported from EpicCrash05/victory-amd-6700xt 752a683.
++pub(super) fn prepare_fsr_series_s(image: &mut PreparedImage, preset: FsrPreset) -> Result<()> {
++    ensure!(
++        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
++        "FSR modes are unavailable for this retail game build"
++    );
++    if preset != FsrPreset::Quality {
++        render_size(image, preset)?;
++    }
++    let render = [1920.0, 1080.0].map(|size| (size * preset.render_scale()) as u32);
++    tracing::info!(
++        preset = preset.name(),
++        quality = preset.mode(),
++        expected_render = ?render,
++        output = ?[1920, 1080],
++        "Selected Series S FSR: the PC FidelityFX serves the title's own"
++    );
++    Ok(())
++}
++
++/// The render-size selection: records the SDK mode and takes the scaled-scene branch, at the
++/// preset's scale of the output.
++fn render_size(image: &mut PreparedImage, preset: FsrPreset) -> Result<()> {
+     ensure!(
+         *field::<14>(image, 0x028e_f69a)?
+             == [
+                 0x0f, 0xb6, 0xc0, 0x41, 0x89, 0x86, 0x90, 0, 0, 0, 0x84, 0xc0, 0x75, 0x0a
+             ],
+-        "Unexpected Series X FSR render size selection"
++        "Unexpected FSR render size selection"
+     );
+     const NATIVE_LOAD: u32 = 0x028e_f6a8;
+     const QUALITY_LOAD: u32 = 0x028e_f6b2;
+@@ -105,12 +146,9 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
+                 == [0xc5, 0xfa, 0x10, 0x05, 0x28, 0x78, 0x6d, 0x03, 0xeb, 0x08]
+                 && *field::<8>(image, QUALITY_LOAD)?
+                     == [0xc5, 0xfa, 0x10, 0x05, 0xa2, 0xe2, 0x86, 0x03],
+-            "Unexpected Series X FSR scale instructions"
++            "Unexpected FSR scale instructions"
+         );
+     }
+-    // The original selector has already run its capability check. An
+-    // explicit FSR session uses renderer 7 every time it queries this.
+-    *field::<8>(image, 0x007e_9421)? = [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90];
+     // Record the SDK mode and jump to the scaled-scene branch.
+     *field::<14>(image, 0x028e_f69a)? = [
+         0xb8,
+@@ -137,14 +175,6 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
+         let displacement = local_scale as i32 - (QUALITY_LOAD as i32 + 8);
+         *field::<4>(image, QUALITY_LOAD + 4)? = displacement.to_le_bytes();
+     }
+-    tracing::info!(
+-        renderer = 7,
+-        preset = preset.name(),
+-        quality = preset.mode(),
+-        expected_render = ?preset.render_size(),
+-        output = ?[3840, 2160],
+-        "Selected Series X FSR with the stock 4K frontend"
+-    );
+     Ok(())
+ }
+ 
+diff --git a/apps/victory/src/launcher/choices.rs b/apps/victory/src/launcher/choices.rs
+index 934528c..5ed3fc8 100644
+--- a/apps/victory/src/launcher/choices.rs
++++ b/apps/victory/src/launcher/choices.rs
+@@ -294,7 +294,8 @@ impl Choices {
+         if self.gpu_opt {
+             put(GPU_OPT);
+         }
+-        let fsr_on = self.fsr != 0 && !self.series_s;
++        // FSR on both consoles: Series S's own FSR is served by the PC build (`run.rs`).
++        let fsr_on = self.fsr != 0;
+         if self.framegen && fsr_on {
+             put(FRAMEGEN);
+         }
+@@ -314,7 +315,7 @@ impl Choices {
+             set(DRED, if self.fast { "faults" } else { "light" });
+         }
+         // (Named always, so what the menu saved for a next start does not
+-        // go before what is chosen here. FSR 4K is Series X only.)
++        // go before what is chosen here.)
+         set("VICTORY_FSR_4K", if fsr_on { PROFILES[self.fsr].0 } else { "0" });
+         set("VICTORY_FSR_VERSION", if self.fsr4 { "4" } else { "3" });
+         if !(self.framegen && fsr_on) {
+@@ -448,9 +449,10 @@ mod tests {
+         assert!(!s.contains_key("VICTORY_SKIP_BINK"));
+         let skipped = Choices { skip_intro: true, ..Choices::default() }.settings(false);
+         assert_eq!(skipped["VICTORY_SKIP_BINK"], "intro");
+-        // Series S mode forces FSR 4K and frame generation off (FSR 4K is Series X only).
++        // Series S keeps FSR and frame generation (the PC build serves its own FSR).
+         let ss = Choices { series_s: true, fsr: 1, framegen: true, ..Choices::default() }.settings(false);
+-        assert_eq!((ss["VICTORY_FSR_4K"].as_str(), ss["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));
++        assert_ne!(ss["VICTORY_FSR_4K"].as_str(), "0");
++        assert_ne!(ss.get("VICTORY_FSR_FRAMEGEN").map(String::as_str), Some("0"));
+         // Frame generation needs the upscaler.
+         let s = Choices { framegen: true, ..Choices::default() }.settings(true);
+         assert_eq!((s["VICTORY_FSR_4K"].as_str(), s["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));
+diff --git a/apps/victory/src/launcher/window.rs b/apps/victory/src/launcher/window.rs
+index 445311a..189168f 100644
+--- a/apps/victory/src/launcher/window.rs
++++ b/apps/victory/src/launcher/window.rs
+@@ -379,9 +379,9 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
+ /// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
+ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
+     match what {
+-        What::Fsr => !c.series_s,
+-        What::FsrVersion | What::Framegen => !c.series_s && c.fsr != 0,
+-        What::FramegenVersion => !c.series_s && c.fsr != 0 && c.framegen,
++        What::Fsr => true,
++        What::FsrVersion | What::Framegen => c.fsr != 0,
++        What::FramegenVersion => c.fsr != 0 && c.framegen,
+         What::Threads => c.fast,
+         What::Play => !BUSY.load(Ordering::Acquire) || has_progress,
+         What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
+@@ -425,7 +425,7 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
+ fn short_profile_summary(c: &Choices) -> String {
+     let mut parts: Vec<String> = Vec::new();
+     parts.push(if c.series_s { "SERIES S".into() } else { "SERIES X".into() });
+-    let fsr_on = c.fsr != 0 && !c.series_s;
++    let fsr_on = c.fsr != 0;
+     if !fsr_on {
+         parts.push("NATIVE UPSCALER".into());
+     } else {
+@@ -807,21 +807,13 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
+     let mut meta: Vec<(&str, String, u32)> = Vec::new();
+     match wgt.what {
+         What::Fsr | What::FsrVersion | What::Framegen => {
+-            if s.choices.series_s {
+-                meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
+-            } else {
+-                meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
+-            }
++            meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
+         }
+         What::Cap => {
+             meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
+         }
+         What::FramegenVersion => {
+-            if s.choices.series_s {
+-                meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
+-            } else {
+-                meta.push(("REQUIRES", "FSR + Frame generation".into(), SUBTEXT));
+-            }
++            meta.push(("REQUIRES", "FSR + Frame generation".into(), SUBTEXT));
+         }
+         What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
+             let mode = if s.choices.safe() { ("SAFE MODE", AMBER) } else { ("FAST MODE", TEAL) };
 diff --git a/apps/victory/src/main.rs b/apps/victory/src/main.rs
 index 175eb1c..6c05085 100644
 --- a/apps/victory/src/main.rs
@@ -83,6 +257,129 @@ index 175eb1c..6c05085 100644
  fn parse_jobs(value: &str) -> Result<usize, &'static str> {
      value
          .parse::<NonZeroUsize>()
+diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
+index 068b660..0b4ec31 100644
+--- a/apps/victory/src/run.rs
++++ b/apps/victory/src/run.rs
+@@ -51,12 +51,12 @@ fn use_fsr(
+     cfg: &victory_core::Config,
+     from_menu: bool,
+ ) -> Result<std::path::PathBuf> {
+-    anyhow::ensure!(
+-        matches!(console, Console::SeriesX),
+-        "FSR 4K requires Series X mode"
+-    );
++    // Series X: the stock 4K frontend, its renderer switched to FSR. Series S already renders
++    // through FSR (the console's, to 1080p): the PC build serves it, at the preset's scale of the
++    // 1080p output (quality is the console's own 1280x720).
++    let series_x = matches!(console, Console::SeriesX);
+     let dir = cfg.fidelityfx_dir.as_deref().context(
+-        "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
++        "FSR requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+     )?;
+     if from_menu
+         && std::env::var_os("VICTORY_FSR_VERSION").is_none()
+@@ -66,7 +66,11 @@ fn use_fsr(
+         // No title code has run yet.
+         unsafe { std::env::set_var("VICTORY_FSR_VERSION", version.trim()) };
+     }
+-    fsr_4k::prepare_fsr_4k(prepared, preset)?;
++    if series_x {
++        fsr_4k::prepare_fsr_4k(prepared, preset)?;
++    } else {
++        fsr_4k::prepare_fsr_series_s(prepared, preset)?;
++    }
+     // Select the provider before the first lookup builds the import registry.
+     victory_hle::modules::fidelityfx::use_host_dir(dir)
+         .map_err(anyhow::Error::msg)
+@@ -79,6 +83,9 @@ fn use_fsr(
+     }
+     // SAFETY: Windows supports setting the environment across threads.
+     // No title code has run or queried DXGI yet.
++    if !series_x {
++        return cfg.cache_subdir(&format!("images/fsr-{}-series-s", preset.name()));
++    }
+     unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
+     cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
+ }
+diff --git a/crates/victory-gpu/src/ambient.rs b/crates/victory-gpu/src/ambient.rs
+index 20533c7..b68345d 100644
+--- a/crates/victory-gpu/src/ambient.rs
++++ b/crates/victory-gpu/src/ambient.rs
+@@ -432,8 +432,14 @@ enum Set {
+     Constant(f32),
+ }
+ 
++/// `VICTORY_AMBIENT`: `<share>`, `constant:<level>`, or `bounds`: the estimate
++/// made, but no light added (level 0; F7 raises it), only the bounds on what
++/// reflections, glass, smoke and haze show where rays missed.
+ fn parse(set: &str) -> Set {
+     let set = set.trim();
++    if set == "bounds" {
++        return Set::Estimate(0.0);
++    }
+     let number = |t: &str| t.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0);
+     match set.strip_prefix("constant:") {
+         Some(level) => number(level).map_or(Set::Off, Set::Constant),
+@@ -560,8 +566,13 @@ fn alpha_parse(set: Option<&str>) -> f32 {
+ }
+ 
+ /// Whether the alpha froxels' stand-in acts now: the estimate is on and the
+-/// menu's bound multiple is above 0.
++/// menu's bound multiple is above 0. `VICTORY_AB` naming `VICTORY_AMBIENT_ALPHA`
++/// turns it off and on while the title runs (diagnostics builds).
+ fn alpha_limit() -> f32 {
++    #[cfg(feature = "diagnostics")]
++    if crate::ab::pick("VICTORY_AMBIENT_ALPHA") == Some(false) {
++        return 0.0;
++    }
+     if matches!(set(), Set::Estimate(_)) { crate::live::AMBIENT_ALPHA.get().max(0.0) } else { 0.0 }
+ }
+ 
+@@ -599,11 +610,16 @@ mod live {
+         crate::toggled!("VICTORY_AMBIENT_KEYS")
+     }
+ 
+-    /// The level to use now.
++    /// The level to use now (0 while `VICTORY_AB` has `VICTORY_AMBIENT` off,
++    /// diagnostics builds).
+     pub(super) fn level() -> f32 {
+         if keys() {
+             poll();
+         }
++        #[cfg(feature = "diagnostics")]
++        if crate::ab::pick("VICTORY_AMBIENT") == Some(false) {
++            return 0.0;
++        }
+         AMBIENT_LEVEL.get()
+     }
+ 
+@@ -3422,6 +3438,7 @@ mod tests {
+         assert_eq!(parse("off"), Set::Off);
+         assert_eq!(parse("0"), Set::Off);
+         assert_eq!(parse("0.8"), Set::Estimate(0.8));
++        assert_eq!(parse("bounds"), Set::Estimate(0.0));
+         assert_eq!(parse("constant:0.3"), Set::Constant(0.3));
+         assert_eq!(parse("constant:nan"), Set::Off);
+     }
+diff --git a/crates/victory-gpu/src/capture.rs b/crates/victory-gpu/src/capture.rs
+index 7e2e39b..757e970 100644
+--- a/crates/victory-gpu/src/capture.rs
++++ b/crates/victory-gpu/src/capture.rs
+@@ -155,9 +155,11 @@ pub(crate) fn wanted(n: u64) -> bool {
+     folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
+ }
+ 
+-/// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.
++/// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`
++/// (`frame-<n>-ab<bits>` with `VICTORY_AB`: the switches on when it was saved).
+ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
+-    save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
++    let ab = if crate::ab::label(0).is_empty() { String::new() } else { format!("-ab{}", crate::ab::bits()) };
++    save_as(&format!("frame-{n}{ab}"), width, height, pitch, bgra, rows);
+ }
+ 
+ /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size.
 diff --git a/crates/victory-gpu/src/cores.rs b/crates/victory-gpu/src/cores.rs
 index f90970b..94e16a4 100644
 --- a/crates/victory-gpu/src/cores.rs
@@ -128,8 +425,99 @@ index f90970b..94e16a4 100644
  }
  
  /// Whether the title's threads run on any processor (`VICTORY_TITLE_FREE=1`;
+diff --git a/crates/victory-gpu/src/framegen.rs b/crates/victory-gpu/src/framegen.rs
+index e381c9c..361cd10 100644
+--- a/crates/victory-gpu/src/framegen.rs
++++ b/crates/victory-gpu/src/framegen.rs
+@@ -1457,19 +1457,40 @@ impl Swap {
+         at: Option<(u32, u32)>,
+         buffer: (u32, u32),
+         format: DXGI_FORMAT,
++        base: Option<(&ID3D12Resource, D3D12_RESOURCE_STATES)>,
+     ) -> Resource {
+-        if CAPTURES.swap(0, Relaxed) == 0 || !hudless_on() {
++        let captured = CAPTURES.swap(0, Relaxed) != 0;
++        if !hudless_on() {
+             return Resource::EMPTY;
+         }
+         let Some(ffx_format) = surface_format(format) else {
+             return Resource::EMPTY;
+         };
+-        let title = HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+         // (Without a place in the buffer the picture is the buffer.)
+-        let Some((title, size, _)) =
+-            title.filter(|(_, size, _)| *size == picture && (at.is_some() || picture == buffer))
+-        else {
+-            return Resource::EMPTY;
++        let fits = |size: (u32, u32)| size == picture && (at.is_some() || picture == buffer);
++        // Series S lays its UI on a display plane of its own over the
++        // picture (the presenter composes the two): the base plane is the
++        // picture without the UI, every frame. Otherwise, the copy taken
++        // before the title's UI composite ([`capture_hudless`]).
++        let base = base.filter(|(t, _)| {
++            // SAFETY: a plain query of a live texture.
++            let d = unsafe { t.GetDesc() };
++            fits((d.Width as u32, d.Height))
++                && family(d.Format.0).is_some()
++                && family(d.Format.0) == family(format.0)
++        });
++        let (title, size, from_state) = if let Some((t, state)) = base {
++            once!(info, ?picture, "FidelityFX frame generation: the HUD-less picture is the base display plane (the UI is on the overlay plane)");
++            (t.clone(), picture, state)
++        } else {
++            if !captured {
++                return Resource::EMPTY;
++            }
++            let title = HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
++            let Some((title, size, _)) = title.filter(|(_, size, _)| fits(*size)) else {
++                return Resource::EMPTY;
++            };
++            (title, size, D3D12_RESOURCE_STATE_COMMON)
+         };
+         if self
+             .hudless_full
+@@ -1489,11 +1510,13 @@ impl Swap {
+         // SAFETY: an open list; our two textures, the title's copy kept in
+         // the common state between uses and ours in `read`.
+         unsafe {
+-            l.ResourceBarrier(&[crate::host::transition(
+-                &title,
+-                D3D12_RESOURCE_STATE_COMMON,
+-                D3D12_RESOURCE_STATE_COPY_SOURCE,
+-            )]);
++            if from_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
++                l.ResourceBarrier(&[crate::host::transition(
++                    &title,
++                    from_state,
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                )]);
++            }
+             match at {
+                 Some((x, y)) => {
+                     // Black around the picture, as the buffer has it.
+@@ -1537,14 +1560,14 @@ impl Swap {
+                     l.CopyResource(full, &title);
+                 }
+             }
+-            l.ResourceBarrier(&[
+-                crate::host::transition(full, D3D12_RESOURCE_STATE_COPY_DEST, read),
+-                crate::host::transition(
++            l.ResourceBarrier(&[crate::host::transition(full, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
++            if from_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
++                l.ResourceBarrier(&[crate::host::transition(
+                     &title,
+                     D3D12_RESOURCE_STATE_COPY_SOURCE,
+-                    D3D12_RESOURCE_STATE_COMMON,
+-                ),
+-            ]);
++                    from_state,
++                )]);
++            }
+         }
+         once!(info, picture = ?size, buffer = ?buffer, "FidelityFX frame generation: the HUD-less picture (taken before the title's UI composite) goes with the generated frames; the title's UI is kept out of interpolation");
+         Resource {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index bddd385..e3d301e 100644
+index bddd385..426bdee 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -1594,8 +1594,7 @@ fn trim_batch_buffers() {
@@ -187,6 +575,18 @@ index bddd385..e3d301e 100644
              fail(format_args!("a host command list did not reset ({e})"));
          }
          #[cfg(feature = "diagnostics")]
+@@ -11937,7 +11931,10 @@ impl Host {
+                 let at = boxed.map(|(_, at)| at);
+                 let (x, y) = at.unwrap_or((0, 0));
+                 let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
+-                let hudless = fg.hudless(self, copy, (width, height), at, buffer_size, format);
++                // Two planes composed: the base plane is the picture without
++                // the title's UI (back in `state` after the composite).
++                let base = composed.then_some((texture, state));
++                let hudless = fg.hudless(self, copy, (width, height), at, buffer_size, format, base);
+                 fg.before_present(frame, (x, y, w, h), hudless, || settle_now(WHY_SYNC))
+             });
+             match p.framegen.as_mut() {
 diff --git a/crates/victory-gpu/src/host/rec.rs b/crates/victory-gpu/src/host/rec.rs
 index 20b46e7..8fff259 100644
 --- a/crates/victory-gpu/src/host/rec.rs
@@ -465,6 +865,743 @@ index 7adc6e0..b89ba21 100644
          if let Some((_, state)) = of(this) {
              let mut inner = lock(&state.inner);
              let bytes = std::mem::take(&mut inner.bytes);
+diff --git a/crates/victory-hle/Cargo.toml b/crates/victory-hle/Cargo.toml
+index 538a849..31cc1fd 100644
+--- a/crates/victory-hle/Cargo.toml
++++ b/crates/victory-hle/Cargo.toml
+@@ -32,6 +32,7 @@ windows-sys = { workspace = true, features = [
+     "Win32_System_ProcessStatus",
+     "Win32_System_SystemInformation",
+     "Win32_System_Threading",
++    "Win32_System_WindowsProgramming",
+     "Win32_UI_Input_KeyboardAndMouse",
+     "Win32_UI_Input_XboxController",
+     "Win32_UI_WindowsAndMessaging",
+diff --git a/crates/victory-hle/src/modules/apu.rs b/crates/victory-hle/src/modules/apu.rs
+index 9027da0..e34c21c 100644
+--- a/crates/victory-hle/src/modules/apu.rs
++++ b/crates/victory-hle/src/modules/apu.rs
+@@ -11,7 +11,7 @@
+ use std::alloc::Layout;
+ use std::collections::VecDeque;
+ use std::ffi::c_void;
+-use std::sync::Mutex;
++use std::sync::{Arc, Mutex, mpsc};
+ 
+ use opus_pure::OpusDecoder;
+ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+@@ -128,21 +128,87 @@ pub struct Connection {
+     options: u32,
+     per_stream: u32,
+     state: Mutex<State>,
++    /// The streams' decoders: the worker's while it has commands, else the
++    /// enqueuing thread's.
++    decoders: Mutex<Vec<Option<OpusDecoder>>>,
++    /// Commands for the worker ([`asynchronous`]); taken at disconnect, which ends it.
++    jobs: Mutex<Option<mpsc::Sender<Command>>>,
++    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
++}
++
++// SAFETY: the memory and the event are the connection's own; the worker and
++// the title's threads reach the rest through its locks.
++unsafe impl Send for Connection {}
++// SAFETY: as above.
++unsafe impl Sync for Connection {}
++
++impl Drop for Connection {
++    fn drop(&mut self) {
++        if !self.event.is_null() {
++            // SAFETY: our event.
++            unsafe { CloseHandle(self.event) };
++        }
++        // SAFETY: allocated in `XApuConnect` with this layout.
++        unsafe { std::alloc::dealloc(self.memory, self.layout) };
++    }
+ }
+ 
+ struct State {
+-    streams: Vec<Option<OpusDecoder>>,
+-    /// Results not yet dequeued, per stream.
++    /// Results not yet dequeued (or still being made), per stream.
+     queued: Vec<u32>,
+     results: VecDeque<ApuResult>,
++    /// Commands given to the worker whose results are not in `results` yet.
++    in_flight: u32,
+     commands: u32,
+     dequeued: u32,
+ }
+ 
++/// What a command asks, read when it is queued.
++#[derive(Clone, Copy)]
++enum Work {
++    Activate { channels: u32 },
++    Deactivate,
++    Reset,
++    Notify,
++    Process(Process),
++}
++
++#[derive(Clone, Copy)]
++struct Command {
++    id: CommandId,
++    work: Work,
++}
++
++// SAFETY: a process command's pointers are the title's buffers, which it
++// keeps until it has the command's result, as with the console's decoder.
++unsafe impl Send for Command {}
++
+ fn lock(c: &Connection) -> std::sync::MutexGuard<'_, State> {
+     c.state.lock().unwrap_or_else(|e| e.into_inner())
+ }
+ 
++fn decoders(c: &Connection) -> std::sync::MutexGuard<'_, Vec<Option<OpusDecoder>>> {
++    c.decoders.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// On unless `VICTORY_APU_ASYNC=0` (`VICTORY_AB` swaps it in diagnostics
++/// builds): Opus packets are decoded on a thread of the connection's own, as
++/// the console's decoder works beside the title, and not on the thread that
++/// queues them: the title's audio mixer. Results still come in the order of
++/// the commands; one not decoded yet is "pending", which titles poll for.
++/// Swapped every 20 s through the prologue's cutscene (run
++/// play-20261202-005820): the mixer 58-65 % busy with it against 82-95 %
++/// without at the same load, and the sound at 97-100 % of real time against
++/// 68-97 %; the title never asked for a result still being decoded.
++pub(crate) fn asynchronous() -> bool {
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = victory_gpu::switched("VICTORY_APU_ASYNC") {
++        return on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_APU_ASYNC").is_none_or(|v| v != "0"))
++}
++
+ pub extern "system" fn XApuConnect(
+     input: *const ConnectInput,
+     output: *mut ConnectOutput,
+@@ -198,27 +264,36 @@ pub extern "system" fn XApuConnect(
+         options = input.options,
+         "audio decoder connected"
+     );
+-    let connection = Box::new(Connection {
++    let (jobs, given) = mpsc::channel();
++    let connection = Arc::new(Connection {
+         memory,
+         layout,
+         event,
+         options: input.options,
+         per_stream: input.commands_per_stream,
+         state: Mutex::new(State {
+-            streams: (0..streams).map(|_| None).collect(),
+             queued: vec![0; streams],
+             results: VecDeque::new(),
++            in_flight: 0,
+             commands: 0,
+             dequeued: 0,
+         }),
++        decoders: Mutex::new((0..streams).map(|_| None).collect()),
++        jobs: Mutex::new(Some(jobs)),
++        worker: Mutex::new(None),
+     });
++    let mine = Arc::clone(&connection);
++    match std::thread::Builder::new().name("victory XApu decoder".into()).spawn(move || worker_loop(&mine, given)) {
++        Ok(w) => *connection.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(w),
++        Err(e) => tracing::error!("audio decoder: no worker thread ({e}); its commands stay pending"),
++    }
+     // SAFETY: checked non-null.
+     unsafe {
+         output.write(ConnectOutput {
+             memory: memory.cast(),
+             result_event: event,
+         });
+-        handle.write(Box::into_raw(connection));
++        handle.write(Arc::into_raw(connection).cast_mut());
+     }
+     S_OK
+ }
+@@ -228,13 +303,13 @@ pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
+         return E_INVALIDARG;
+     }
+     // SAFETY: made by `XApuConnect`; disconnected once.
+-    let connection = unsafe { Box::from_raw(handle) };
+-    if !connection.event.is_null() {
+-        // SAFETY: our event.
+-        unsafe { CloseHandle(connection.event) };
++    let connection = unsafe { Arc::from_raw(handle.cast_const()) };
++    // Without its sender the worker ends once it has run what it was given.
++    drop(connection.jobs.lock().unwrap_or_else(|e| e.into_inner()).take());
++    let worker = connection.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
++    if let Some(worker) = worker {
++        let _ = worker.join();
+     }
+-    // SAFETY: allocated in `XApuConnect` with this layout.
+-    unsafe { std::alloc::dealloc(connection.memory, connection.layout) };
+     S_OK
+ }
+ 
+@@ -243,21 +318,87 @@ pub extern "system" fn XApuEnqueueCommand(
+     command: *const CommandId,
+     total: *mut u32,
+ ) -> HRESULT {
++    enqueue(handle, command, total, asynchronous())
++}
++
++/// [`XApuEnqueueCommand`], decoding on the connection's worker if `away`
++/// (or while it still has commands, which go first).
++fn enqueue(handle: *mut Connection, command: *const CommandId, total: *mut u32, away: bool) -> HRESULT {
+     if handle.is_null() || command.is_null() {
+         return E_INVALIDARG;
+     }
+     // SAFETY: a connection from `XApuConnect`; every command starts with an id.
+     let (connection, id) = unsafe { (&*handle, command.read_unaligned()) };
++    let work = match id.kind {
++        // SAFETY: an activate command is this struct.
++        ACTIVATE => Work::Activate { channels: unsafe { command.cast::<Activate>().read_unaligned() }.channels },
++        DEACTIVATE => Work::Deactivate,
++        RESET => Work::Reset,
++        NOTIFY => Work::Notify,
++        // SAFETY: a process command is this struct.
++        PROCESS => Work::Process(unsafe { command.cast::<Process>().read_unaligned() }),
++        _ => return INVALID_COMMAND,
++    };
++    let command = Command { id, work };
+     let mut state = lock(connection);
+     let stream = id.stream as usize;
+-    if stream >= state.streams.len() {
++    if stream >= state.queued.len() {
+         return INVALID_STREAM;
+     }
+     if state.queued[stream] >= connection.per_stream {
+         return QUEUE_FULL;
+     }
++    state.queued[stream] += 1;
++    state.commands = state.commands.wrapping_add(1);
++    if !total.is_null() {
++        // SAFETY: optional out parameter.
++        unsafe { total.write(state.commands) };
++    }
++    if !away && state.in_flight == 0 {
++        // (The worker holds no decoder while nothing is in flight.)
++        let result = run(&mut decoders(connection)[stream], connection.options, &command);
++        state.results.push_back(result);
++        drop(state);
++        signal(connection, &id);
++        return S_OK;
++    }
++    state.in_flight += 1;
++    // Under the state's lock, so commands reach the worker in their order.
++    if let Some(jobs) = &*connection.jobs.lock().unwrap_or_else(|e| e.into_inner()) {
++        let _ = jobs.send(command);
++    }
++    S_OK
++}
++
++/// The connection's worker: runs the commands given to it, in order, until
++/// `XApuDisconnect` takes its sender.
++fn worker_loop(c: &Connection, given: mpsc::Receiver<Command>) {
++    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
++    // As the mixer that waits for it.
++    // SAFETY: this thread's own pseudo handle.
++    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
++    for command in given {
++        let result = run(&mut decoders(c)[command.id.stream as usize], c.options, &command);
++        let mut state = lock(c);
++        state.results.push_back(result);
++        state.in_flight -= 1;
++        drop(state);
++        signal(c, &command.id);
++    }
++}
++
++/// Signals the connection's event if the command asks for it.
++fn signal(c: &Connection, id: &CommandId) {
++    if id.options & SIGNAL != 0 && !c.event.is_null() {
++        // SAFETY: our event.
++        unsafe { SetEvent(c.event) };
++    }
++}
++
++/// Runs one command on its stream's decoder: its result.
++fn run(decoder: &mut Option<OpusDecoder>, options: u32, command: &Command) -> ApuResult {
+     let mut result = ApuResult {
+-        id,
++        id: command.id,
+         state: 0,
+         state_data: 0,
+         usec: 0,
+@@ -269,11 +410,9 @@ pub extern "system" fn XApuEnqueueCommand(
+         input_length: 0,
+         input: std::ptr::null(),
+     };
+-    let decoder = &mut state.streams[stream];
+-    match id.kind {
+-        ACTIVATE => {
+-            // SAFETY: an activate command is this struct.
+-            let channels = unsafe { command.cast::<Activate>().read_unaligned() }.channels;
++    match command.work {
++        Work::Activate { channels } => {
++            let stream = command.id.stream;
+             tracing::debug!(stream, channels, "Opus stream activated");
+             result.error = if decoder.is_some() {
+                 ALREADY_ACTIVE
+@@ -289,35 +428,29 @@ pub extern "system" fn XApuEnqueueCommand(
+                 }
+             };
+         }
+-        DEACTIVATE => *decoder = None,
+-        RESET => {
++        Work::Deactivate => *decoder = None,
++        Work::Reset => {
+             if let Some(d) = decoder {
+                 let _ = d.reset_state();
+             }
+         }
+-        NOTIFY => {}
+-        PROCESS => {
+-            // SAFETY: a process command is this struct.
+-            let command = unsafe { command.cast::<Process>().read_unaligned() };
++        Work::Notify => {}
++        Work::Process(p) => {
++            let began = std::time::Instant::now();
+             match decoder {
+-                Some(d) => process(d, connection.options, &command, &mut result),
++                Some(d) => process(d, options, &p, &mut result),
+                 None => result.error = INVALID_STREAM,
+             }
++            super::dsp::pace::opus(began.elapsed().as_nanos() as u64);
+         }
+-        _ => return INVALID_COMMAND,
+     }
+-    state.queued[stream] += 1;
+-    state.commands = state.commands.wrapping_add(1);
+-    state.results.push_back(result);
+-    if !total.is_null() {
+-        // SAFETY: optional out parameter.
+-        unsafe { total.write(state.commands) };
+-    }
+-    if id.options & SIGNAL != 0 && !connection.event.is_null() {
+-        // SAFETY: our event.
+-        unsafe { SetEvent(connection.event) };
+-    }
+-    S_OK
++    result
++}
++
++thread_local! {
++    /// A packet's samples, made once a thread: a new 46 KB block a packet was a
++    /// trip into the allocator's slow path 3,600 times a second.
++    static PCM: std::cell::RefCell<Vec<f32>> = std::cell::RefCell::new(vec![0.0; MAX_FRAMES * 2]);
+ }
+ 
+ /// Decodes one packet into the command's output buffer, keeping the frames
+@@ -335,40 +468,42 @@ fn process(decoder: &mut OpusDecoder, options: u32, command: &Process, result: &
+     }
+     // SAFETY: the title's packet in its connection memory.
+     let packet = unsafe { std::slice::from_raw_parts(input, input_length as usize) };
+-    let mut pcm = vec![0f32; MAX_FRAMES * channels];
+-    let decoded = match decoder.decode(packet, MAX_FRAMES, &mut pcm) {
+-        Ok(n) => n,
+-        Err(_) => {
+-            result.error = BAD_PACKET;
+-            return;
+-        }
+-    };
+-    let first = (command.first_frame as usize).min(decoded);
+-    let frames = (decoded - first)
+-        .min(command.frame_count as usize)
+-        .min(output_length as usize / (4 * channels));
+-    let kept = &pcm[first * channels..(first + frames) * channels];
+-    let bytes = frames * channels * 4;
+-    if bytes > 0 {
+-        // SAFETY: `output` is non-null and holds at least `bytes <= output_length` bytes;
+-        // writing raw bytes avoids requiring 4-byte alignment on the title's `*mut u8`.
+-        let out = unsafe { std::slice::from_raw_parts_mut(output, bytes) };
+-        if options & DEINTERLEAVED_OUTPUT != 0 && channels == 2 {
+-            let (left, right) = out.split_at_mut(frames * 4);
+-            let (left, _) = left.as_chunks_mut::<4>();
+-            let (right, _) = right.as_chunks_mut::<4>();
+-            for (i, frame) in kept.as_chunks::<2>().0.iter().enumerate() {
+-                left[i] = frame[0].to_le_bytes();
+-                right[i] = frame[1].to_le_bytes();
++    PCM.with_borrow_mut(|pcm| {
++        let pcm = &mut pcm[..MAX_FRAMES * channels];
++        let decoded = match decoder.decode(packet, MAX_FRAMES, pcm) {
++            Ok(n) => n,
++            Err(_) => {
++                result.error = BAD_PACKET;
++                return;
+             }
+-        } else {
+-            for (dst, &sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(kept) {
+-                *dst = sample.to_le_bytes();
++        };
++        let first = (command.first_frame as usize).min(decoded);
++        let frames = (decoded - first)
++            .min(command.frame_count as usize)
++            .min(output_length as usize / (4 * channels));
++        let kept = &pcm[first * channels..(first + frames) * channels];
++        let bytes = frames * channels * 4;
++        if bytes > 0 {
++            // SAFETY: `output` is non-null and holds at least `bytes <= output_length` bytes;
++            // writing raw bytes avoids requiring 4-byte alignment on the title's `*mut u8`.
++            let out = unsafe { std::slice::from_raw_parts_mut(output, bytes) };
++            if options & DEINTERLEAVED_OUTPUT != 0 && channels == 2 {
++                let (left, right) = out.split_at_mut(frames * 4);
++                let (left, _) = left.as_chunks_mut::<4>();
++                let (right, _) = right.as_chunks_mut::<4>();
++                for (i, frame) in kept.as_chunks::<2>().0.iter().enumerate() {
++                    left[i] = frame[0].to_le_bytes();
++                    right[i] = frame[1].to_le_bytes();
++                }
++            } else {
++                for (dst, &sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(kept) {
++                    *dst = sample.to_le_bytes();
++                }
+             }
+         }
+-    }
+-    result.frames = frames as u32;
+-    result.output_length = bytes as u32;
++        result.frames = frames as u32;
++        result.output_length = bytes as u32;
++    });
+ }
+ 
+ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuResult) -> HRESULT {
+@@ -460,7 +595,7 @@ mod tests {
+             processing: std::ptr::null_mut(),
+         };
+         assert_eq!(
+-            XApuEnqueueCommand(handle, (&raw const activate).cast(), std::ptr::null_mut()),
++            enqueue(handle, (&raw const activate).cast(), std::ptr::null_mut(), false),
+             S_OK
+         );
+ 
+@@ -486,13 +621,13 @@ mod tests {
+         };
+         let mut total = 0;
+         assert_eq!(
+-            XApuEnqueueCommand(handle, (&raw const process).cast(), &mut total),
++            enqueue(handle, (&raw const process).cast(), &mut total, false),
+             S_OK
+         );
+         assert_eq!(total, 2);
+         // Two results queued for stream 3: its queue is full.
+         assert_eq!(
+-            XApuEnqueueCommand(handle, (&raw const process).cast(), &mut total),
++            enqueue(handle, (&raw const process).cast(), &mut total, false),
+             QUEUE_FULL
+         );
+         assert_eq!(XApuGetResultCount(handle, std::ptr::null_mut()), 2);
+@@ -530,7 +665,7 @@ mod tests {
+         let mut stray = process;
+         stray.id.stream = 4;
+         assert_eq!(
+-            XApuEnqueueCommand(handle, (&raw const stray).cast(), &mut total),
++            enqueue(handle, (&raw const stray).cast(), &mut total, false),
+             S_OK
+         );
+         assert_eq!(XApuDequeueResult(handle, result.as_mut_ptr()), S_OK);
+@@ -540,6 +675,58 @@ mod tests {
+         assert_eq!(XApuDisconnect(handle), S_OK);
+     }
+ 
++    /// On the worker: results come pending, then in the order of their commands, decoded.
++    #[test]
++    fn decodes_on_the_worker_and_answers_in_order() {
++        let input = ConnectInput { process: DECODE_OPUS, streams: 8, commands_per_stream: 4, memory: 0x4_0000, frames_per_output: 0, options: 1 };
++        let mut output = ConnectOutput { memory: std::ptr::null_mut(), result_event: std::ptr::null_mut() };
++        let mut handle = std::ptr::null_mut();
++        assert_eq!(XApuConnect(&input, &mut output, &mut handle), S_OK);
++        let base = output.memory.cast::<u8>();
++        let tone: Vec<f32> = (0..960).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect();
++        let mut packet = [0u8; 1500];
++        let n = OpusEncoder::new(48_000, 1, Application::Audio).unwrap().encode(&tone, 960, &mut packet).unwrap();
++        // SAFETY: inside the connection memory.
++        unsafe { std::ptr::copy_nonoverlapping(packet.as_ptr(), base, n) };
++        let activate = Activate { id: id(ACTIVATE, 5), channels: 1, init_length: 0, init: std::ptr::null(), start_pitch: 1.0, processing_length: 0, processing: std::ptr::null_mut() };
++        let process = Process {
++            id: id(PROCESS, 5),
++            pitch_ramp: 0.0,
++            target_pitch: 1.0,
++            first_frame: 0,
++            frame_count: 960,
++            input_length: n as u32,
++            input: base,
++            output_length: 960 * 4,
++            output: base.wrapping_add(0x1000),
++        };
++        let mut total = 0;
++        assert_eq!(enqueue(handle, (&raw const activate).cast(), &mut total, true), S_OK);
++        assert_eq!(enqueue(handle, (&raw const process).cast(), &mut total, true), S_OK);
++        // Without the switch, a command still waits behind the worker's.
++        assert_eq!(enqueue(handle, (&raw const process).cast(), &mut total, false), S_OK);
++        assert_eq!(total, 3);
++        let mut kinds = Vec::new();
++        let mut result = std::mem::MaybeUninit::<ApuResult>::zeroed();
++        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
++        while kinds.len() < 3 && std::time::Instant::now() < until {
++            if XApuDequeueResult(handle, result.as_mut_ptr()) == S_OK {
++                // SAFETY: written above.
++                let r = unsafe { result.assume_init() };
++                let (kind, error, frames) = (r.id.kind, r.error, r.frames);
++                assert_eq!(error, S_OK);
++                kinds.push((kind, frames));
++            } else {
++                std::thread::yield_now();
++            }
++        }
++        assert_eq!(kinds, [(ACTIVATE, 0), (PROCESS, 960), (PROCESS, 960)]);
++        // SAFETY: the decoder wrote 960 mono frames there.
++        let pcm = unsafe { std::slice::from_raw_parts(base.wrapping_add(0x1000).cast::<f32>(), 960) };
++        assert!(pcm.iter().map(|s| s * s).sum::<f32>() / 960.0 > 0.01);
++        assert_eq!(XApuDisconnect(handle), S_OK);
++    }
++
+     #[test]
+     fn decodes_into_unaligned_output_interleaved_and_deinterleaved() {
+         let tone: Vec<f32> = (0..960 * 2)
+@@ -585,7 +772,7 @@ mod tests {
+                     processing: std::ptr::null_mut(),
+                 };
+                 assert_eq!(
+-                    XApuEnqueueCommand(handle, (&raw const bad).cast(), std::ptr::null_mut()),
++                    enqueue(handle, (&raw const bad).cast(), std::ptr::null_mut(), false),
+                     S_OK
+                 );
+                 let mut res = std::mem::MaybeUninit::<ApuResult>::zeroed();
+@@ -607,7 +794,7 @@ mod tests {
+                     processing: std::ptr::null_mut(),
+                 };
+                 assert_eq!(
+-                    XApuEnqueueCommand(handle, (&raw const activate).cast(), std::ptr::null_mut()),
++                    enqueue(handle, (&raw const activate).cast(), std::ptr::null_mut(), false),
+                     S_OK
+                 );
+                 let mut res = std::mem::MaybeUninit::<ApuResult>::zeroed();
+@@ -639,7 +826,7 @@ mod tests {
+                     output: out_ptr,
+                 };
+                 assert_eq!(
+-                    XApuEnqueueCommand(handle, (&raw const proc_cmd).cast(), std::ptr::null_mut()),
++                    enqueue(handle, (&raw const proc_cmd).cast(), std::ptr::null_mut(), false),
+                     S_OK
+                 );
+                 let mut res = std::mem::MaybeUninit::<ApuResult>::zeroed();
+diff --git a/crates/victory-hle/src/modules/dsp.rs b/crates/victory-hle/src/modules/dsp.rs
+index 39e1719..bb95c21 100644
+--- a/crates/victory-hle/src/modules/dsp.rs
++++ b/crates/victory-hle/src/modules/dsp.rs
+@@ -155,6 +155,8 @@ pub struct Stream {
+     /// Reusable per-block scratch buffers (avoids heap allocations in `XDspSubmitCommand`).
+     in_scratch: Vec<f32>,
+     out_scratch: Vec<f32>,
++    /// When its last block was submitted ([`pace`]).
++    last_block: Option<std::time::Instant>,
+ }
+ 
+ /// What a stream's commands do with their blocks.
+@@ -412,6 +414,7 @@ pub extern "system" fn XDspActivate(
+         },
+         in_scratch: vec![0.0f32; samples],
+         out_scratch: vec![0.0f32; samples],
++        last_block: None,
+     });
+     // SAFETY: checked non-null.
+     unsafe {
+@@ -456,6 +459,11 @@ pub extern "system" fn XDspSubmitCommand(
+     }
+     // SAFETY: a stream from `XDspActivate`, the title's command.
+     let (stream, command) = unsafe { (&mut *stream, &*command) };
++    let began = std::time::Instant::now();
++    let gap = stream
++        .last_block
++        .replace(began)
++        .map(|last| began.duration_since(last).as_nanos() as u64);
+     if !command.output.is_null() {
+         let frames = stream.frames as usize;
+         let samples = frames * stream.channels as usize;
+@@ -527,9 +535,179 @@ pub extern "system" fn XDspSubmitCommand(
+         // SAFETY: optional out parameter.
+         unsafe { ticket.write(next) };
+     }
++    pace::dsp(began.elapsed().as_nanos() as u64, gap);
+     S_OK
+ }
+ 
++/// How the title's audio keeps up with real time, logged every ten seconds:
++/// the DSP's blocks are the mixer's clock (one per stream every 1,024 frames,
++/// 21.3 ms), so the gaps between two blocks of a stream say how fast the mix
++/// runs. They are counted by size: a mean hides their shape, and a stream the
++/// title leaves alone for a few seconds pulls it down. The share of a
++/// processor the mixer thread and the Opus thread got, and how busy the PC's
++/// processors were, say why. Shares are counted in cycles: the system's
++/// thread times are sampled at its clock ticks and miss a thread that wakes,
++/// works a millisecond and sleeps again, as the mixer does. A window in which
++/// `VICTORY_APU_ASYNC` changed (`VICTORY_AB`) is not logged, so each line
++/// shows one side.
++///
++/// Run play-20261201-215938 found the mixer short of processor, not of
++/// priority or of timer precision: it waits for a handle with no limit, and
++/// at 94-96 % busy the sound ran at 68-75 % of real time, at 66-73 % at 98 %.
++/// Raising the audio threads to time critical and ending their short waits on
++/// a high-resolution timer changed neither, and were taken out again.
++pub(crate) mod pace {
++    use std::sync::Mutex;
++    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
++    use std::time::Instant;
++
++    static DSP_BLOCKS: AtomicU64 = AtomicU64::new(0);
++    static DSP_NS: AtomicU64 = AtomicU64::new(0);
++    /// Gaps between two blocks of a stream, by size: shorter than the first of
++    /// [`GAP_TOPS_MS`], up to each of the others (21.3 ms, real time, falls in
++    /// the second), longer.
++    static GAPS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
++    const GAP_TOPS_MS: [u64; 4] = [16, 27, 38, 60];
++    static GAP_NS: AtomicU64 = AtomicU64::new(0);
++    static GAP_MAX_NS: AtomicU64 = AtomicU64::new(0);
++    static OPUS_PACKETS: AtomicU64 = AtomicU64::new(0);
++    static OPUS_NS: AtomicU64 = AtomicU64::new(0);
++    static OPUS_THREAD: AtomicU32 = AtomicU32::new(0);
++
++    fn current_thread() -> u32 {
++        // SAFETY: no preconditions.
++        unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
++    }
++
++    fn time(f: windows_sys::Win32::Foundation::FILETIME) -> u64 {
++        (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
++    }
++
++    /// The system's idle time and the whole time of its processors (100 ns units).
++    fn system_times() -> (u64, u64) {
++        use windows_sys::Win32::Foundation::FILETIME;
++        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
++        let (mut idle, mut kernel, mut user) = (zero, zero, zero);
++        // SAFETY: out pointers to locals. (Kernel time includes idle time.)
++        unsafe { windows_sys::Win32::System::Threading::GetSystemTimes(&mut idle, &mut kernel, &mut user) };
++        (time(idle), time(kernel) + time(user))
++    }
++
++    /// A thread's cycles and priority.
++    fn thread_facts(id: u32) -> Option<(u64, i32)> {
++        use windows_sys::Win32::Foundation::CloseHandle;
++        use windows_sys::Win32::System::Threading::{GetThreadPriority, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
++        use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
++        // SAFETY: plain queries on a handle opened and closed here.
++        unsafe {
++            let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id);
++            if h.is_null() {
++                return None;
++            }
++            let mut cycles = 0u64;
++            let ok = QueryThreadCycleTime(h, &mut cycles) != 0;
++            let priority = GetThreadPriority(h);
++            CloseHandle(h);
++            ok.then_some((cycles, priority))
++        }
++    }
++
++    /// One DSP block took `ns`; `gap`: the time since the stream's last.
++    pub(crate) fn dsp(ns: u64, gap: Option<u64>) {
++        DSP_BLOCKS.fetch_add(1, Relaxed);
++        DSP_NS.fetch_add(ns, Relaxed);
++        if let Some(gap) = gap {
++            let ms = gap / 1_000_000;
++            GAPS[GAP_TOPS_MS.iter().take_while(|&&top| ms >= top).count()].fetch_add(1, Relaxed);
++            GAP_NS.fetch_add(gap, Relaxed);
++            GAP_MAX_NS.fetch_max(gap, Relaxed);
++        }
++        line();
++    }
++
++    /// One Opus packet took `ns` to decode.
++    pub(crate) fn opus(ns: u64) {
++        OPUS_PACKETS.fetch_add(1, Relaxed);
++        OPUS_NS.fetch_add(ns, Relaxed);
++        OPUS_THREAD.store(current_thread(), Relaxed);
++    }
++
++    /// When the window began: the time, the time stamp counter, the system's
++    /// times, the cycles of the threads the line names, and the switch.
++    struct Last {
++        at: Instant,
++        tsc: u64,
++        system: (u64, u64),
++        cycles: Vec<(u32, u64)>,
++        asynchronous: bool,
++    }
++
++    static LAST: Mutex<Option<Last>> = Mutex::new(None);
++
++    fn line() {
++        let Ok(mut last) = LAST.try_lock() else { return };
++        let now = Instant::now();
++        if last.as_ref().is_some_and(|was| now.duration_since(was.at).as_secs_f64() < 10.0) {
++            return;
++        }
++        let take = |a: &AtomicU64| a.swap(0, Relaxed);
++        let (blocks, dsp_ns, gap_ns, gap_max) = (take(&DSP_BLOCKS), take(&DSP_NS), take(&GAP_NS), take(&GAP_MAX_NS));
++        let gaps: Vec<u64> = GAPS.iter().map(take).collect();
++        let (packets, opus_ns) = (take(&OPUS_PACKETS), take(&OPUS_NS));
++        // SAFETY: every x86-64 processor has the counter. (Cycle times count in its ticks.)
++        let tsc = unsafe { std::arch::x86_64::_rdtsc() };
++        let system = system_times();
++        let asynchronous = super::super::apu::asynchronous();
++        let mut facts: Vec<(&str, u32, u64, i32)> = Vec::new();
++        for (role, id) in [("dsp", current_thread()), ("opus", OPUS_THREAD.load(Relaxed))] {
++            if id != 0
++                && !facts.iter().any(|&(_, t, ..)| t == id)
++                && let Some((cycles, priority)) = thread_facts(id)
++            {
++                facts.push((role, id, cycles, priority));
++            }
++        }
++        let cycles = facts.iter().map(|&(_, id, cycles, ..)| (id, cycles)).collect();
++        let Some(was) = last.replace(Last { at: now, tsc, system, cycles, asynchronous }) else {
++            return;
++        };
++        drop(last);
++        if was.asynchronous != asynchronous {
++            return;
++        }
++        let seconds = now.duration_since(was.at).as_secs_f64();
++        let ticks = tsc.wrapping_sub(was.tsc).max(1) as f64;
++        let threads: Vec<String> = facts
++            .iter()
++            .map(|(role, id, cycles, priority)| {
++                let busy = was.cycles.iter().find(|&&(t, _)| t == *id).map(|&(_, before)| cycles.saturating_sub(before) as f64 / ticks * 100.0);
++                format!("{role} thread {id} priority {priority} busy {}", busy.map_or("?".into(), |b| format!("{b:.0} %")))
++            })
++            .collect();
++        let (idle, all) = (system.0.saturating_sub(was.system.0), system.1.saturating_sub(was.system.1));
++        let pc_busy = if all > 0 { 100.0 - idle as f64 / all as f64 * 100.0 } else { 0.0 };
++        let gap_count = gaps.iter().sum::<u64>().max(1) as f64;
++        let share: Vec<f64> = gaps.iter().map(|&n| n as f64 / gap_count * 100.0).collect();
++        let mean_gap_ms = gap_ns as f64 / gap_count / 1e6;
++        tracing::info!(
++            "audio pace over {seconds:.0} s (VICTORY_APU_ASYNC {}): DSP blocks {:.0} a second; a stream's gaps between blocks: under 16 ms {:.0} %, 16-27 {:.0} %, 27-38 {:.0} %, 38-60 {:.0} %, longer {:.0} %, mean {mean_gap_ms:.1} ms (21.3 is real time: {:.0} %), the longest {:.0} ms; DSP {:.2} ms a second; Opus packets {:.0} a second, {:.2} ms a second decoding; {}; the PC's processors {pc_busy:.0} % busy",
++            u8::from(asynchronous),
++            blocks as f64 / seconds,
++            share[0],
++            share[1],
++            share[2],
++            share[3],
++            share[4],
++            if mean_gap_ms > 0.0 { 21.333 / mean_gap_ms * 100.0 } else { 0.0 },
++            gap_max as f64 / 1e6,
++            dsp_ns as f64 / 1e6 / seconds,
++            packets as f64 / seconds,
++            opus_ns as f64 / 1e6 / seconds,
++            threads.join("; "),
++        );
++    }
++}
++
+ pub(crate) fn module() -> HleModule {
+     HleModule {
+         name: "dsp",
 diff --git a/crates/victory-hle/src/modules/xmem.rs b/crates/victory-hle/src/modules/xmem.rs
 index 345b30c..abf9326 100644
 --- a/crates/victory-hle/src/modules/xmem.rs
@@ -529,12 +1666,356 @@ index 345b30c..abf9326 100644
          let user = address.cast::<u8>();
          let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
          dealloc(
+diff --git a/crates/victory-loader/src/console_insn.rs b/crates/victory-loader/src/console_insn.rs
+index 1be130b..192fce0 100644
+--- a/crates/victory-loader/src/console_insn.rs
++++ b/crates/victory-loader/src/console_insn.rs
+@@ -109,6 +109,133 @@ fn clzero_stub(at: usize, stub: usize, cmp: [u8; 3]) -> Option<Vec<u8>> {
+     Some(code)
+ }
+ 
++/// Whether SSE4a's `extrq` and `insertq` with immediate operands are replaced the first time
++/// they fault by a jump to the same operation in plain x86-64 ([`sse4a_stub`]). An Intel
++/// processor has neither (they are AMD's). Run play-20261201-215938 (Xeon E5-2680 v4): one
++/// `insertq xmm0, xmm1, 16, 16` of the title (title+0x2e7ff1, where it packs half floats)
++/// faulted 450 to 2,300 times a second for the whole run, every one a trip into Windows and
++/// back through every vectored handler. On by default; `VICTORY_PATCH_SSE4A=0` emulates each
++/// time, as before.
++fn patches_sse4a() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_PATCH_SSE4A").is_none_or(|v| v != "0"))
++}
++
++/// `movq r64, xmm` (`to_gpr`) or `movq xmm, r64`, the register being rax, rcx or rdx (0-2).
++/// The second zeroes the XMM register's high quadword, as the emulation does.
++fn movq(xmm: u8, gpr: u8, to_gpr: bool) -> [u8; 5] {
++    let rex = 0x48 | ((xmm >> 3) & 1) << 2;
++    [0x66, rex, 0x0f, if to_gpr { 0x7e } else { 0x6e }, 0xc0 | (xmm & 7) << 3 | gpr]
++}
++
++/// `extrq` or `insertq` with immediates, as code at `stub` that jumps back to `back` at its
++/// end: the destination's low quadword as [`decode::extrq`] / [`decode::insertq`] give it and
++/// its high one zeroed (as [`emulate`] leaves them), every general register and the flags as
++/// they were. `None` for the forms with their length and index in a register.
++fn sse4a_stub(what: ConsoleOnly, stub: usize, back: usize) -> Option<Vec<u8>> {
++    let mov_rdx = |value: u64| {
++        let mut bytes = vec![0x48, 0xba]; // mov rdx, imm64
++        bytes.extend(value.to_le_bytes());
++        bytes
++    };
++    let ones = |len: u8| match len & 63 {
++        0 => u64::MAX,
++        n => (1u64 << n) - 1,
++    };
++    let mut code = vec![0x9c, 0x50, 0x51, 0x52]; // pushfq; push rax; push rcx; push rdx
++    match what {
++        ConsoleOnly::Extrq { dst, src: None, len, idx } => {
++            code.extend(movq(dst, 0, true)); // movq rax, dst
++            code.extend([0x48, 0xc1, 0xe8, idx & 63]); // shr rax, idx
++            code.extend(mov_rdx(ones(len)));
++            code.extend([0x48, 0x21, 0xd0]); // and rax, rdx
++            code.extend(movq(dst, 0, false)); // movq dst, rax
++        }
++        ConsoleOnly::Insertq { dst, src, reg: false, len, idx } => {
++            let mask = ones(len) << (idx & 63);
++            code.extend(movq(dst, 0, true)); // movq rax, dst
++            code.extend(movq(src, 1, true)); // movq rcx, src
++            code.extend(mov_rdx(!mask));
++            code.extend([0x48, 0x21, 0xd0]); // and rax, rdx
++            code.extend([0x48, 0xc1, 0xe1, idx & 63]); // shl rcx, idx
++            code.extend(mov_rdx(mask));
++            code.extend([0x48, 0x21, 0xd1]); // and rcx, rdx
++            code.extend([0x48, 0x09, 0xc8]); // or rax, rcx
++            code.extend(movq(dst, 0, false)); // movq dst, rax
++        }
++        _ => return None,
++    }
++    code.extend([0x5a, 0x59, 0x58, 0x9d]); // pop rdx; pop rcx; pop rax; popfq
++    let end = stub + code.len();
++    code.extend(jump(end, back)?);
++    Some(code)
++}
++
++/// Replaces the `extrq` / `insertq` at `at`, whose bytes are `code`, by a jump to its
++/// [`sse4a_stub`] (the bytes after the jump are never run): whether it did.
++///
++/// # Safety
++/// `at` is in the title's code, which stays mapped, and `code` is the instruction there.
++unsafe fn patch_sse4a(at: usize, what: ConsoleOnly, code: &[u8]) -> bool {
++    if code.len() < 5 || (at & 15) + code.len() > 16 {
++        return false;
++    }
++    let mut stubs = STUBS.lock().unwrap_or_else(|e| e.into_inner());
++    if stubs.is_none() {
++        *stubs = near(at).map(|place| (place, 0));
++    }
++    let Some((place, used)) = stubs.as_mut() else {
++        return false;
++    };
++    let stub = *place + *used;
++    let (Some(body), Some(jump)) = (sse4a_stub(what, stub, at + code.len()), jump(at, stub)) else {
++        return false;
++    };
++    if *used + body.len() > STUBS_LEN {
++        return false;
++    }
++    let mut new = jump.to_vec();
++    new.resize(code.len(), 0x90);
++    // SAFETY: inside the memory made for it, which nothing runs yet; then the title's code.
++    // (The room is taken only once the jump to it is there.)
++    unsafe {
++        std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
++        let done = patch(at, code, &new);
++        if done {
++            *used += body.len().next_multiple_of(16);
++        }
++        done
++    }
++}
++
++/// Places of the title's code replaced by [`patch`] (or the `clwb` patch). A thread that
++/// faulted there just before finds other bytes when its exception is handled, and runs them.
++static REPLACED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
++
++/// Under [`PATCHING`], which a patcher holds until the place is noted: a thread that read
++/// the new bytes finds the place here.
++fn replaced(at: usize) -> bool {
++    let _one = PATCHING.lock().unwrap_or_else(|e| e.into_inner());
++    REPLACED.lock().unwrap_or_else(|e| e.into_inner()).contains(&at)
++}
++
++/// The `n` (1 to 16) readable bytes at `at`, copied, as another thread may replace them
++/// ([`patch`]) meanwhile: the aligned 16 bytes around `at` come in one load, which processors
++/// with AVX make whole, so the copy never has half of the old bytes and half of the new.
++fn read_code(at: usize, n: usize) -> [u8; 16] {
++    let mut bytes = [0u8; 16];
++    let off = at & 15;
++    let first = n.min(16 - off);
++    // SAFETY: the aligned 16 bytes around `at` lie in its page, which is readable, and so
++    // are the `n` bytes from `at`.
++    unsafe {
++        let line: [u8; 16] = std::mem::transmute(std::arch::x86_64::_mm_load_si128((at & !15) as *const _));
++        bytes[..first].copy_from_slice(&line[off..off + first]);
++        std::ptr::copy_nonoverlapping((at + first) as *const u8, bytes[first..].as_mut_ptr(), n - first);
++    }
++    bytes
++}
++
+ /// Room for [`clzero_stub`]s near the title's code: where it is and the bytes used.
+ static STUBS: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+ pub(crate) const STUBS_LEN: usize = 64 << 10;
+@@ -152,8 +279,11 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
+     // SAFETY: inside the memory made for it, which nothing runs yet; then the title's code.
+     unsafe {
+         std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
+-        *used += body.len().next_multiple_of(16);
+-        patch(at, [a, b, c, d, e], jump)
++        let done = patch(at, &[a, b, c, d, e], &jump);
++        if done {
++            *used += body.len().next_multiple_of(16);
++        }
++        done
+     }
+ }
+ 
+@@ -180,17 +310,18 @@ static PATCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+ ///
+ /// # Safety
+ /// `at` is in code that stays mapped, and `patch` does for it what `was` does.
+-unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool {
++unsafe fn patch(at: usize, was: &[u8], patch: &[u8]) -> bool {
+     use std::sync::atomic::Ordering::SeqCst;
+     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+-    if (at & 15) + N > 16 || !std::is_x86_feature_detected!("cmpxchg16b") {
++    let n = patch.len();
++    if was.len() != n || (at & 15) + n > 16 || !std::is_x86_feature_detected!("cmpxchg16b") {
+         return false;
+     }
+     let _one = PATCHING.lock().unwrap_or_else(|e| e.into_inner());
+     let word = (at & !15) as *mut u128;
+-    let here = (at & 15)..(at & 15) + N;
++    let here = (at & 15)..(at & 15) + n;
+     let mut old = 0u32;
+     // SAFETY: the aligned 16 bytes around the instruction lie in one page of mapped code, made
+     // writable for the store and put back; the processor has the instruction (asked above).
+@@ -206,7 +337,7 @@ unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool
+                 // (Another thread's fault at the same place: done already.)
+                 break true;
+             }
+-            let Some(new) = (bytes == was).then(|| with_patch(now, at, &patch)).flatten() else {
++            let Some(new) = (bytes == was).then(|| with_patch(now, at, patch)).flatten() else {
+                 break false;
+             };
+             let there = std::arch::x86_64::cmpxchg16b(word, now, new, SeqCst, SeqCst);
+@@ -217,6 +348,9 @@ unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool
+         };
+         VirtualProtect(word.cast(), 16, old, &mut old);
+         FlushInstructionCache(GetCurrentProcess(), word.cast(), 16);
++        if done {
++            REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push(at);
++        }
+         done
+     }
+ }
+@@ -376,9 +510,12 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+             n
+         }
+     };
+-    // SAFETY: `n` bytes at `rip` are readable.
+-    let code = unsafe { std::slice::from_raw_parts(rip as *const u8, n) };
+-    let Some((what, len)) = decode::decode(code) else { return 0 };
++    let bytes = read_code(rip, n);
++    let code = &bytes[..n];
++    let Some((what, len)) = decode::decode(code) else {
++        // Replaced since this thread faulted there ([`REPLACED`]): what is there now runs.
++        return if replaced(rip) { CONTINUE_EXECUTION } else { 0 };
++    };
+     static SEEN: std::sync::Mutex<Vec<std::mem::Discriminant<ConsoleOnly>>> = std::sync::Mutex::new(Vec::new());
+     if let Ok(mut seen) = SEEN.lock()
+         && !seen.contains(&std::mem::discriminant(&what))
+@@ -404,6 +541,7 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+                 if VirtualProtect(rip as *const _, len, PAGE_EXECUTE_READWRITE, &mut old) != 0 {
+                     std::slice::from_raw_parts_mut(rip as *mut u8, len).fill(0x90);
+                     VirtualProtect(rip as *const _, len, old, &mut old);
++                    REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push(rip);
+                 }
+             }
+         }
+@@ -414,7 +552,7 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+                 && let Some(new) = wait_patch(what)
+                 // SAFETY: the title's code, where the instruction just faulted; both
+                 // replacements are waits that wait for nothing, as the emulation is.
+-                && unsafe { patch(rip, [code[0], code[1], code[2]], new) }
++                && unsafe { patch(rip, &code[..3], &new) }
+             {
+                 #[cfg(feature = "diagnostics")]
+                 sites::patched();
+@@ -497,7 +635,15 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+             *regs[r as usize & 15] = cpu;
+         }
+         // the low quadword changes; the high one is zeroed, as a Zen 5 does
+-        ConsoleOnly::Extrq { dst, src, len, idx } => {
++        ConsoleOnly::Extrq { dst, src, len: field, idx } => {
++            if src.is_none()
++                && patches_sse4a()
++                // SAFETY: the title's code, where the instruction just faulted.
++                && unsafe { patch_sse4a(rip, what, &code[..len]) }
++            {
++                #[cfg(feature = "diagnostics")]
++                sites::patched();
++            }
+             // SAFETY: the context's XMM registers (CONTEXT_FLOATING_POINT is captured for exceptions).
+             let x = unsafe { &mut ctx.Anonymous.FltSave.XmmRegisters };
+             let (len, idx) = match src {
+@@ -505,13 +651,22 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+                     let c = x[s as usize & 15].Low;
+                     (c as u8, (c >> 8) as u8)
+                 }
+-                None => (len, idx),
++                None => (field, idx),
+             };
+             let d = &mut x[dst as usize & 15];
+             d.Low = decode::extrq(d.Low, len, idx);
+             d.High = 0;
+         }
+-        ConsoleOnly::Insertq { dst, src, reg, len, idx } => {
++        ConsoleOnly::Insertq { dst, src, reg, len: field, idx } => {
++            if !reg
++                && patches_sse4a()
++                // SAFETY: the title's code, where the instruction just faulted.
++                && unsafe { patch_sse4a(rip, what, &code[..len]) }
++            {
++                #[cfg(feature = "diagnostics")]
++                sites::patched();
++            }
++            let len = field;
+             // SAFETY: as above.
+             let x = unsafe { &mut ctx.Anonymous.FltSave.XmmRegisters };
+             let s = x[src as usize & 15];
+@@ -581,8 +736,12 @@ mod tests {
+                 let run: extern "system" fn() = std::mem::transmute(page.add(6));
+                 run();
+                 // A second thread that faulted at the same place meanwhile.
+-                assert!(patch(at + 6, [0x0f, 0x01, 0xfa], [0x0f, 0x1f, 0x00]));
+-                assert!(!patch(at + 46, [0x0f, 0x01, 0xfa], [0x0f, 0x1f, 0x00]), "crosses its sixteen bytes");
++                assert!(patch(at + 6, &[0x0f, 0x01, 0xfa], &[0x0f, 0x1f, 0x00]));
++                assert!(!patch(at + 46, &[0x0f, 0x01, 0xfa], &[0x0f, 0x1f, 0x00]), "crosses its sixteen bytes");
++                // One that faulted before the replacement and is handled after it runs on.
++                context.Rip = at as u64 + 6;
++                assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
++                assert_eq!(context.Rip, at as u64 + 6);
+             }
+             assert_eq!(std::slice::from_raw_parts(page.add(46), 3), [0x0f, 0x01, 0xfa]);
+             let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+@@ -592,6 +751,60 @@ mod tests {
+         }
+     }
+ 
++    /// `extrq` and `insertq` with immediates are replaced at their first fault by code that
++    /// gives what the emulation gives, high registers and flags left alone; the forms with a
++    /// register for length and index are not.
++    #[test]
++    fn sse4a_immediates_become_plain_code() {
++        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
++        if !patches_sse4a() {
++            return;
++        }
++        let cases: [(&[u8], ConsoleOnly); 4] = [
++            // insertq xmm0, xmm1, 16, 16 (the title's), with a 66 before it
++            (&[0xf2, 0x0f, 0x78, 0xc1, 0x10, 0x10], ConsoleOnly::Insertq { dst: 0, src: 1, reg: false, len: 16, idx: 16 }),
++            (&[0x66, 0xf2, 0x0f, 0x78, 0xc1, 0x08, 0x3c], ConsoleOnly::Insertq { dst: 0, src: 1, reg: false, len: 8, idx: 60 }),
++            // extrq xmm0, 12, 20 and extrq xmm0, 0 (64), 0
++            (&[0x66, 0x0f, 0x78, 0xc0, 0x0c, 0x14], ConsoleOnly::Extrq { dst: 0, src: None, len: 12, idx: 20 }),
++            (&[0x66, 0x0f, 0x78, 0xc0, 0x00, 0x00], ConsoleOnly::Extrq { dst: 0, src: None, len: 0, idx: 0 }),
++        ];
++        for (insn, what) in cases {
++            // SAFETY: memory of our own, written and run inside it.
++            unsafe {
++                let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
++                assert_ne!(page, 0);
++                // fn(rcx: *mut [u64; 4]): xmm0, xmm1 from it, the instruction at 16, xmm0 back.
++                let mut code = vec![0xf3, 0x0f, 0x6f, 0x01, 0xf3, 0x0f, 0x6f, 0x49, 0x10];
++                code.resize(16, 0x90);
++                code.extend(insn);
++                code.extend([0xf3, 0x0f, 0x7f, 0x01, 0xc3]);
++                std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
++                let mut context: CONTEXT = std::mem::zeroed();
++                context.Rip = page as u64 + 16;
++                assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
++                assert_eq!(context.Rip, (page + 16 + insn.len()) as u64);
++                assert_eq!(*((page + 16) as *const u8), 0xe9, "a jump: {what:?}");
++                let run: extern "system" fn(*mut [u64; 4]) = std::mem::transmute(page);
++                for (low, high, src) in [(0x0123_4567_89ab_cdefu64, 0x1111u64, 0xfedc_ba98_7654_3210u64), (u64::MAX, u64::MAX, 0), (0, 7, u64::MAX)] {
++                    let mut regs = [low, high, src, 0x2222];
++                    run(&mut regs);
++                    let want = match what {
++                        ConsoleOnly::Insertq { len, idx, .. } => decode::insertq(low, src, len, idx),
++                        ConsoleOnly::Extrq { len, idx, .. } => decode::extrq(low, len, idx),
++                        _ => unreachable!(),
++                    };
++                    assert_eq!(regs[..2], [want, 0], "{what:?} on {low:#x}");
++                }
++                VirtualFree(page as *mut _, 0, MEM_RELEASE);
++            }
++        }
++        assert!(sse4a_stub(ConsoleOnly::Insertq { dst: 0, src: 1, reg: true, len: 0, idx: 0 }, 0x1000, 0x2000).is_none());
++        assert!(sse4a_stub(ConsoleOnly::Extrq { dst: 0, src: Some(1), len: 0, idx: 0 }, 0x1000, 0x2000).is_none());
++        // Registers 8 to 15 take REX.R.
++        assert_eq!(movq(9, 1, true), [0x66, 0x4c, 0x0f, 0x7e, 0xc9]);
++        assert_eq!(movq(2, 0, false), [0x66, 0x48, 0x0f, 0x6e, 0xd0]);
++    }
++
+     /// `clzero` loops run as plain stores: the lines they name are zero and no other byte,
+     /// and the pointer, the scratch register and the flags come out as from the loop.
+     #[test]
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..8038ac6
+index 0000000..b1e6ad4
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,74 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -599,6 +2080,12 @@ index 0000000..8038ac6
 +    # for 22.8, copies in the card's memory 2.4 ms for 7.0, 14.4-15.5 fps for 13.2
 +    # (play-20261201-213614 against 212215, the same place).
 +    VICTORY_ALLOC_WATCHED_KB  = '1024'
++    # No light added by the stand-in for the traced indirect light (play.ps1 sets 0.8), only its
++    # bounds on missed reflections, glass and haze. Swapped every 20 s through the prologue's
++    # cutscene (play-20261202-005820): at 0.8 the rooms filled with a bright haze and lamp-lit
++    # faces got halos; at 0 the title's own light was right in the corridors, the counsellor's
++    # office and the cell block. F7 raises it while playing where a place is too dark.
++    VICTORY_AMBIENT           = 'bounds'
 +}
 +foreach ($k in $More.Keys) { $pc[$k] = $More[$k] }
 +& (Join-Path $PSScriptRoot 'play.ps1') -Console series-s -More $pc @args
