@@ -190,7 +190,10 @@ reacts at the rendered rate.
   the title's ray-traced light has no structures to hit (see Light and air).
 - **Characters in the prologue's cutscene stop following it** in some runs: in the owner's run
   of 2026-12-02 01:18 Lucia stood up from her chair and then stayed in her idle animation. In run
-  005820 the same scene played right. Not traced yet.
+  005820 the same scene played right. It happened again in run 075028. One boot of it with the
+  texture limit at 4 GB instead of 2 GB (`VICTORY_TITLE_TEX_POOL_MB`) played right, at 9 to 14
+  frames a second where the frozen run had 13 to 18, and with shared memory over its budget. One
+  run each way is not proof: 005820 played right with 2 GB. The preset still has 2 GB.
 - **Sound** broke up and dragged where the title's mixer thread ran out of processor: it also
   decoded the Opus packets it queues, and at 95 % busy the sound ran at 70 % of real time. The
   decoding now runs on a thread of its own (`VICTORY_APU_ASYNC`, on; `0` turns it off). Swapped

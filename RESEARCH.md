@@ -521,6 +521,40 @@ leftover open. The second error is not explained: `v12` has its manifest. Whethe
 restarts the prologue or brings the terms screen back is not known; the three boots stopped before
 any save read.
 
+### The cutscene freeze, reproduced and not seen once (2026-12-02, 08:00)
+
+The owner allowed the terms to be accepted, so `VICTORY_KEYS` can now pass that screen and the
+cutscene runs unattended. It comes back at every boot: nothing was saved in the first run.
+
+Run 075028 (the preset, capture on) froze. Lucia is seated at 07:52:08 and stands idle from
+07:52:13, after the exterior "CHECKS CASHED" shot, and the waitress is gone. Run 075822 is the same
+boot with `VICTORY_TITLE_TEX_POOL_MB=4096` (3,977 MB took effect). The owner watched it and the cast moved.
+
+| | 075028, 2,048 MB | 075822, 4,096 MB |
+|---|---|---|
+| Characters | frozen | right |
+| Over-limit mark of the texture pool | 74 to 100 % of looks, most windows near 100 | 0 %, but 11 and 35 % in two windows |
+| DirectStorage in the scene | 40 to 180 requests a second | mostly 900 to 4,300 |
+| Title frames a second once settled | 13 to 18 | 9 to 14 |
+| Memory shared with the card | 6.1 to 6.5 GB | up to 7,574 of 7,449 MB |
+
+Not proven. It is one run each way, 075822 also started slower, and run 005820 had 2,048 MB, the
+mark at 84 to 100 % and animated characters. The rate of requests does not tell the good run from
+the bad ones either: 005820 read 2.6 GB in the first 49 s of the world, 075028 3.7 GB and 011800
+4.3 GB. The frame rate does: 005820 ran at 0.4 to 1 frames a second for much of its first 40 s and
+loaded its next scene in that time. No log says why a clip is missing (no read failed), and no
+clip's file is identified in any.
+
+Two helpers looked further (files and lines in their reports, inferred unless marked):
+
+- The slow-read idea does not fit this freeze (measured): the longest request was 40 ms and none
+  waited. Reads up to 2.6 s long in 011800 remain a lead for other stutter.
+- No fault found in `console_insn.rs` (EXTRQ, INSERTQ), in DirectStorage's order of bytes and
+  status, or in frame generation. The CLWB patch writes its bytes non-atomically, a race that is
+  very unlikely. A zlib stream that ends short is accepted without a log line (`dstorage.rs:1904`).
+- Next tests: the same boot with 3,072 MB, each limit twice; `VICTORY_DSTORAGE_LOG=<file>` in a good
+  and a bad boot, to compare which reads came before the cut; then `VICTORY_SOFT_PAGES=0`.
+
 ### What this PC can't reach
 
 - **Ray-traced light and shadows.** 20 to 29 ms of the card on an RX 7900 XTX or 9070 XT and
