@@ -1,0 +1,333 @@
+# Research notes: GTA VI console-to-PC layer on an RX 7600
+
+Checked on 2026-12-01. Projects in this space appear and disappear daily, so re-check
+status before relying on any line here.
+
+## 1. Goal
+
+Run our own Xbox Series X|S dump of GTA VI on this PC through a compatibility layer, and
+make it as stable and as fast as this hardware allows.
+
+- **Base:** [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory), in `base/`.
+- **Reference:** [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem), in `reference/xmem/`.
+
+## 2. Target machine (measured 2026-12-01)
+
+| Part | Value | Why it matters |
+|---|---|---|
+| GPU | AMD Radeon RX 7600, 8 GB, RDNA3, driver 32.0.31041.1004 | Native wave64 and mesh shaders, so the GPU qualifies. 8 GB forces the Series S profile. FSR 4 is RDNA4 only, so use FSR 3.1. |
+| GPU link | PCIe 3.0 x8 to the CPU | The card reports Gen4 x8, but that is the link to AMD's switch on the card; Xeon E5 v4 root ports are Gen3. About 7.9 GB/s, so every CPU-to-GPU copy is expensive. |
+| BAR | 256 MB window at `0xE0000000`, no Resizable BAR | No large CPU-visible VRAM and no D3D12 GPU upload heaps. |
+| CPU | Intel Xeon E5-2680 v4, 14 cores / 28 threads, AVX2 | Meets the AVX2 requirement. Single-thread speed is weak (see 5.4). |
+| RAM | 16 GB (15.8 GB usable) | ReVIctory asks for 32 GB minimum and recommends 64 GB. |
+| Page file | `C:\pagefile.sys`, 6,798 MB | Commit limit is about 22.6 GB, but a run commits about 30 GB (see 5.2). |
+| OS | Windows 10 Pro 22H2, build 19045 | The built-in D3D12 runtime stops at Shader Model 6.5 (see 5.1). |
+| Board | HUANANZHI X99-QD4 | No Resizable BAR option in the stock BIOS. |
+| Other | Parsec Virtual Display Adapter | A second display adapter; see 5.5. |
+
+## 3. Landscape (portwatch-vi.xyz tracker and GitHub, 2026-12-01)
+
+- The tracker's top builds are all gone, removed by DMCA (HTTP 451) or GitHub ToS takedowns
+  between Nov 25 and Dec 1: VIctory (Marvisak), VIctory-NVIDIA, Belobug, DexNom, AvatarManz
+  and victory-fork.
+- Take-Two's notice [2026-12-01-take-two-6](https://github.com/github/dmca/blob/master/2026/12/2026-12-01-take-two-6.md)
+  disabled Marvisak/VIctory and its whole fork network (about 2.7k repositories). It also
+  listed copies that were not GitHub forks, by URL. Earlier, on Nov 24, the Leonida network
+  (3,007 repositories) was removed.
+- Many tracker entries are copies, empty repositories or self-reported claims.
+
+| Repository | Built on | Platform | Best reported result | Status |
+|---|---|---|---|---|
+| ReTerryDavis/ReVIctory | VIctory, through fxceless and the 7900 XTX fork | Windows, D3D12 | 25–30 fps while driving, Series X profile, on an RX 9070 XT 16 GB, Ryzen 9 9950X3D and 64 GB RAM (self-reported 2026-11-29) | Public, last push 2026-11-30, 388 stars. **Our base.** |
+| lobomfz/VIctory-xmem | VIctory | Linux only: Wine, vkd3d-proton and a patched Mesa/RADV | About 44 fps at 1080p, Series X profile, ray tracing off, on an RX 9070 XT and Ryzen 9 5950X (self-reported 2026-11-27) | Public and very active (pull requests merged 2026-12-01), 814 stars. **Our reference.** |
+| xcl-dev/xcl | Its own code; lists VIctory in THIRD_PARTY | Windows, D3D12 | GTA VI world visible at about 5 fps; use the `amd-dev` branch on AMD | Public, 8,955 stars. Fallback: a general-purpose layer that handles the Agility SDK on Windows 10. |
+| WarmMilkCodes/crimson-layer | VIctory (earlier XCL) | Windows | Prologue at 2–5 fps on an RX 6600 XT 8 GB in Series S mode | Public, 0 stars. The closest hardware match; good notes for 8 GB cards. |
+| Marvisak/VIctory and its forks | – | – | – | Removed 2026-12-01; cannot be forked. |
+| ProjectLeonida/mandy ("Leonida Continued") | VIctory and its forks, as `d3d12/` | Windows, D3D12 | 16–18 fps standing on an RTX 4060 Ti 16 GB, Ryzen 5 7600X and 32 GB; 14–16 fps walking downtown on an RX 6800 (Series X profile, its own numbers of 2026-11-29 and 30) | Public, 4,458 stars on 2026-12-02 (seen on trendshift.io). Worth reading for `LEONIDA_INDEX_HEAP_SPANS` (the heap's buffer spans kept indexed as slots change: about 5 ms a frame walking on the RX 6800), motion blur off by default, and the game's 30 fps cap lifted. |
+
+## 4. Why ReVIctory is the base
+
+- It runs natively on Windows with D3D12, and this PC runs Windows 10 with no Linux and no WSL.
+- It is the most complete version on Windows:
+  - a launcher, the Series S profile, and FSR 3.1 with frame generation;
+  - the `-Safe` fallback and a software page table for streaming;
+  - a VRAM policy driven by the budget Windows reports: evict above 85%, load up to 93%,
+    and fewer mip levels above 89%;
+  - the F3 HUD and F1 menu, a diag build, and frame capture with replay.
+- It blocks committing game data in two ways: `.gitignore`, and `.githooks/pre-commit`,
+  which runs `cargo xtask policy` (see `docs/asset-policy.md`).
+- It ships the AMD FidelityFX 2.4.0 DLLs (MIT license) in `bin/fidelityfx-2.4.0`.
+- It detects the Windows 10 runtime problem and logs it clearly (see 5.1).
+
+## 5. Blockers on this PC (fix before the first run)
+
+### 5.1 Windows 10 D3D12 runtime: no pipelines at all
+
+Verified in source:
+
+- `crates/victory-gpu/src/pipeline/host.rs` (`runtime_refuses`): "Windows 10's in-box runtime
+  stops at shader model 6.5 and refuses the directly indexed heap flags with 'Unsupported
+  bit-flag set', so every host pipeline is refused there."
+- `crates/victory-gpu/src/host.rs` logs the same thing at device creation (upstream issue #168).
+
+ReVIctory does not load the Agility SDK itself. Its source has no `D3D12SDKVersion` or
+`D3D12SDKPath` export and does not use `ID3D12SDKConfiguration`.
+
+Options:
+
+1. **Load the Agility SDK from `victory.exe`.** Export `D3D12SDKVersion` and `D3D12SDKPath`
+   from the exe and place `D3D12Core.dll` in a `D3D12\` folder next to it, or use
+   `ID3D12SDKConfiguration1::CreateDeviceFactory`. XCL already runs this way on Windows 10
+   22H2 (KB5029331 or later); see its README.
+2. **Upgrade to Windows 11.**
+
+Option 1 is our first code change.
+
+### 5.2 Memory commit
+
+The commit limit is 16 GB of RAM plus the 6.8 GB page file, about 22.6 GB. ReVIctory says
+"each copy of the game commits about 30 GB", and crimson-layer measured about 35 GB for a run
+in the world.
+
+- **Stopgap:** a fixed page file of about 48 GB on an SSD (System Properties → Advanced →
+  Performance → Virtual memory).
+- **Real fix:** 32 GB of RAM or more.
+
+### 5.3 8 GB of VRAM
+
+- The Series S profile is mandatory. Crimson-layer reports that Series X mode on 8 GB cards
+  loses the GPU within seconds of the world starting.
+- In Series S mode, crimson-layer also lost the GPU with the console's own upscaler, so use
+  the PC upscaler: `-Fsr3 performance`.
+
+### 5.4 CPU (estimate, not measured)
+
+ReVIctory's submit thread takes 25–35 ms per frame on a 9950X3D. Broadwell-EP single-thread
+speed is roughly 2–2.5 times slower, so expect 60–80 ms. That limits us to about 12–16 fps
+until the submit thread's work is cut or spread across threads. Expect the CPU to be the limit.
+
+### 5.5 Adapter selection
+
+The Parsec Virtual Display Adapter is a second display adapter. If the wrong one is used, set
+`VICTORY_D3D12_ADAPTER=AMD`.
+
+### 5.6 Long paths
+
+Windows' 260-character path limit broke the first clone into this deep folder. Both clones use
+`core.longpaths=true`. For builds, keep the cargo output short, for example
+`CARGO_TARGET_DIR=C:\vt` (crimson-layer's README: a deep path breaks one dependency's build),
+or move the project to a short folder.
+
+## 6. Why xmem is a reference, not a base
+
+- **Its speed comes from a driver feature.**
+  - `patches/mesa.patch` (75 KB) adds about 1,400 lines to RADV's amdgpu winsys.
+  - It creates a private Vulkan structure, `VkMemoryAliasInfoRADV` (sType `1000999001`,
+    header `src/amd/vulkan/radv_um.h`).
+  - That structure maps a GPU buffer's pages at the game's own CPU addresses. CPU and GPU
+    then share one copy, like the console's unified memory, and the driver moves pages
+    between VRAM and system RAM.
+- **xmem's GPU crate is built on that feature.** `crates/victory-gpu/src/um.rs` (1,868 lines)
+  and `um/residency.rs` are called from 189 places in 20 files. There is no path without the
+  patched driver; `VICTORY_PAGES=0` still uses it.
+- **Windows has no equivalent.** AMD's Windows driver is closed, and neither D3D12 nor Vulkan
+  on Windows can place GPU memory at a chosen CPU address. The closest options don't fit:
+  - `ID3D12Device3::OpenExistingHeapFromAddress1`: the GPU reads system RAM over PCIe, which
+    is slow on our PCIe 3.0 x8 link.
+  - GPU upload heaps: these need Resizable BAR and Windows 11, and we have neither.
+- **The other patches are also for the Linux/Wine stack only:**
+  - `vkd3d.patch`: descriptor copies, and it always allows large descriptor heaps (upstream
+    only allows them with Resizable BAR);
+  - `vkd3d.dxil-spirv.patch`: ray-tracing opcodes;
+  - `wine.patch`: the wineserver looks up memory views in a tree instead of a list.
+- **Even on Linux, this PC weakens the trick:** no Resizable BAR, and PCIe 3.0 x8 has about
+  1/8 of the bandwidth of the test system's PCIe 5.0 x16.
+
+## 7. What to take from xmem
+
+The two histories have diverged; both rewrote `victory-gpu` (ReVIctory 160k lines, xmem 112k),
+so we port these by hand, not by cherry-picking commits. Checked in code on 2026-12-01:
+
+| Idea | Location in xmem | Needs the patched driver? | Already in ReVIctory? |
+|---|---|---|---|
+| `DOM_LOADS` shader pass (bit 128; `VICTORY_SHADER_OPT=191` is the default 63 plus 128) | `crates/victory-shader/src/emit/bitcode/opt.rs` | No | No. ReVIctory has `VICTORY_SHADER_OPT`, but not this pass. |
+| Move occupied texture blocks out under VRAM pressure (`VICTORY_POOL_MOVE`) | `crates/victory-gpu/src/resource.rs` | No | No |
+| Share GPU-written mip levels with placed views (`VICTORY_PLACED_COPIED`, `VICTORY_KEEP_GPU_WRITTEN`) | `crates/victory-gpu/src/list.rs`, `resource.rs` | No | No |
+| Compare an Xbox frame with a recording (`victory replay compare-xbox`) | `apps/victory/src/replay.rs` | No | No. ReVIctory has replay, but not this comparison. |
+| Adaptive paging budget from migration time and present intervals (`VICTORY_PAGE_ADAPTIVE`) | `crates/victory-gpu/src/um/residency.rs` | Yes. Rebuild the idea on ReVIctory's `vram.rs` residency instead. | No |
+| The GPU reads game memory itself (`VICTORY_CARD_PULL`) | `crates/victory-gpu/src/pull.rs` | Yes | No |
+
+## 8. Risks and rules
+
+- **Legal:**
+  - Take-Two's notices cite 17 U.S.C. §106 and section 2.3 of Rockstar's terms of service,
+    which forbids reverse engineering.
+  - They call "bring your own files" misleading.
+  - GitHub did not accept the anti-circumvention claim, but found other claims valid.
+  - Projects derived from VIctory are being removed daily. ReVIctory and xmem both credit
+    removed repositories and are likely targets.
+- **GitHub accounts:** a GitHub fork joins the parent's network and is disabled with it. Each
+  takedown counts toward GitHub's repeat-infringer policy for the account. Keep this work
+  local unless that risk is accepted.
+- **Game files:**
+  - Never put game files, dumps or caches inside `base/` or `reference/`.
+  - Point `[paths].game_dir` in `base/victory.toml` at a dump outside this project.
+  - Use only files from our own console copy; no leaked builds.
+- **Binaries:** build from source only. Never run a prebuilt `victory.exe` or a "port" from
+  Discord or random repositories; fake GTA VI PC downloads are a common malware lure.
+
+## 9. Next steps as planned before the first build
+
+Kept as written on 2026-12-01. What happened is in section 9a.
+
+1. Raise the page file to a fixed ~48 GB, or install 32 GB of RAM or more (5.2).
+2. Install the toolchain: rustup (the version is pinned in `base/rust-toolchain.toml`) and
+   Visual Studio Build Tools with "Desktop development with C++".
+3. First code change: load the Agility SDK from `victory.exe` (5.1).
+4. Build the diag profile, translate the shaders, then warm the used pipelines.
+5. First run: Series S, `-Fsr3 performance`, 30 fps cap, `-Log`, F3 HUD. Record the submit
+   thread's time, how busy the GPU is, and VRAM use.
+6. From those numbers, decide what limits us: CPU (submit thread), GPU or VRAM.
+7. Port the ideas in section 7 one at a time, and measure each one.
+
+## 9a. Measured on this PC (2026-12-01)
+
+Diag build of `base/` at 925ac0a plus our changes. Logs are in `%LOCALAPPDATA%\revictory\logs`.
+
+### Done
+
+- **Agility SDK 1.621.0 from `victory.exe`** (`apps/victory/build.rs`, two exported statics in
+  `apps/victory/src/main.rs`, DLLs in `base/bin/agility-1.621.0/`, excluded in
+  `.git/info/exclude`). Windows 10 19045.2965 accepts it: no "runtime refuses" line, 2,097,152
+  views in the heap.
+- **Shaders:** 25,985 translated, 0 failed, 358 s.
+- **Pipelines:** the first run in the world had none warmed. The driver compiled each new one in
+  5.3 s while the game ran, the backlog stayed above 1,000, and draws without a pipeline are
+  dropped: the world was black. `play.ps1 -WarmAll` with the game closed made 83,579 in 858 s.
+  Always warm before playing.
+- **`scripts/play-rx7600.ps1`:** `play.ps1` with the Series S profile and this PC's switches.
+- **`cores.rs`:** on a CPU whose cores are all alike, no thread was registered, so
+  `VICTORY_LANE_PRIORITY` did nothing and our threads ran under the title's "highest" job
+  workers. Threads are now registered and get their priority; no CPU sets are asked for.
+
+### Corrections to the sections above
+
+- 5.3: `-Fsr3` and `-Fsr4K` need Series X mode (`apps/victory/src/run.rs`, `use_fsr`). On
+  Series S the title's own FidelityFX DLL upscales 1280x720 to 1920x1080, and it works here.
+- 5.2: the page file is system-managed and grew by itself from 6.8 GB to about 28 GB during a
+  run. Commit was never the limit. Physical RAM is.
+- 5.4: measured, not 60–80 ms guessed: see the table.
+
+### Runs (Series S, standing in the first gameplay area, 4,500–6,000 draws a frame)
+
+| Run | What changed | Result |
+|---|---|---|
+| 2 (192103) | `play.ps1` defaults, nothing warmed | ~9 fps, black world, 48,000 pages/s paged in, 24 GB private |
+| 3 (194617) | Warmed; preset with `VICTORY_WINDOW_KB=1024`, `VICTORY_WINDOW_TAILS=1` | Device lost after 100 s: memory shared with the card 7,424 of 7,449 MB |
+| 4 (195128) | Preset without the window switches | **13.4 fps**, 74.8 ms a frame, submit thread 60–65 ms, card 87 % busy, paging quiet |
+| 5 (195627) | `settings.xml`: `lodScale` 0.5, `grassLod` 0.4, motion blur and particle shadows off | No change: 12–13 fps, same draws. The console build does not take them |
+
+| 6 (200101) | `VICTORY_OUTPUT=1280x720` | Title crash at world load, `0xC0000094`: its FSR 4 has tables for 1080p output only |
+| 7 (200241) | Texture pool 2,048 MB; `VICTORY_ASK_SPREAD` and `VICTORY_SUBMIT_PREP` swapped every 15 s | Median 72–74 ms with or without: the card is the limit (92–95 % busy). Shared memory 5.8 GB, card memory 93 % |
+| 9 (201656) | Frame recorder | Capture in `C:\victory-captures\capture-1` (3.7 GB). The recorder crashed at start until fixed (below) |
+| 10 (203936) | `VICTORY_GPU_TIMING=1`, `VICTORY_D3D12_DRED=1` | The card's time by pipeline, in game (below). Log kept as `C:\victory-captures\run10-gpu-timing.log` |
+| 11 (204336) | Quality levels one step under Series S | **14.5–15.5 fps**, 32,000 list calls a frame, card 93–99 % busy |
+| 13 (210150) | Lowest levels that boot; `VICTORY_JOIN_BARRIERS_MORE` swapped | 13.5–14 fps at 5,200 draws: no further gain. The switch costs 3–5 ms a frame |
+
+| 14 (212207) | `VICTORY_LEGACY_MUL=data` shaders; `VICTORY_LIST_PARK=1` (new: a list gives its allocator back at a reset, `host/rec.rs`) | 13.2 fps at 4,700 draws. Card 77–84 % busy (was 92–99 %): the submit thread (66–71 ms) is the limit again. Parking works (173 spare allocators for 1,400 lists) but shared memory stays 5.85 GB: plan item 5 gives nothing |
+| 15 (212625) | Windows in card memory: `VICTORY_CARD_WINDOWS_MB=1536`, `VICTORY_VRAM_TARGET_PERCENT=62`, `VICTORY_TEXTURE_ROOM_PERCENT=70`, `VICTORY_POOL_EVACUATE=1` | 12–13.5 fps. Card memory 98 %, card copies 10.7 ms of the submit thread (was 7.0): plan item 4 costs more than it gives |
+
+| 16 (213614) | `VICTORY_ALLOC_WATCHED_KB=1024` (new: blocks of 1 MiB and more from `XMemAllocDefault` are write-watched memory below 2^40, `victory-hle` `xmem.rs`) | **Submit thread 56–59 ms (was 66–71)**, refreshes 13.9 ms (22.8), card copies 2.4 ms (7.0), 14.4–15.5 fps at 4,600 draws. A 21 MB committed buffer in host-heap memory had been compared whole 2.1 times a frame (11.7 ms) |
+| 18 (214714) | The same after a restart with the kernel's Meltdown and Spectre mitigations off (`FeatureSettingsOverride=3`; the kernel confirms KVA shadow off) | Submit thread 54–59 ms, 15.2–15.6 fps: within the noise. Plan item 2 gives nothing; the registry values should be removed again |
+| 19 (215154) | `VICTORY_LIST_PRIORITY`, `VICTORY_TITLE_FREE`, `VICTORY_LANE_PRIORITY` swapped every 12 s | Lane priority (which the `cores.rs` change made work on this CPU): 66.6 ms median on, 72.1 off. The translators' priority: nothing. The title's threads unpinned: 71.4 on, 67.4 off |
+
+Scenes differ between runs (2,300 to 6,300 draws a frame in the same room), so differences
+under about 10 % are not shown by these.
+
+**The recorder with the Agility SDK 1.621.** A command list has one method table while open and
+another while closed there, and `Close()` swaps them. The recorder restored its copy only after
+`Reset()`, read its state from in front of the runtime's own table after a close, and locked a
+mutex in the runtime's code (`list_close`, access violation in `D3D12Core.dll+0x323670`). Fixed in
+`crates/victory-gpu/src/replay/hook.rs` (`again` keeps one copy per table and state) and
+`record.rs` (`list_close`).
+
+**The replay on this card.** `victory replay` makes every resource of the capture and uses
+8.6–9.5 GB of card memory against a 7 GB budget, so its times are not the card's. What it did
+show: `CS_ScreenProbes_ActivateRays`, `CS_GatherRaymarchedLocalLightsClassified20` and
+`CS_Gather_Classified_11` take 57–71 ms each with buffers on the card over the budget and 1.5 ms
+each with `--buffers sysmem`. Their time follows where their data lies.
+
+**The card's time in game (run 10, per frame):** 62.9 ms in the title's commands: dispatches
+31.7 ms in 3,185, indirect draws and dispatches 23.3 ms in 4,569, mesh draws 3.4, draws 2.3, alias
+copies 1.6. Of 1,317 kinds of work the costliest takes 3.3 ms (`CS_ScreenProbes_ActivateRays`),
+the next `CS_Gather_Classified_11` 3.1 and a temporal resolve 2.2; the 35 costliest together
+about 30 ms. No pass to cut alone.
+
+What run 4 showed, per frame:
+
+- **Submit thread, 72.6 ms:** asking the write watch 12.7, the lists' steps 41.1 (refreshes
+  26.5, our own steps 10.7, preludes 4.6), copies in the card's memory 7.0, title bytes under
+  flights' writes 4.3, planning 4.1, heap records 2.9, snapshots 2.7.
+- **Translators:** 42,670 list calls, 584 ms over 20 threads. With 12 threads (run 2) lists
+  waited 655 ms a frame for a thread; with 20, 4.9 ms.
+- **Card:** 87–91 % busy at 13 fps, about 70 ms of work a frame. Card memory at 96 % of its
+  6.9 GB budget.
+- **Memory:** 21.8 GB private. Shared with the card 6.6–6.7 GB of a 7.45 GB limit (Windows
+  allows half the RAM): windows of title memory 3.4 GB, command allocators 1.4 GB (1 MB each,
+  1,400 host lists), title buffers' copies 0.8 GB, texture staging 0.45 GB.
+
+### What limits this PC, in order
+
+1. **RAM.** The layer needs about 7 GB of locked shared memory plus an 8 GB working set; 12.5 GB
+   are free with everything else closed. The 1 MiB window grid made it worse (4,370 MB of
+   windows over 2,402 MB of title memory), so the preset leaves it out.
+2. **Submit thread**, 60–75 ms where 33 ms are needed.
+3. **Card**, about 63 ms of work a frame, with its memory full and 4 GB of what it reads lying
+   in the PC's memory behind PCIe 3.0 x8.
+
+### Seen while playing (2026-12-01, not traced)
+
+- Some characters in the prologue stay in a neutral pose where they should be animated.
+- Sound breaks up at 15 fps.
+- About 280 draws a frame are left out in the test room for want of a host pipeline that is
+  never made (the frame line's "dropped").
+
+Neither of the first two was checked against the switches the preset adds
+(`VICTORY_LEGACY_MUL=data`, `VICTORY_ALLOC_WATCHED_KB`, `VICTORY_TITLE_QUALITY`): a run without
+each would say whether one of them is the cause.
+
+### Where the plan ended
+
+Items 1, 2, 4 and 5 below were run (runs 14 to 18). Item 1 stays in the preset, the others gave
+nothing. The warm for the `data` shaders finished: 88,591 pipelines. 30 rendered frames a second
+is no longer the aim: frame generation from outside the layer (item 7) is to show 15 as 30, and
+has not been measured.
+
+### State and plan
+
+13–15 fps in the first gameplay room, picture right. 30 fps needs the card's work and the submit
+thread's both under 33 ms: about half of each. No switch found does that. Ranked by what it is
+expected to give, with how to test it:
+
+| # | What | Expected | Cost, risk | Test |
+|---|---|---|---|---|
+| 1 | `VICTORY_LEGACY_MUL=data` (docs/card-time.md: fewer tests around the console's legacy products) | 5 % of the card's time | Shaders again (6 min) and a warm (15 min); a wrong pixel where a shader multiplies 0 by an infinity read from memory | Same spot, card busy and frame time |
+| 2 | Kernel mitigations for Meltdown and Spectre off (Broadwell has no hardware fix; write-watch askings, protection changes and guard faults are 30–40 ms of system calls a frame over all threads) | 10–20 % of the submit thread | A registry change and a restart. **It weakens the PC's security**: the owner decides, and should not browse untrusted sites with it off | Same run before and after |
+| 3 | 32 GB of RAM (two more 8 GB DIMMs make the board's four channels) | Ends the paging at entry and the limit on shared memory (half the RAM); memory bandwidth doubles for the copies the submit thread makes | Hardware | Shared memory budget in the log, refresh times |
+| 4 | Windows of title memory read by the card from its own memory (`VICTORY_CARD_WINDOWS_MB`) once textures leave room | Unknown; the replay says the placement of buffers moves single passes by tens of ms | Card memory is at 90 %: needs `VICTORY_VRAM_TARGET_PERCENT` lower and smaller textures | Run 10's timing again |
+| 5 | Command allocators returned when a list is reset (1.4–2.1 GB of shared memory, 1 MB a list) | Memory, not time | A change through `host.rs` (lists open lazily) | The memory line's "command memory" |
+| 6 | Resizable BAR by a patched BIOS (ReBarUEFI lists X99 boards) and Windows 11, then `VICTORY_WINDOWS_BAR_MB` | 3 ms of 29 on the reference PC; more behind PCIe 3.0 | Flashing the board's firmware can leave it dead | — |
+| 7 | Frame generation outside the layer (AMD AFMF 2 in the driver, or Lossless Scaling, which is installed) | 15 fps shown as 30 | Not real frames: at a base of 15 fps, visible ghosts and a frame more of latency | By eye |
+
+## 10. Sources
+
+- PortWatch VI tracker: <https://portwatch-vi.xyz/> and <https://portwatch-vi.xyz/data/tracker.json>
+- Take-Two DMCA notice, 2026-12-01: <https://github.com/github/dmca/blob/master/2026/12/2026-12-01-take-two-6.md>
+- ReVIctory README: <https://github.com/ReTerryDavis/ReVIctory>
+- VIctory-xmem README and `patches/`: <https://github.com/lobomfz/VIctory-xmem>
+- XCL README (Windows 10 and Agility SDK, `amd-dev` branch): <https://github.com/xcl-dev/xcl>
+- crimson-layer README (8 GB RDNA2 results): <https://github.com/WarmMilkCodes/crimson-layer>
+- Notebookcheck: <https://www.notebookcheck.net/GTA-6-PC-ports-reach-gameplay-despite-Take-Two-s-GitHub-DMCA.1459752.0.html>
+- TweakTown: <https://www.tweaktown.com/news/114877/gta-6-pc-port-takedown-confirmed-take-two-cites-rockstars-ban-on-reverse-engineering/index.html>
+- Make Tech Easier: <https://maketecheasier.com/take-two-dmca-github-leonida-takedown/>
+- 80.lv, launch-day sales (the game released 2026-11-19 on PS5 and Xbox Series): <https://80.lv/articles/report-gta-6-generated-nearly-usd2b-in-sales-by-launch-day>

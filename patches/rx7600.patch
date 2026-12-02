@@ -1,0 +1,592 @@
+diff --git a/apps/victory/build.rs b/apps/victory/build.rs
+new file mode 100644
+index 0000000..f79a143
+--- /dev/null
++++ b/apps/victory/build.rs
+@@ -0,0 +1,44 @@
++//! Exports the two symbols by which Windows' `d3d12.dll` finds a newer D3D12
++//! runtime (the Agility SDK's `D3D12Core.dll`) and puts that runtime where
++//! they say it is: `D3D12\` next to `victory.exe`. Windows 10's in-box runtime
++//! stops at shader model 6.5 and refuses every host pipeline (#168).
++//!
++//! The statics are in `src/main.rs`; the version there must be the DLL's.
++
++use std::path::PathBuf;
++
++/// The folder under `bin/` holding `D3D12Core.dll` from the NuGet package
++/// `Microsoft.Direct3D.D3D12` (`build/native/bin/x64`).
++const AGILITY: &str = "agility-1.621.0";
++
++fn main() {
++    println!("cargo:rerun-if-changed=build.rs");
++    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
++        return;
++    }
++    // An executable exports nothing unless the linker is told to.
++    println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
++    println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
++
++    let from = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
++        .join("../../bin")
++        .join(AGILITY);
++    println!("cargo:rerun-if-changed={}", from.display());
++    // OUT_DIR is <target>/<profile>/build/<crate>-<hash>/out.
++    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
++    let Some(profile) = out.ancestors().nth(3) else { return };
++    let to = profile.join("D3D12");
++    for name in ["D3D12Core.dll", "d3d12SDKLayers.dll"] {
++        let file = from.join(name);
++        if !file.exists() {
++            println!(
++                "cargo:warning={} is missing: on Windows 10 every host pipeline will be refused",
++                file.display()
++            );
++            continue;
++        }
++        if let Err(e) = std::fs::create_dir_all(&to).and_then(|()| std::fs::copy(&file, to.join(name))) {
++            println!("cargo:warning=could not copy {name} to {}: {e}", to.display());
++        }
++    }
++}
+diff --git a/apps/victory/src/main.rs b/apps/victory/src/main.rs
+index 175eb1c..6c05085 100644
+--- a/apps/victory/src/main.rs
++++ b/apps/victory/src/main.rs
+@@ -227,6 +227,30 @@ enum Console {
+     SeriesS,
+ }
+ 
++/// The Agility SDK: `d3d12.dll` reads these two exports of the process's
++/// executable and loads `D3D12Core.dll` of that version from that folder
++/// (relative to the executable) instead of the system's. Windows 10's own
++/// stops at shader model 6.5 and refuses every host pipeline (#168).
++/// `build.rs` exports them and copies the DLL; the version is the DLL's.
++#[cfg(windows)]
++#[unsafe(no_mangle)]
++#[used]
++#[allow(non_upper_case_globals)]
++pub static D3D12SDKVersion: u32 = 621;
++
++#[cfg(windows)]
++#[repr(transparent)]
++pub struct SdkPath(*const std::ffi::c_char);
++// SAFETY: a pointer to a string literal, never written.
++#[cfg(windows)]
++unsafe impl Sync for SdkPath {}
++
++#[cfg(windows)]
++#[unsafe(no_mangle)]
++#[used]
++#[allow(non_upper_case_globals)]
++pub static D3D12SDKPath: SdkPath = SdkPath(c".\\D3D12\\".as_ptr());
++
+ fn parse_jobs(value: &str) -> Result<usize, &'static str> {
+     value
+         .parse::<NonZeroUsize>()
+diff --git a/crates/victory-gpu/src/cores.rs b/crates/victory-gpu/src/cores.rs
+index f90970b..ed61198 100644
+--- a/crates/victory-gpu/src/cores.rs
++++ b/crates/victory-gpu/src/cores.rs
+@@ -258,8 +258,10 @@ pub(crate) fn settle() {
+             Some((own, _)) if part == Part::Lane => own,
+             _ => &helpers,
+         };
++        // (No sets, where the processors are all alike: any processor.)
++        let at = if sets.is_empty() { null } else { sets.as_ptr() };
+         // SAFETY: a handle kept open, and the system's own set ids.
+-        unsafe { SetThreadSelectedCpuSets(thread as _, sets.as_ptr(), sets.len() as u32) };
++        unsafe { SetThreadSelectedCpuSets(thread as _, at, sets.len() as u32) };
+         // (A thread beside the frame keeps what it has.)
+         if part != Part::Beside {
+             // SAFETY: as above.
+@@ -321,10 +323,11 @@ fn ask(what: &str, from: u32) {
+         // change while the title runs, and `settle` follows it)
+         (fast_sets(&sets, false), sets.len())
+     });
+-    // All alike (or nothing known): nothing to ask for.
+-    if fast.is_empty() {
+-        return;
+-    }
++    // All alike (or nothing known): no processors to ask for, but the thread
++    // is still told its priority ([`lane_priority`]). The title's job workers
++    // run at "highest" on any processor, and on one with equal cores (a
++    // 14-core Xeon E5 v4) the submitting thread and its helpers stayed under
++    // them: the switch did nothing there.
+     // SAFETY: our own thread; the handle stays open.
+     let thread = unsafe { OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
+     if thread.is_null() {
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index bddd385..e3d301e 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -1594,8 +1594,7 @@ fn trim_batch_buffers() {
+ 
+ /// A host command list and its allocator, always used together.
+ pub(crate) struct HostList {
+-    allocator: ID3D12CommandAllocator,
+-    /// With barriers held and joined (`rec`).
++    /// With barriers held and joined, and with the list's allocator (`rec`).
+     pub(crate) list: rec::Rec,
+     /// Work for submission time, in recorded order.
+     deferred: Mutex<Deferred>,
+@@ -5008,8 +5007,7 @@ impl Host {
+                 hudless: std::sync::atomic::AtomicBool::new(false),
+                 prepared: std::sync::atomic::AtomicU64::new(0),
+                 prep: Mutex::new(None),
+-                allocator,
+-                list: rec::Rec::new(list),
++                list: rec::Rec::with_allocator(list, allocator),
+                 deferred: Mutex::default(),
+                 scratch: Mutex::default(),
+                 states: Mutex::default(),
+@@ -7616,7 +7614,7 @@ impl HostList {
+ 
+     /// Stable identity of this host list across moves into `Detached` (R2).
+     pub(crate) fn id(&self) -> usize {
+-        self.list.as_raw() as usize
++        self.list.id()
+     }
+ 
+     /// Attaches an R2 `SubmissionPrep` (and this list's cut part index) to this
+@@ -7681,7 +7679,7 @@ impl HostList {
+             crate::flash::ran(self);
+         }
+         #[cfg(feature = "diagnostics")]
+-        crate::flashrec::reset(self.list.as_raw() as usize);
++        crate::flashrec::reset(self.list.id());
+         #[cfg(feature = "diagnostics")]
+         self.rt_ran();
+         self.changed_something();
+@@ -7722,13 +7720,9 @@ impl HostList {
+                 give_batch_buffers(buffers);
+             }
+         }
+-        // SAFETY: the list is not executing.
+-        let reset = unsafe {
+-            self.allocator
+-                .Reset()
+-                .and_then(|()| self.list.Reset(&self.allocator, None))
+-        };
+-        if let Err(e) = reset {
++        // (The list is not executing. With `VICTORY_LIST_PARK` it stays
++        // closed, without an allocator, until it is used again.)
++        if let Err(e) = self.list.reset() {
+             fail(format_args!("a host command list did not reset ({e})"));
+         }
+         #[cfg(feature = "diagnostics")]
+diff --git a/crates/victory-gpu/src/host/rec.rs b/crates/victory-gpu/src/host/rec.rs
+index 20b46e7..8fff259 100644
+--- a/crates/victory-gpu/src/host/rec.rs
++++ b/crates/victory-gpu/src/host/rec.rs
+@@ -77,6 +77,38 @@ unsafe impl Send for Held {}
+ /// made of them, and state changes folded into a held one ([`more`]).
+ pub(crate) static STATS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+ 
++/// Whether a list gives its allocator back when it is reset and takes one
++/// again at its next use (`VICTORY_LIST_PARK=1`; off by default: a list
++/// keeps its own and is opened on it at once, as before).
++///
++/// An allocator keeps the driver's command memory it once grew to, 1 MB at
++/// least, through every reset, and that memory is the PC's shared with the
++/// card. The title holds some 1,250 to 2,050 lists and records about 220 of
++/// them a frame, and up to 512 more wait to be used again (`crate::list`):
++/// 1.4 to 2.1 GB of command memory on a PC whose shared memory ends at
++/// 7.45 GB (16 GB of RAM; play-20261201-195128, play-20261201-192103). Parked,
++/// only the lists that record or wait to run hold one.
++pub(crate) fn parks() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_PARK").is_some_and(|v| v == "1"))
++}
++
++/// An allocator nothing records on, reset.
++struct Spare(ID3D12CommandAllocator);
++
++// SAFETY: a free-threaded D3D12 object nobody else holds.
++unsafe impl Send for Spare {}
++
++/// Allocators of parked lists, the last given first: the ones in use stay
++/// the same few hundred, and what a busy moment made more than
++/// [`SPARE_MOST`] goes back to the system.
++static SPARE: Mutex<Vec<Spare>> = Mutex::new(Vec::new());
++const SPARE_MOST: usize = 256;
++
++/// Since the start: allocators made for a list that had parked its own,
++/// taken from the spare ones, and let go as too many.
++pub(crate) static PARKED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
++
+ pub(crate) struct Rec {
+     list: ID3D12GraphicsCommandList,
+     list1: Option<ID3D12GraphicsCommandList1>,
+@@ -84,6 +116,11 @@ pub(crate) struct Rec {
+     list7: Option<ID3D12GraphicsCommandList7>,
+     any: AtomicBool,
+     held: Mutex<Held>,
++    /// The allocator the list records on; none while it is parked ([`parks`])
++    /// or was made without one ([`Rec::new`]).
++    allocator: Mutex<Option<ID3D12CommandAllocator>>,
++    /// Closed, with no allocator: opened at its next use ([`Rec::open`]).
++    parked: AtomicBool,
+ }
+ 
+ impl Rec {
+@@ -91,7 +128,94 @@ impl Rec {
+         let list1 = windows::core::Interface::cast::<ID3D12GraphicsCommandList1>(&list).ok();
+         let list6 = windows::core::Interface::cast::<ID3D12GraphicsCommandList6>(&list).ok();
+         let list7 = windows::core::Interface::cast::<ID3D12GraphicsCommandList7>(&list).ok();
+-        Self { list, list1, list6, list7, any: AtomicBool::new(false), held: Mutex::new(Held(Vec::new())) }
++        Self {
++            list,
++            list1,
++            list6,
++            list7,
++            any: AtomicBool::new(false),
++            held: Mutex::new(Held(Vec::new())),
++            allocator: Mutex::new(None),
++            parked: AtomicBool::new(false),
++        }
++    }
++
++    /// A list open on `allocator`, which is reset with it ([`Rec::reset`]).
++    pub(crate) fn with_allocator(list: ID3D12GraphicsCommandList, allocator: ID3D12CommandAllocator) -> Self {
++        let rec = Self::new(list);
++        *rec.allocator.lock().unwrap_or_else(|e| e.into_inner()) = Some(allocator);
++        rec
++    }
++
++    /// The list's address, without opening a parked list.
++    pub(crate) fn id(&self) -> usize {
++        windows::core::Interface::as_raw(&self.list) as usize
++    }
++
++    /// The list has run and is closed: its allocator is reset and the list
++    /// opened on it again, or with [`parks`] the allocator is given away and
++    /// the list stays closed until its next use.
++    pub(crate) fn reset(&self) -> windows::core::Result<()> {
++        let mut own = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
++        // (Parked already, and nothing recorded since: nothing to reset.)
++        let Some(allocator) = own.take() else {
++            return Ok(());
++        };
++        // SAFETY: the list is closed and its submissions have run.
++        unsafe { allocator.Reset()? };
++        if !parks() {
++            // SAFETY: as above.
++            let opened = unsafe { self.list.Reset(&allocator, None) };
++            *own = Some(allocator);
++            return opened;
++        }
++        self.parked.store(true, std::sync::atomic::Ordering::Release);
++        drop(own);
++        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
++        if spare.len() < SPARE_MOST {
++            spare.push(Spare(allocator));
++        } else {
++            PARKED[2].fetch_add(1, Relaxed);
++        }
++        Ok(())
++    }
++
++    /// Opens a parked list on a spare allocator, or a new one.
++    #[cold]
++    fn open(&self) {
++        let mut own = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
++        if !self.parked.load(std::sync::atomic::Ordering::Acquire) {
++            return;
++        }
++        let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
++        let allocator = match spare {
++            Some(Spare(allocator)) => {
++                PARKED[1].fetch_add(1, Relaxed);
++                Ok(allocator)
++            }
++            None => {
++                PARKED[0].fetch_add(1, Relaxed);
++                // SAFETY: plain object creation.
++                super::host().ok_or_else(windows::core::Error::empty).and_then(|h| unsafe {
++                    h.device.CreateCommandAllocator::<ID3D12CommandAllocator>(D3D12_COMMAND_LIST_TYPE_DIRECT)
++                })
++            }
++        };
++        // SAFETY: a closed list, and an allocator nothing records on.
++        let opened = allocator.and_then(|a| unsafe { self.list.Reset(&a, None) }.map(|()| a));
++        match opened {
++            Ok(allocator) => *own = Some(allocator),
++            Err(e) => super::fail(format_args!("a parked host command list did not open ({e})")),
++        }
++        self.parked.store(false, std::sync::atomic::Ordering::Release);
++    }
++
++    /// Before any use of the list: a parked one is opened.
++    #[inline]
++    fn ready(&self) {
++        if self.parked.load(Relaxed) {
++            self.open();
++        }
+     }
+ 
+     /// Records `barriers` now, or holds them for the next use of the list.
+@@ -102,6 +226,7 @@ impl Rec {
+         if barriers.is_empty() {
+             return;
+         }
++        self.ready();
+         if !on() {
+             // (What was held while it was on goes first.)
+             if self.any.load(Relaxed) {
+@@ -180,6 +305,7 @@ impl Rec {
+     /// `Deref`). With [`more`] what is held stays held; else as `Deref`.
+     pub(crate) fn quiet(&self) -> &ID3D12GraphicsCommandList {
+         if more() {
++            self.ready();
+             return &self.list;
+         }
+         self
+@@ -188,6 +314,7 @@ impl Rec {
+     /// Cached `ID3D12GraphicsCommandList1`, leaving held barriers held when
+     /// [`more`] is on (for `OMSetDepthBounds`).
+     pub(crate) fn list1_quiet(&self) -> Option<&ID3D12GraphicsCommandList1> {
++        self.ready();
+         if !more() && self.any.load(Relaxed) {
+             self.flush();
+         }
+@@ -197,6 +324,7 @@ impl Rec {
+     /// Cached `ID3D12GraphicsCommandList6`, with held barriers recorded first
+     /// (for `DispatchMesh`).
+     pub(crate) fn list6(&self) -> Option<&ID3D12GraphicsCommandList6> {
++        self.ready();
+         if self.any.load(Relaxed) {
+             self.flush();
+         }
+@@ -209,6 +337,7 @@ impl Rec {
+     /// # Safety
+     /// An open list.
+     pub(crate) unsafe fn global(&self, barrier: &D3D12_GLOBAL_BARRIER) -> bool {
++        self.ready();
+         if self.any.load(Relaxed) {
+             self.flush();
+         }
+@@ -358,6 +487,7 @@ impl std::ops::Deref for Rec {
+ 
+     /// The list, with what is held recorded first.
+     fn deref(&self) -> &ID3D12GraphicsCommandList {
++        self.ready();
+         if self.any.load(Relaxed) {
+             self.flush();
+         }
+@@ -367,6 +497,14 @@ impl std::ops::Deref for Rec {
+ 
+ /// For the frame-rate line.
+ pub(crate) fn line(frames: f64) {
++    if parks() {
++        let [made, taken, gone] = [0, 1, 2].map(|i| PARKED[i].load(Relaxed));
++        let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).len();
++        tracing::info!(
++            "host lists' allocators given back at a reset (VICTORY_LIST_PARK=1), since the start: {made} made for a list \
++             that had none, {taken} taken from the spare ones, {gone} let go as more than {SPARE_MOST} spare; {spare} spare now"
++        );
++    }
+     let [asked, made, folded] = [0, 1, 2].map(|i| STATS[i].swap(0, Relaxed) as f64 / frames);
+     if asked > 0.0 {
+         tracing::info!(
+diff --git a/crates/victory-gpu/src/replay/hook.rs b/crates/victory-gpu/src/replay/hook.rs
+index e18c3c3..8f7e504 100644
+--- a/crates/victory-gpu/src/replay/hook.rs
++++ b/crates/victory-gpu/src/replay/hook.rs
+@@ -150,9 +150,16 @@ pub(super) unsafe fn ours(this: *mut c_void) -> bool {
+     MADE.lock().unwrap_or_else(|e| e.into_inner()).contains(&at)
+ }
+ 
++/// The shims [`again`] made or met, by the state they hold and the table
++/// they copy: an object that goes back and forth between tables of its own
++/// (a command list open and closed, with the Agility SDK 1.621) gets the
++/// shim of each again, not a new one at every change (4 KiB each, never
++/// freed).
++static AGAIN: Mutex<std::collections::BTreeMap<(usize, usize), usize>> = Mutex::new(std::collections::BTreeMap::new());
++
+ /// After a method that may have set the object's table pointer anew: it
+ /// points at its shim (`before`, where it pointed) again. A table it did
+-/// not have before gets a shim of its own.
++/// not have before gets a shim of its own, with the same state.
+ ///
+ /// # Safety
+ /// As [`install`]; `before` is a shim's table.
+@@ -172,8 +179,21 @@ pub(super) unsafe fn again(
+             .cast::<Shim>();
+         if (*shim).orig as usize == now {
+             this.cast::<usize>().write(before);
+-        } else {
+-            install(this, (*shim).state, patch);
++            return;
++        }
++        let state = (*shim).state as usize;
++        let known = {
++            let mut again = AGAIN.lock().unwrap_or_else(|e| e.into_inner());
++            again.insert((state, (*shim).orig as usize), before);
++            again.get(&(state, now)).copied()
++        };
++        match known {
++            Some(made) => this.cast::<usize>().write(made),
++            None => {
++                if install(this, (*shim).state, patch) {
++                    AGAIN.lock().unwrap_or_else(|e| e.into_inner()).insert((state, now), table(this));
++                }
++            }
+         }
+     }
+ }
+diff --git a/crates/victory-gpu/src/replay/record.rs b/crates/victory-gpu/src/replay/record.rs
+index 7adc6e0..b89ba21 100644
+--- a/crates/victory-gpu/src/replay/record.rs
++++ b/crates/victory-gpu/src/replay/record.rs
+@@ -1950,7 +1950,13 @@ unsafe fn note(this: Ptr, cmd: impl FnOnce(&Recorder) -> Cmd) {
+ unsafe extern "system" fn list_close(this: Ptr) -> HRESULT {
+     // SAFETY: as above.
+     unsafe {
++        let table = hook::table(this);
+         let hr = own!(this, ID3D12GraphicsCommandList_Vtbl.Close)(this);
++        // A close sets the list's table pointer anew too (the Agility SDK
++        // 1.621's lists have a table for open and one for closed): without
++        // its shim back, the state below was read from in front of the
++        // runtime's own table and its lock written into the runtime's code.
++        hook::again(this, table, list_table);
+         if let Some((_, state)) = of(this) {
+             let mut inner = lock(&state.inner);
+             let bytes = std::mem::take(&mut inner.bytes);
+diff --git a/crates/victory-hle/src/modules/xmem.rs b/crates/victory-hle/src/modules/xmem.rs
+index 345b30c..abf9326 100644
+--- a/crates/victory-hle/src/modules/xmem.rs
++++ b/crates/victory-hle/src/modules/xmem.rs
+@@ -354,6 +354,30 @@ pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
+     }
+ }
+ 
++/// The least size of a block [`XMemAllocDefault`] takes from write-watched
++/// virtual memory below 2^40 instead of the host heap, in bytes
++/// (`VICTORY_ALLOC_WATCHED_KB`; unset or 0: none, every block from the host
++/// heap as before).
++///
++/// The host heap's memory is not write-watched, so a title buffer in it is
++/// compared whole wherever a refresh looks for what the CPU wrote. The
++/// title's committed resources take their memory here (its allocation hook
++/// calls this for the graphics allocator): one buffer of 21 MB at
++/// 0x1caa1020000 was looked at 2.1 times a frame, 44 MB and 11.7 ms of the
++/// refreshing threads, for 0.15 MB that had changed, and was the longest
++/// refresh of the flushes the submitting thread waits for (13.5 of 16.4 ms;
++/// play-20261201-212630, a Xeon E5-2680 v4).
++fn watched_from() -> usize {
++    static FROM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *FROM.get_or_init(|| {
++        std::env::var("VICTORY_ALLOC_WATCHED_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0) << 10
++    })
++}
++
++/// The blocks [`XMemAllocDefault`] took from virtual memory ([`watched_from`]).
++static WATCHED_BLOCKS: std::sync::Mutex<std::collections::BTreeSet<usize>> =
++    std::sync::Mutex::new(std::collections::BTreeSet::new());
++
+ /// The system allocator behind [`XMemAlloc`].
+ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
+     if attributes & ALLOC_32BIT != 0 {
+@@ -368,6 +392,17 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
+     let Some(layout) = layout(size, attributes) else {
+         return std::ptr::null_mut();
+     };
++    // A big block from write-watched memory below 2^40 (`watched_from`).
++    let from = watched_from();
++    let align = layout.align();
++    if from != 0 && size >= from && align <= 2 * MIB {
++        let pages = if align > 64 << 10 { PAGES_2M } else { 0 };
++        let at = XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE | MEM_COMMIT | pages, GRAPHICS, PAGE_READWRITE);
++        if !at.is_null() {
++            WATCHED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).insert(at as usize);
++            return at;
++        }
++    }
+     // shortcut: the host heap's addresses lie above 2^40, unlike the
+     // console's; nothing seen builds ray-tracing structures in this memory
+     // (the title uses its GPU heap). Sub-allocate from a
+@@ -401,6 +436,10 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
+             VirtualFree(address, 0, MEM_RELEASE);
+             return;
+         }
++        if WATCHED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(address as usize)) {
++            title_virtual_free(address, 0, MEM_RELEASE);
++            return;
++        }
+         let user = address.cast::<u8>();
+         let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
+         dealloc(
+diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
+new file mode 100644
+index 0000000..6be3054
+--- /dev/null
++++ b/scripts/play-rx7600.ps1
+@@ -0,0 +1,68 @@
++# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
++# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
++#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
++# Every other option of play.ps1 passes through (-Warm, -WarmAll, -Shaders, -SkipIntro, ...);
++# -More @{ NAME = 'value' } wins over what is set here.
++#
++# Why each one (measured in play-20261201-192103-fast-softpages.log, the first run in the world):
++# - Series S: 8 GB of card memory and 16 GB of RAM; the title then renders 1280x720 for 1920x1080
++#   and keeps 3,977 MB of texture levels instead of 6,236.
++# - List translators: 12 threads left 142 lists a frame submitted before they were translated,
++#   655 ms of them a frame waiting for a thread, with 28 logical processors there.
++# - The pools the submitting thread waits for are sized for 4 to 6 threads by default.
++# - Memory: the process had 24 GB private with 12.5 GB of RAM free before it started, and Windows
++#   paged 48,000 pages a second in. Caches are kept short and the title's texture pool is smaller.
++# - Not set, measured worse (play-20261201-194617): VICTORY_WINDOW_KB=1024 with VICTORY_WINDOW_TAILS=1.
++#   4,370 MB of windows lay over 2,402 MB of title memory (the 4 MiB grid: 3,460 over 3,312), and
++#   the memory shared with the card reached its limit (7,424 of 7,449 MB, half the RAM): the
++#   device was lost with E_OUTOFMEMORY 100 s into the world.
++# - Not set, crashes (play-20261201-200101): VICTORY_OUTPUT=1280x720. On Series S the title's
++#   FSR 4 has tables for 1920x1080 only ("maxUpscaleSize must be 1920x1080") and the title
++#   divides by zero when the world loads (0xC0000094).
++# - Not set, measured to give nothing or less here, each swapped every 15 s in one run:
++#   VICTORY_ASK_SPREAD and VICTORY_SUBMIT_PREP (median 72-74 ms a frame with or without, the card
++#   being the limit), VICTORY_JOIN_BARRIERS_MORE (3-5 ms a frame slower).
++# - Not set, no gain in a run of their own: VICTORY_LIST_PARK=1 (allocators given back at a reset:
++#   it works, 173 spare for 1,400 lists, and the memory shared with the card stays 5.85 GB;
++#   play-20261201-212207) and VICTORY_CARD_WINDOWS_MB=1536 with VICTORY_VRAM_TARGET_PERCENT=62
++#   (the card's memory at 98 %, copies in the card's memory 10.7 ms of the submitting thread
++#   instead of 7.0, 12-13.5 fps; play-20261201-212625).
++param(
++    [hashtable]$More = @{}
++)
++$pc = @{
++    VICTORY_THIN_THREADS      = '20'
++    VICTORY_WIDE_THREADS      = '10'
++    VICTORY_UNDER_THREADS     = '8'
++    VICTORY_VIEW_THREADS      = '8'
++    VICTORY_LAND_THREADS      = '6'
++    VICTORY_DSTORAGE_WORKERS  = '12'
++    VICTORY_RESIDENCY         = '1'
++    VICTORY_KEEP_FREED        = '0'
++    VICTORY_BIG_KEEP          = '0'
++    VICTORY_SNAPSHOT_POOL     = '64'
++    VICTORY_RIPE_BLOCKS       = '2'
++    VICTORY_UP_QUEUE_KEEP_MB  = '64'
++    # 2,048 against 3,072 (play-20261201-200241): memory shared with the card 5.8 GB instead of
++    # 6.7, the card's own at 90 % of its budget instead of 96 %.
++    VICTORY_TITLE_TEX_POOL_MB = '2048'
++    # One step under the Series S levels (play-20261201-204336): 14.5-15.5 fps where the runs
++    # before had 12.5-13.4, 32,000 list calls a frame instead of 42,000-47,000; scenes differ,
++    # so read it as "not slower". The title stops at start (0x80000003) with
++    # globalIlluminationQuality above 2 or ambientLightingQuality above 3. Lower levels still
++    # (lighting, hair, particles 4, volumetrics and water 7) showed no further gain.
++    VICTORY_TITLE_QUALITY     = 'globalIlluminationQuality=2,lightingQuality=2,ambientLightingQuality=2,hairQuality=2,particleQuality=2,volumetricsQuality=5,waterQuality=5,scatteringVolumeQuality=2'
++    # Fewer tests around the console's legacy products (docs/card-time.md). The card 77-84 % busy
++    # where it was 92-99 % (play-20261201-212207); the frame rate the same, the submitting thread
++    # being the limit then. It is another set of translations: -Shaders and -WarmAll through this
++    # script make them.
++    VICTORY_LEGACY_MUL        = 'data'
++    # Blocks of 1 MiB and more from the title's default allocator are write-watched memory
++    # (victory-hle xmem.rs): the submitting thread 56-59 ms where it was 66-71, refreshes 13.9 ms
++    # for 22.8, copies in the card's memory 2.4 ms for 7.0, 14.4-15.5 fps for 13.2
++    # (play-20261201-213614 against 212207, the same place).
++    VICTORY_ALLOC_WATCHED_KB  = '1024'
++}
++foreach ($k in $More.Keys) { $pc[$k] = $More[$k] }
++& (Join-Path $PSScriptRoot 'play.ps1') -Console series-s -More $pc @args
++exit $LASTEXITCODE

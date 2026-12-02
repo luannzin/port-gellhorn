@@ -1,0 +1,165 @@
+# revictory-rx7600
+
+[ReVIctory](https://github.com/ReTerryDavis/ReVIctory) on a PC far below what it asks for: a
+Radeon RX 7600 with 8 GB, a 14-core Xeon E5-2680 v4 from 2016 and 16 GB of RAM, on Windows 10.
+ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your own copy. It asks
+for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
+
+As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
+frames a second. Now it holds **15 frames a second** in the first gameplay room with the picture
+right. This repository is what got it there: one patch on top of a pinned ReVIctory
+commit, a launch script with this PC's settings, and every run's numbers, the ones that failed
+too.
+
+> This repository has no game files, no code of the game and no executable. You need your own
+> copy of the game, with its files readable on disk. Nothing here decrypts anything or goes
+> online.
+
+- [Benchmark](#benchmark)
+- [Install](#install)
+- [Use](#use)
+- [What the patch changes](#what-the-patch-changes)
+- [What didn't work](#what-didnt-work)
+- [Frame generation](#frame-generation)
+- [Known problems](#known-problems)
+
+## Benchmark
+
+| | |
+|---|---|
+| Graphics card | Radeon RX 7600, 8 GB, driver 32.0.31041.1004, on PCIe 3.0 x8, no Resizable BAR |
+| Processor | Xeon E5-2680 v4, 14 cores and 28 threads, every core alike |
+| Memory | 16 GB DDR4-2400 in two of the board's four channels |
+| System | Windows 10 22H2 (19045), game on an NVMe drive |
+| Settings | Series S profile: 1280x720 rendered, 1920x1080 shown by the game's own upscaler; diag build |
+| Place | Standing in the first gameplay room of the prologue, 4,400 to 4,600 draws a frame |
+
+Each row adds to the one above it. Every figure is from that run's own log, per frame.
+
+| Step | Frames a second | Frame | Submit thread | Card busy |
+|---|---|---|---|---|
+| ReVIctory as cloned (not run: its own check and its issue 168 say so) | none: Windows 10's Direct3D 12 refuses every pipeline | | | |
+| The Agility SDK loaded from `victory.exe` | 9, the world black | 107 ms | 64 to 75 ms | 84 to 88 % |
+| Pipelines warmed, 20 translator threads, short caches | 13.4 | 74.8 ms | 60 to 65 ms | 87 % |
+| Texture pool at 2,048 MB, quality one step lower | 14.5 to 15.5 | 65 to 70 ms | 59 to 64 ms | 93 to 99 % |
+| Shaders translated with `VICTORY_LEGACY_MUL=data` | 13.2 | 76 ms | 66 to 71 ms | 77 to 84 % |
+| Big default-allocator blocks write-watched | 14.4 to 15.5 | 65 to 69 ms | 56 to 59 ms | 84 to 86 % |
+| The last run | **15.2 to 15.6** | **64 to 66 ms** | 54 to 59 ms | 77 to 80 % |
+
+The room's view changes what a frame costs: the same spot gave 2,300 to 6,300 draws a frame
+between runs. Read a difference under about a tenth as nothing. That is why the row with the data
+shaders is slower than the one above it: the card got lighter, and the scene got heavier.
+
+For scale, what other projects report for themselves, at the Series X profile, which is heavier
+than mine:
+
+| Project | PC | Frames a second |
+|---|---|---|
+| ReVIctory | RX 9070 XT 16 GB, Ryzen 9 9950X3D, 64 GB | 25 to 30 while driving |
+| [Leonida Continued](https://github.com/ProjectLeonida/mandy) | RTX 4060 Ti 16 GB, Ryzen 5 7600X, 32 GB | 16 to 18 standing |
+| Leonida Continued | RX 6800, 6 cores, 32 GB | 14 to 16 walking downtown |
+
+A frame here still takes twice what 30 frames a second allow, on both sides at once: the thread
+that hands the game's work to the card needs 54 to 59 ms, and the card about 50. The card's time
+has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms.
+
+## Install
+
+It needs git, [rustup](https://rustup.rs) and the Visual Studio Build Tools with *Desktop
+development with C++*.
+
+```powershell
+git clone https://github.com/luannzin/revictory-rx7600
+cd revictory-rx7600
+.\setup.ps1 -Game 'D:\path\to\the\folder\with\game_scarlett_master.exe'
+```
+
+`setup.ps1` clones ReVIctory at commit `925ac0a` into `base\`, applies `patches\rx7600.patch`,
+fetches Microsoft's D3D12 Agility SDK 1.621.0 from nuget.org, and builds. The first build takes a
+few minutes.
+
+## Use
+
+From `base\`, in this order. The game stays closed for the first two.
+
+```powershell
+.\scripts\play-rx7600.ps1 -Shaders
+.\scripts\play-rx7600.ps1 -WarmAll
+.\scripts\play-rx7600.ps1 -Exe 'D:\...\game_scarlett_master.exe' -Log -SkipIntro
+```
+
+- **`-Shaders`** translates the game's 25,985 shaders. It took 358 seconds here.
+- **`-WarmAll`** makes every pipeline earlier runs recorded, so the driver has them before a run
+  asks. The first run has nothing recorded: its world is black for minutes while the driver
+  compiles. Play once, close the game, then warm. 83,579 pipelines took 858 seconds here.
+- **`play-rx7600.ps1`** is ReVIctory's `play.ps1` with this PC's settings. Each one has its reason
+  and its measurement in a comment in the file, and so does each one I left out. Every other
+  option of `play.ps1` passes through, and `-More @{ NAME = 'value' }` wins over the script.
+
+Close the browser and anything else that holds memory first. With 12.5 GB free the game fits, and
+with less Windows starts paging.
+
+## What the patch changes
+
+Seven files of ReVIctory changed and two added, 358 lines in all. In the order they mattered:
+
+- **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
+  `D3D12SDKPath`, and `build.rs` copies `D3D12Core.dll` beside it. Windows 10's own runtime stops
+  at shader model 6.5 and refuses the heap flags every host pipeline uses.
+- **Write-watched memory for big allocations** (`VICTORY_ALLOC_WATCHED_KB`, `xmem.rs`). The
+  game's default allocator took its blocks from the host heap, which isn't write-watched. One
+  buffer of 21 MB there was compared whole 2.1 times a frame, 11.7 ms, to find the 0.15 MB that
+  had changed. Blocks of 1 MiB and more now come from write-watched memory. The submit thread went
+  from 66 to 71 ms down to 56 to 59.
+- **Priorities on a processor whose cores are all alike** (`cores.rs`). ReVIctory sorts its
+  threads onto the fast cores and gives them their priority there. On this Xeon no core is faster,
+  so no thread was ever registered, and the submit thread ran under the game's own job workers.
+  Swapped every 12 seconds in one run: 66.6 ms a frame with it, 72.1 without.
+- **The frame recorder with the new runtime** (`replay/hook.rs`, `replay/record.rs`). With the
+  Agility SDK 1.621 a command list changes its method table when it closes. The recorder put its
+  copy back only after a reset, and crashed at the first close.
+- **Command allocators given back at a reset** (`VICTORY_LIST_PARK`, `host/rec.rs`). It works, and
+  it saved no memory here, so the script leaves it off.
+
+## What didn't work
+
+Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md), section 9a.
+
+| Tried | Result |
+|---|---|
+| `lodScale` 0.5, `grassLod` 0.4, motion blur off in `settings.xml` | No change: the console build doesn't take them |
+| `VICTORY_OUTPUT=1280x720` | The game divides by zero when the world loads: its upscaler has tables for 1080p only |
+| Windows of title memory on a 1 MiB grid | 4,370 MB of copies over 2,402 MB of memory, and the device was lost at the limit on shared memory |
+| Quality levels lower than one step | No further gain. Global illumination above 2 or ambient lighting above 3 stops the game at start |
+| Windows of title memory in the card's memory | The card's memory at 98 %, the submit thread 3.7 ms slower |
+| Meltdown and Spectre mitigations off in the kernel | The submit thread 54 to 59 ms against 56 to 59: nothing, so they belong back on |
+| `VICTORY_ASK_SPREAD`, `VICTORY_SUBMIT_PREP`, `VICTORY_JOIN_BARRIERS_MORE`, `VICTORY_LIST_PRIORITY`, `VICTORY_TITLE_FREE` | Nothing, or a few ms worse |
+| `victory replay` for the card's time | It needs 8.6 to 9.5 GB of card memory for one frame: over the budget of an 8 GB card, so its times aren't the card's |
+
+## Frame generation
+
+Not measured yet. ReVIctory's own FSR frame generation needs the Series X profile, which doesn't
+fit in 8 GB. What is left works from outside the game: AMD's AFMF 2 in the driver, or Lossless
+Scaling, over the borderless window (`-Borderless`). Either shows 15 frames as 30. The game still
+reacts at 15, and at that rate a made-up frame shows its seams.
+
+## Known problems
+
+- **15 frames a second**, not 30.
+- **Some characters in the prologue stand in a neutral pose** where they should be animated.
+- **Sound breaks up** at this frame rate.
+- **About 280 draws a frame are left out** in the test room for want of a pipeline that never
+  gets made.
+- **A place seen for the first time stutters** until a warm has made its pipelines.
+- Everything [ReVIctory lists](https://github.com/ReTerryDavis/ReVIctory#status) for itself.
+
+## Credits
+
+All of the layer is [ReVIctory](https://github.com/ReTerryDavis/ReVIctory)'s, which is a fork of
+[VIctory](https://github.com/Marvisak/VIctory) by Marvisak and builds on the people its README
+names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) was read as a reference. The patch
+and the measurements here were made with [Claude Code](https://claude.com/claude-code).
+
+## License
+
+GPL-3.0-or-later, as ReVIctory. See [LICENSE](LICENSE).

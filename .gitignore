@@ -1,0 +1,15 @@
+# Upstream's tree is made by setup.ps1, not kept here.
+/base/
+/reference/
+
+# Nothing from the game is ever committed: no files, dumps, caches, logs or captures.
+/game/
+/games/
+*.rpf
+*.ttpf
+*.xvd
+*.exe
+*.dll
+*.bin
+*.log
+*.dmp
