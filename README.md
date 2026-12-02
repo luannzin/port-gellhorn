@@ -119,7 +119,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Twenty-four files of ReVIctory changed or added, 1,277 lines added and 188 taken out, with
+Twenty-three files of ReVIctory changed or added, 1,275 lines added and 188 taken out, with
 ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
@@ -154,8 +154,7 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
 - **Two switches not measured yet, both off**: `VICTORY_FRAMEGEN_ASYNC=1` lets frame generation
   use a compute queue, and `VICTORY_ANISOTROPY=2` to `16` filters the game's plain wrapped
   textures anisotropically.
-- **More in the log**: how much of the submit thread's time is presenting, and in diagnostics
-  builds the names of the pipelines counted as the structure builder's.
+- **More in the log**: how much of the submit thread's time is presenting.
 
 ## What didn't work
 

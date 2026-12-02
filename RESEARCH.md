@@ -493,13 +493,15 @@ into the plan below. Tags: measured, from code, inferred.
 
 ### Plan state (2026-12-02, 02:40)
 
-No plan run reached the world. Three unattended boots (021203, 021718, 022038) stopped at
+Run 023613 (100 s, no keys, `VICTORY_ANISOTROPY=8`, `VICTORY_FRAMEGEN_ASYNC=1`) reached the start
+screen without an error in its log. It says nothing about the frame rate or the picture in the
+world. No plan run reached the world. Three unattended boots (021203, 021718, 022038) stopped at
 Rockstar's terms and privacy screen. The keys sent by `VICTORY_KEYS` changed only a checkbox there;
 nothing was confirmed, and accepting is the owner's to do.
 
 | # | State |
 |---|---|
-| 2 | Code ready: `pipeline.rs` logs each builder pipeline's program in diagnostics builds |
+| 2 | Done. Run 023613 logged 53 builder pipelines, the number the docs count for a whole run, all before the start screen, and none has a program name. The title's own programs carry one (`CS_PedStandardSkinning_11`), so no character, cloth or face program is among them (inferred) and the shape test is not why characters stop. The log line is gone again |
 | 3 | No DIMMs. The page file is fixed at 32,768 MB since the reboot at 01:57 |
 | 5 | Code ready: `VICTORY_FRAMEGEN_ASYNC=1` gives frame generation the async flag and allows it; `VICTORY_AB` can swap it, and each swap makes the context again |
 | 10 | Dropped: the owner listened to the cutscene and called the sound good |

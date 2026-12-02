@@ -848,19 +848,6 @@ index 20b46e7..8fff259 100644
      let [asked, made, folded] = [0, 1, 2].map(|i| STATS[i].swap(0, Relaxed) as f64 / frames);
      if asked > 0.0 {
          tracing::info!(
-diff --git a/crates/victory-gpu/src/pipeline.rs b/crates/victory-gpu/src/pipeline.rs
-index c5b7273..cfd024d 100644
---- a/crates/victory-gpu/src/pipeline.rs
-+++ b/crates/victory-gpu/src/pipeline.rs
-@@ -632,6 +632,8 @@ fn hand_out(
-     let builder = of_builder(&shaders);
-     #[cfg(windows)]
-     if builder {
-+        #[cfg(feature = "diagnostics")]
-+        tracing::info!(program = shaders[0].program_name(), "a pipeline counted as a stage of the structure builder (VICTORY_BVH_BUILDER)");
-         // Another stage: the group is looked at again at its next dispatch.
-         let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
-         b.pipelines.push(host.clone());
 diff --git a/crates/victory-gpu/src/queue/behind.rs b/crates/victory-gpu/src/queue/behind.rs
 index 866c241..31c4bdd 100644
 --- a/crates/victory-gpu/src/queue/behind.rs
