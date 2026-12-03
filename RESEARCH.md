@@ -1034,6 +1034,20 @@ Run 224207, with that and with spare upload memory kept (LucVIa's find), against
 
 Half of the freed memory went at once to more kept windows, which are let go only when the room is short.
 
+Three more runs after it, in the cell:
+
+| Run | What | Result |
+|---|---|---|
+| 231158 | 1,400 MB of the card kept for render targets (`VICTORY_CARD_ROOM_FOR_TARGETS_MB`) | 21.5 in the middle (21.4 to 21.8 mostly): nothing |
+| 231838 | The same with 2 GB of the game's memory on the card (`VICTORY_CARD_WINDOWS_MB=2048`) | 21.0 to 22.1 at its steadiest, 17.5 to 20 in two stretches: nothing, and less even |
+| 232518 | Every command timed (`VICTORY_GPU_TIMING=1`, 3.2 frames a second) | 55 ms a frame in 1,278 kinds of command: indirect 22.8 ms in 4,609, dispatches 22.8 in 2,911, mesh 4.9 in 354, draws 2.2 in 314, the layer's copies between aliased textures 1.7 in 77. The dearest single ones are 2.9 ms (two of them), 1.7 and 1.4 |
+
+Timed one by one, commands can't overlap, so the sum is above a real frame's 45 ms. No single pass is the
+cause: the time is a long tail of small ones.
+
+The largest block of the process's own memory, 251.63 MB from about 40 s on, is the game's own sound memory
+(`ApuAlloc`), found with a backtrace of every block above 100 MB. It stays.
+
 **Also read:** MiniVI pull requests [370](https://github.com/Androtim/MiniVI/pull/370) (the sound decoder's thread
 ahead of the job workers, taken over; assuming that what shaders read is finite turns 0 times infinity into
 not-a-number, a possible source of the dark specks, since the script's `VICTORY_LEGACY_MUL=data` assumes it) and
