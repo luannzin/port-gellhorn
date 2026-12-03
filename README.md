@@ -47,8 +47,9 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | 30 frames a second rendered | Open | Not reached on this PC |
 | The open world and the story after the prologue | Not tested | The measurements stop at the first room |
 
-Each change to the layer's code comes with unit tests: 208 in the graphics part, 43 in the texture
-formats and 50 in the system part passed at the last commit that changed it (`cargo test`).
+Each change to the layer's code comes with unit tests: 636 in the graphics part, 332 in the shader
+translator, 43 in the texture formats and 50 in the system part passed at the last commit that changed
+it (`cargo test`). Those that draw run on the RX 7600 itself.
 
 ## Benchmark
 
@@ -78,6 +79,7 @@ Each row adds to the one above it. Every figure is from that run's own log, per 
 | The card reads the game's memory where it lies (play-20261202-211121, the measuring build; 18.8 in the same evening's run without it) | 20.0 to 22.3 | 45 to 50 ms | 41 to 45 ms | 94 to 100 % |
 | A small copy that made the submit thread wait for the card is done on the card (play-20261202-220154, the measuring build) | 20.4 to 21.9 | 46 to 49 ms | 38 to 43 ms | 93 to 100 % |
 | Command lists share their memory, and spare memory is kept (play-20261202-224207, the measuring build) | **21.0 to 22.8** | **44 to 48 ms** | 34 to 38 ms | 93 to 100 % |
+| Textures seen through another format are read in place, not copied (play-20261203-022057, the measuring build; 22.1 in the same hour's run without it) | 21.9 to 22.5 | 44 to 46 ms | 36 to 38 ms | 93 to 100 % |
 
 Two of the middle rows (152458 and 153918) are from a PC that was in other use for part of the day.
 The step "stays on the card" was also swapped on and off every 10 seconds in one run
@@ -142,6 +144,8 @@ Found from 2026-12-01 to 2026-12-03, each from the log or the pictures of a run.
 | Upload memory for textures came in blocks of 64 MB | 576 MB for 40 MB of data | Blocks of 16 MB. All of the PC's memory the card uses: 4,965 MB, 5,640 in the run before |
 | Each of 1,370 command lists kept 1 MB or more of RAM for itself | 2.2 GB of the PC's memory with no name in the log | 1.05 GB: 172 blocks for all lists |
 | Spare memory was thrown away every second and made again | 13,000 waits in a run, 26 s | 4,000 waits, 12 s |
+| Textures the game sees through two formats were copied from one to the other | 76 copies a frame, 671 barriers, 72 MB of the card | None, 565 to 581 barriers; every command timed, the card's frame went from 55.1 to 52.6 ms |
+| Straight bright and dark lines on the cell's window | In every picture | Gone, most likely with the BC7 fix |
 
 Packing and the game's memory on the card go together: one makes the room, the other fills it. With
 the game's memory read in place the card is the limit in the cell: 93 to 100 % busy, while the submit
@@ -309,6 +313,14 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   `texture.rs`, after Unverifiedd's change in VIctory-xmem dbd059f8). The game draws make-up and skin
   into some levels of a texture with the card, and a later upload from the game's memory put other
   bytes over them: the coloured dots on faces. Uploads now leave those levels out.
+- **Textures read in place through another format** (`VICTORY_ALIAS_CAST`, on in the script;
+  `texture.rs`). The game writes a texture in one format and reads it in another of the same size, for
+  example a packed colour as plain numbers. Here each of those was a texture of its own, and 76 copies
+  a frame kept them equal. A texture is now made so that both formats can look at it, and the copies
+  are left out where Direct3D allows the pair.
+- **The tests that draw run on Windows 10** (`victory-shader/src/agility_test.rs`). Windows' own
+  Direct3D is too old for them, so they passed without testing anything. They load the Agility SDK now,
+  as `victory.exe` does.
 - **Staging memory in blocks of 16 MB** (`pool.rs`), not 64, so an empty kept block costs a quarter.
 - **The memory log names our own blocks from 1 MB on** (`copystat.rs`). Before, only those of 32 MB
   and more, which left 555 MB without a name.
@@ -380,6 +392,8 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 | Constants copied as a whole instead of read in place | 15.7 frames a second in the cell for 18.8 |
 | 256 spare snapshot buffers instead of 64 | 18.4 for 18.8: nothing |
 | The card kept awake between jobs | 19.0 for 19.1: nothing |
+| A build from a recorded run (profile-guided) | 21.1 to 22.1 for 21.1 to 21.9: nothing |
+| `VICTORY_KILL_CONTINUE` (killed pixels run on as helpers, after kyle41313's change in VIctory-xmem) | No difference to see in the bar, the cell or its window. Off |
 | `victory replay` for the card's time | It needs 8.6 to 9.5 GB of card memory for one frame: over the budget of an 8 GB card, so its times aren't the card's |
 
 ## Frame generation

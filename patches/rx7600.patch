@@ -717,6 +717,26 @@ index f90970b..94e16a4 100644
  }
  
  /// Whether the title's threads run on any processor (`VICTORY_TITLE_FREE=1`;
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 45fea35..bcef9bb 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -6947,7 +6947,14 @@ fn make_twinned(
+                     }
+                 }
+                 let mut desc = desc.as_ref().map(srv_desc);
+-                if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false) {
++                // (`VICTORY_ALIAS_CAST`: a view the title placed in the
++                // memory of a texture shaders write shows that texture
++                // itself, as R9G9B9E5: it was made with that format in its
++                // list, `crate::resource::cast_device`. The texture's own
++                // views are as before.)
++                if copy.cast && crate::resource::title_fills(resource) {
++                    desc.as_mut()?.Format = DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
++                } else if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false) {
+                     return None;
+                 }
+                 // Cube array views: the translator reads them as cube arrays
 diff --git a/crates/victory-gpu/src/framegen.rs b/crates/victory-gpu/src/framegen.rs
 index e381c9c..05f51a2 100644
 --- a/crates/victory-gpu/src/framegen.rs
@@ -917,7 +937,7 @@ index e381c9c..05f51a2 100644
          once!(info, picture = ?size, buffer = ?buffer, "FidelityFX frame generation: the HUD-less picture (taken before the title's UI composite) goes with the generated frames; the title's UI is kept out of interpolation");
          Resource {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index bddd385..6e45c2f 100644
+index bddd385..ba01216 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -677,7 +677,9 @@ fn sweep() {
@@ -1079,7 +1099,15 @@ index bddd385..6e45c2f 100644
      let mut seen: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>> = Default::default();
      let mut guards = Vec::new();
      if let Some(whole) = whole {
-@@ -4962,13 +5015,11 @@ impl Host {
+@@ -4483,6 +4536,7 @@ fn late_line(frames: f64) {
+         );
+     }
+     early::log(frames);
++    crate::texture::alias_log(frames);
+     card_steps::log(frames);
+     crate::port::log(frames);
+     crate::port_cbv::log(frames);
+@@ -4962,13 +5016,11 @@ impl Host {
      fn make_list(&self) -> windows::core::Result<HostList> {
          // SAFETY: plain object creation.
          unsafe {
@@ -1095,7 +1123,7 @@ index bddd385..6e45c2f 100644
                  None,
              )?;
              let prelude = OnceLock::new();
-@@ -5008,8 +5059,7 @@ impl Host {
+@@ -5008,8 +5060,7 @@ impl Host {
                  hudless: std::sync::atomic::AtomicBool::new(false),
                  prepared: std::sync::atomic::AtomicU64::new(0),
                  prep: Mutex::new(None),
@@ -1105,7 +1133,7 @@ index bddd385..6e45c2f 100644
                  deferred: Mutex::default(),
                  scratch: Mutex::default(),
                  states: Mutex::default(),
-@@ -5175,10 +5225,14 @@ impl Host {
+@@ -5175,10 +5226,14 @@ impl Host {
          }
          // The ranges this submission's shaders may write, per copy.
          let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
@@ -1123,7 +1151,7 @@ index bddd385..6e45c2f 100644
          // With the relay: the order of the queue is held from here until
          // what is taken is on the queue, and the taking is numbered.
          let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
-@@ -5197,6 +5251,12 @@ impl Host {
+@@ -5197,6 +5252,12 @@ impl Host {
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
          let work = work.as_mut()?;
@@ -1136,7 +1164,7 @@ index bddd385..6e45c2f 100644
          // A copy whose shader writes are declared for the first time gets
          // its bytes from before, whole.
          let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
-@@ -5213,33 +5273,32 @@ impl Host {
+@@ -5213,33 +5274,32 @@ impl Host {
              }
          }
          let mut used: Vec<(bool, Prelude)> = Vec::new();
@@ -1185,7 +1213,7 @@ index bddd385..6e45c2f 100644
                      }
                      // Every copy first, then one barrier call, then every
                      // pass: a wait between each copy and its pass had the
-@@ -5252,10 +5311,10 @@ impl Host {
+@@ -5252,10 +5312,10 @@ impl Host {
                          // the copy queue; the sends come from there.
                          if looks.is_none() && upq::on() {
                              let (memory, used) = own.source();
@@ -1198,7 +1226,7 @@ index bddd385..6e45c2f 100644
                      }
                      // With `upq`: the PC's bytes come into a buffer of ours
                      // on the copy queue, and this list copies them from
-@@ -5273,7 +5332,7 @@ impl Host {
+@@ -5273,7 +5333,7 @@ impl Host {
                                  }
                              }
                          }
@@ -1207,7 +1235,7 @@ index bddd385..6e45c2f 100644
                              let (card, offset, _, bytes) = ranges[i];
                              list.CopyBufferRegion(card, card_offsets[i] + offset, bounce, at, bytes);
                          });
-@@ -5310,9 +5369,9 @@ impl Host {
+@@ -5310,9 +5370,9 @@ impl Host {
                      if !sent.is_empty() {
                          list.ResourceBarrier(&sent);
                      }
@@ -1220,7 +1248,7 @@ index bddd385..6e45c2f 100644
                      for (shadow, ranges) in &dirty {
                          let (Some((_, Some(before), _)), size) = (shadow.card_sides(), shadow.card_hash_size()) else {
                              continue;
-@@ -5349,26 +5408,37 @@ impl Host {
+@@ -5349,26 +5409,37 @@ impl Host {
                          }
                      }
                      list.Close()?;
@@ -1268,7 +1296,7 @@ index bddd385..6e45c2f 100644
          };
          // Each byte once, as the copy-back joins the declared ranges. The
          // results go behind those of plans still in the air.
-@@ -5486,13 +5556,14 @@ impl Host {
+@@ -5486,13 +5557,14 @@ impl Host {
      /// when nothing of ours is on the card, so the compare's results start
      /// from the beginning again.
      fn card_done(&self, plan: CardPlan) {
@@ -1286,7 +1314,7 @@ index bddd385..6e45c2f 100644
              upq::give_back(slot);
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
-@@ -6828,6 +6899,8 @@ impl Host {
+@@ -6828,6 +6900,8 @@ impl Host {
              batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
          }
          stage.next("submit: the lists' steps");
@@ -1295,7 +1323,7 @@ index bddd385..6e45c2f 100644
          let valid_fills = turn_prep.as_ref().map(|tp| &tp.valid_fills);
          #[cfg_attr(not(feature = "diagnostics"), allow(clippy::unused_enumerate_index))]
          for (_run, list) in runs.iter().enumerate() {
-@@ -6835,13 +6908,13 @@ impl Host {
+@@ -6835,13 +6909,13 @@ impl Host {
              firsts.push(lists.len());
              #[cfg(feature = "diagnostics")]
              let preluding = std::time::Instant::now();
@@ -1311,7 +1339,7 @@ index bddd385..6e45c2f 100644
              }
              #[cfg(feature = "diagnostics")]
              marks.push((
-@@ -6851,7 +6924,7 @@ impl Host {
+@@ -6851,7 +6925,7 @@ impl Host {
                      _ => crate::copystat::Timed::Title(_run),
                  },
              ));
@@ -1320,7 +1348,7 @@ index bddd385..6e45c2f 100644
          }
          batch.fill();
          stage.next("submit: the last refreshes");
-@@ -6910,7 +6983,7 @@ impl Host {
+@@ -6910,7 +6984,7 @@ impl Host {
              shadow.writing(*at, *len);
          }
          let declared = declared_writes(runs);
@@ -1329,7 +1357,7 @@ index bddd385..6e45c2f 100644
          // The sends are taken: from here on the references hold what the
          // copies in the lists put.
          for (shadow, at, bytes) in batch.placed.drain(..) {
-@@ -6972,9 +7045,12 @@ impl Host {
+@@ -6972,9 +7046,12 @@ impl Host {
                  // declared. Its lists go to the queue, in this order among
                  // the others, on the send stage's thread.
                  send_stage::hand(send_stage::Job {
@@ -1342,7 +1370,7 @@ index bddd385..6e45c2f 100644
                      lists,
                      cuts,
                      value: *submitted,
-@@ -7585,8 +7661,7 @@ impl HostList {
+@@ -7585,8 +7662,7 @@ impl HostList {
                  self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
              }
          }
@@ -1352,7 +1380,7 @@ index bddd385..6e45c2f 100644
              fail(format_args!(
                  "a host command list did not close ({e}): a command recorded into it was invalid"
              ));
-@@ -7616,7 +7691,7 @@ impl HostList {
+@@ -7616,7 +7692,7 @@ impl HostList {
  
      /// Stable identity of this host list across moves into `Detached` (R2).
      pub(crate) fn id(&self) -> usize {
@@ -1361,7 +1389,7 @@ index bddd385..6e45c2f 100644
      }
  
      /// Attaches an R2 `SubmissionPrep` (and this list's cut part index) to this
-@@ -7681,7 +7756,7 @@ impl HostList {
+@@ -7681,7 +7757,7 @@ impl HostList {
              crate::flash::ran(self);
          }
          #[cfg(feature = "diagnostics")]
@@ -1370,7 +1398,7 @@ index bddd385..6e45c2f 100644
          #[cfg(feature = "diagnostics")]
          self.rt_ran();
          self.changed_something();
-@@ -7722,15 +7797,8 @@ impl HostList {
+@@ -7722,15 +7798,8 @@ impl HostList {
                  give_batch_buffers(buffers);
              }
          }
@@ -1388,7 +1416,7 @@ index bddd385..6e45c2f 100644
          #[cfg(feature = "diagnostics")]
          crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
      }
-@@ -8056,8 +8124,16 @@ impl HostList {
+@@ -8056,8 +8125,16 @@ impl HostList {
      /// title-written textures refreshed on this submission (`uploads`), it
      /// records `CopyTextureRegion` right before the list runs.
      /// `submission`: the number of the submission it runs in ([`preludes`]
@@ -1407,7 +1435,7 @@ index bddd385..6e45c2f 100644
          const COPY_DEST: u32 = 0x400;
          const COPY_SOURCE: u32 = 0x800;
          let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
-@@ -8180,6 +8256,8 @@ impl HostList {
+@@ -8180,6 +8257,8 @@ impl HostList {
              self.keep(&old.texture);
          }
          let has_copying = !copying.is_empty();
@@ -1416,7 +1444,7 @@ index bddd385..6e45c2f 100644
          barriers.extend(states.iter().filter_map(|(key, (first, last, copy))| {
              let real = copy.state.swap(*last, Ordering::Relaxed);
              let real = if has_copying {
-@@ -8187,12 +8265,21 @@ impl HostList {
+@@ -8187,12 +8266,21 @@ impl HostList {
              } else {
                  real
              };
@@ -1440,7 +1468,7 @@ index bddd385..6e45c2f 100644
          // From the pool shared by every list (`VICTORY_PRELUDE_POOL`): open
          // already; else the list's own, reset here.
          let pooled = preludes::on().then(|| {
-@@ -8251,7 +8338,7 @@ impl HostList {
+@@ -8251,7 +8339,7 @@ impl HostList {
          if pooled.is_some() {
              preludes::recorded(submission, list.clone());
          }
@@ -1449,7 +1477,7 @@ index bddd385..6e45c2f 100644
      }
  
      /// Notes what the command about to be recorded does, as a marker
-@@ -8879,6 +8966,32 @@ impl HostList {
+@@ -8879,6 +8967,32 @@ impl HostList {
          self.deferred().copies.push(Step::Host(Box::new(work), (from, from + len)));
      }
  
@@ -1482,7 +1510,7 @@ index bddd385..6e45c2f 100644
      /// Brings a texture's staging buffer up to date when the list is
      /// submitted and records its upload on the prelude if changed, keeping
      /// both staging and host texture alive until the list is reset.
-@@ -9093,11 +9206,19 @@ impl HostList {
+@@ -9093,11 +9207,19 @@ impl HostList {
          // buffer changed so `self.prelude` uploads them on this exact submission.
          batch.refresh_textures();
          let mut uploads = Vec::new();
@@ -1503,7 +1531,7 @@ index bddd385..6e45c2f 100644
          #[cfg(feature = "diagnostics")]
          SPLIT[18].fetch_add(finishing.elapsed().as_nanos() as u64, Ordering::Relaxed);
          uploads
-@@ -11189,8 +11310,6 @@ struct Meter {
+@@ -11189,8 +11311,6 @@ struct Meter {
      copy_stats_frames: u64,
      drawn: u64,
      logged: std::time::Instant,
@@ -1512,7 +1540,7 @@ index bddd385..6e45c2f 100644
  }
  
  impl Meter {
-@@ -11204,7 +11323,6 @@ impl Meter {
+@@ -11204,7 +11324,6 @@ impl Meter {
              copy_stats_frames: 0,
              drawn: crate::draw::drawn(),
              logged: now,
@@ -1520,7 +1548,7 @@ index bddd385..6e45c2f 100644
          }
      }
  
-@@ -11420,14 +11538,15 @@ impl Meter {
+@@ -11420,14 +11539,15 @@ impl Meter {
                  if crate::resource::held_only() {
                      let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                      let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
@@ -1539,7 +1567,7 @@ index bddd385..6e45c2f 100644
                           ({missed} written again first); {} uploads left \
                           out as the host copy held those bytes (VICTORY_TEXTURE_SAME=0: made); {} MB of texture blocks free; \
                           {} looks for textures to let go, {:.2} ms each, the longest {:.1}",
-@@ -11531,18 +11650,8 @@ impl Meter {
+@@ -11531,18 +11651,8 @@ impl Meter {
                      }
                  }
          });
@@ -1560,7 +1588,7 @@ index bddd385..6e45c2f 100644
          // Setting the text waits for the window's thread (a title thread,
          // which may not pump for a while), so a thread of ours does it and
          // presenting never waits; it takes the newest text when free.
-@@ -11937,7 +12046,10 @@ impl Host {
+@@ -11937,7 +12047,10 @@ impl Host {
                  let at = boxed.map(|(_, at)| at);
                  let (x, y) = at.unwrap_or((0, 0));
                  let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
@@ -1572,7 +1600,7 @@ index bddd385..6e45c2f 100644
                  fg.before_present(frame, (x, y, w, h), hudless, || settle_now(WHY_SYNC))
              });
              match p.framegen.as_mut() {
-@@ -12869,7 +12981,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+@@ -12869,7 +12982,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
          CreateWindowExW(
              WINDOW_EX_STYLE(0),
              CLASS,
@@ -2389,6 +2417,20 @@ index f3cb140..1c47e80 100644
  }
  
  /// The most title memory in place at once, in bytes
+diff --git a/crates/victory-gpu/src/lib.rs b/crates/victory-gpu/src/lib.rs
+index 9697ccd..d091c3e 100644
+--- a/crates/victory-gpu/src/lib.rs
++++ b/crates/victory-gpu/src/lib.rs
+@@ -15,6 +15,9 @@
+ //! share, [`console`] which console model the title sees. Planned:
+ //! `present` (swap chain).
+ 
++#[cfg(all(test, target_env = "msvc"))]
++#[path = "../../victory-shader/src/agility_test.rs"]
++mod agility_test;
+ #[cfg(windows)]
+ mod ambient;
+ #[cfg(windows)]
 diff --git a/crates/victory-gpu/src/list.rs b/crates/victory-gpu/src/list.rs
 index e816660..ef14d69 100644
 --- a/crates/victory-gpu/src/list.rs
@@ -2633,20 +2675,184 @@ index 7adc6e0..b89ba21 100644
              let mut inner = lock(&state.inner);
              let bytes = std::mem::take(&mut inner.bytes);
 diff --git a/crates/victory-gpu/src/resource.rs b/crates/victory-gpu/src/resource.rs
-index 287bc1a..f0940ab 100644
+index 287bc1a..ecdbdf9 100644
 --- a/crates/victory-gpu/src/resource.rs
 +++ b/crates/victory-gpu/src/resource.rs
-@@ -1220,6 +1220,9 @@ pub(crate) struct HostTexture {
+@@ -1220,6 +1220,14 @@ pub(crate) struct HostTexture {
      /// The texture's flags (asked once: the runtime takes 100 ns to say, and
      /// every texture of every draw is asked about).
      flags: u32,
 +    /// The subresources lists' copies and resolves write on the host:
 +    /// uploads from title memory leave them as they are.
 +    pub(crate) gpu_written: crate::texture::GpuWritten,
++    /// Made with a list of formats its views may cast it to
++    /// ([`cast_device`]): an R32_UINT texture shaders write. The views the
++    /// title placed in its memory as R9G9B9E5 have it as their host copy too
++    /// ([`cast_copy`]).
++    pub(crate) cast: bool,
  }
  
  /// What a host copy was filled with last: the first level of it and the
-@@ -3543,7 +3546,7 @@ impl HostTexture {
+@@ -1981,6 +1989,105 @@ pub(crate) fn alias_of(this: This) -> Option<This> {
+     same.then_some(other)
+ }
+ 
++/// Since the start (`VICTORY_ALIAS_CAST`): textures made with a list of
++/// formats to cast to, textures the host refused with one (made without),
++/// and views given the texture they lie in as their host copy
++/// ([`cast_copy`]). For the frame-rate line (`crate::texture::alias_log`).
++#[cfg(windows)]
++pub(crate) static CAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
++
++/// The device, as the one that makes a texture with a list of formats its
++/// views may cast it to (`ID3D12Device10::CreateCommittedResource3`):
++/// `VICTORY_ALIAS_CAST=1` (off when unset; read once), and a host that has
++/// that device, casts between formats of one texel width
++/// (`D3D12_FEATURE_DATA_D3D12_OPTIONS12::RelaxedFormatCastingSupported`) and
++/// has layouts (`EnhancedBarriersSupported`: such a texture is made in a
++/// layout, not in a state). `None`: nothing changes, the views are read by a
++/// copy as before (`crate::texture::alias`).
++///
++/// The texture is made in the common layout, which is the common state of
++/// the barriers this layer records (DirectX-Specs, D3D12EnhancedBarriers,
++/// "Interop with legacy ResourceBarrier"): its host copy starts in state 0
++/// and the first list that uses it moves it from there, as any other.
++#[cfg(windows)]
++pub(crate) fn cast_device() -> Option<&'static windows::Win32::Graphics::Direct3D12::ID3D12Device10> {
++    use windows::Win32::Graphics::Direct3D12::*;
++    use windows::core::Interface;
++    static DEVICE: std::sync::OnceLock<Option<ID3D12Device10>> = std::sync::OnceLock::new();
++    DEVICE
++        .get_or_init(|| {
++            if std::env::var_os("VICTORY_ALIAS_CAST").is_none_or(|v| v != "1") {
++                return None;
++            }
++            let host = crate::host::host()?;
++            let device = host.device.cast::<ID3D12Device10>().ok();
++            let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
++            // SAFETY: a feature structure of its size.
++            let known = unsafe {
++                host.device.CheckFeatureSupport(
++                    D3D12_FEATURE_D3D12_OPTIONS12,
++                    (&raw mut o).cast(),
++                    size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>() as u32,
++                )
++            }
++            .is_ok();
++            let casts = known && o.RelaxedFormatCastingSupported.as_bool();
++            let layouts = known && o.EnhancedBarriersSupported.as_bool();
++            let on = device.is_some() && casts && layouts;
++            tracing::info!(
++                on,
++                device10 = device.is_some(),
++                casts,
++                layouts,
++                "views placed as R9G9B9E5 in the memory of R32_UINT textures shaders write read those textures themselves (VICTORY_ALIAS_CAST=1); where not on, by a copy as before"
++            );
++            device.filter(|_| on)
++        })
++        .as_ref()
++}
++
++/// Whether a host texture of `format` with the resource `flags` is made with
++/// the list of [`cast_device`]: R32_UINT with unordered access, what the
++/// title packs light into with compute shaders. Nothing else is touched.
++#[cfg(any(windows, test))]
++fn cast_fits(format: u32, flags: u32) -> bool {
++    const R32_UINT: u32 = 42;
++    const UNORDERED: u32 = 4;
++    format == R32_UINT && flags & UNORDERED != 0
++}
++
++#[cfg(test)]
++#[test]
++fn only_r32_uint_textures_shaders_write_get_the_list_of_formats() {
++    assert!(cast_fits(42, 4));
++    assert!(cast_fits(42, 4 | 1));
++    // Not written by shaders (a depth texture has lost the flag by then),
++    // or another format, the view's own among them.
++    assert!(!cast_fits(42, 0));
++    assert!(!cast_fits(42, 1));
++    assert!(!cast_fits(41, 4));
++    assert!(!cast_fits(67, 4));
++}
++
++/// For `this`, a view the title placed as R9G9B9E5 in the memory of a
++/// texture shaders write ([`alias_of`]): that texture's host copy, if it was
++/// made with the list ([`cast_device`]). The view takes it as its own host
++/// copy ([`hosted_with`]): its slots show the texture itself in the view's
++/// format, the lists track the one copy's state under the one key whichever
++/// of the two title textures names it, and it lives while either holds it.
++/// Not for a view whose copy was replaced (`want_level`): the slots that
++/// show the old one wait for an upload this one never gets.
++#[cfg(windows)]
++fn cast_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
++    const R9G9B9E5: u32 = 67;
++    cast_device()?;
++    let r = resource(this);
++    if pc_format(r.desc.format) != R9G9B9E5 || r.host.grown.load(std::sync::atomic::Ordering::Relaxed) {
++        return None;
++    }
++    host_copy(alias_of(this)?).filter(|copy| copy.cast)
++}
++
+ /// Whether host copies are made on first use. On by default;
+ /// `VICTORY_LAZY_TEXTURES=0` makes each when the title creates its texture,
+ /// as before.
+@@ -2054,6 +2161,15 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
+         if !make || r.host.refused.load(Relaxed) {
+             return None;
+         }
++        // (`VICTORY_ALIAS_CAST`: a view placed in the memory of a texture
++        // shaders write has that texture's host copy, [`cast_copy`].)
++        if let Some(copy) = cast_copy(this) {
++            CAST[2].fetch_add(1, Relaxed);
++            *made = Some((copy, None));
++            crate::descriptor::texture_made(this as usize);
++        }
++    }
++    if made.is_none() {
+         let _made = crate::list::thin::timed(crate::list::thin::Cost::Texture);
+         let clear = r
+             .host
+@@ -2086,7 +2202,7 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
+                 && (!crate::texture::committed(r.data().cast_const(), bytes as usize)
+                     || crate::descriptor::host::next_start(start, start.saturating_add(bytes)).is_some()
+                     || crate::descriptor::host::first_viewed(start).is_some_and(|first| first > 0));
+-            let reserved = if partly { host_texture_as(&r.desc, r.host.state, clear, true) } else { None };
++            let reserved = if partly { host_texture_as(&r.desc, r.host.state, clear, true, None) } else { None };
+             let cut = reserved
+                 .as_ref()
+                 .zip(crate::host::host())
+@@ -2118,9 +2234,10 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
+             }
+             note_pressed(&r.desc, if first == u32::MAX { 0 } else { first }, base);
+         }
++        let mut cast = false;
+         let texture = match texture {
+             Some(texture) => Some(texture),
+-            None => host_texture(&r.desc.from_level(base), r.host.state, clear),
++            None => host_texture(&r.desc.from_level(base), r.host.state, clear, &mut cast),
+         };
+         let Some(texture) = texture else {
+             r.host.refused.store(true, Relaxed);
+@@ -2138,11 +2255,14 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
+                 "depth texture with unordered access"
+             );
+         }
+-        let state = crate::host::legal_state(&texture, crate::host::texture_state(r.host.state));
++        // (One made with a list of formats is in the common layout: state 0.)
++        let state =
++            if cast { 0 } else { crate::host::legal_state(&texture, crate::host::texture_state(r.host.state)) };
+         let mut host = match tiled {
+             Some(tiled) => HostTexture::new_tiled(texture, state, tiled),
+             None => HostTexture::new(texture, state),
+         };
++        host.cast = cast;
+         host.base = base;
+         *host.prefill.get_mut().unwrap_or_else(|e| e.into_inner()) = prefill;
+         let grown = r.host.grown.swap(false, Relaxed);
+@@ -3543,7 +3663,7 @@ impl HostTexture {
          use std::sync::atomic::Ordering::Relaxed;
          let bytes = host_bytes(&texture);
          // SAFETY: a live texture.
@@ -2655,17 +2861,18 @@ index 287bc1a..f0940ab 100644
          HOST_TEXTURES[0].fetch_add(1, Relaxed);
          HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
          HostTexture {
-@@ -3563,7 +3566,8 @@ impl HostTexture {
+@@ -3563,7 +3683,9 @@ impl HostTexture {
              before: Default::default(),
              read_at: Default::default(),
              after: Default::default(),
 -            flags,
 +            flags: desc.Flags.0 as u32,
 +            gpu_written: crate::texture::GpuWritten::of(&desc),
++            cast: false,
          }
      }
  
-@@ -3576,7 +3580,7 @@ impl HostTexture {
+@@ -3576,7 +3698,7 @@ impl HostTexture {
      ) -> HostTexture {
          HOST_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
          // SAFETY: a live texture.
@@ -2674,16 +2881,133 @@ index 287bc1a..f0940ab 100644
          HostTexture {
              texture,
              state: std::sync::atomic::AtomicU32::new(state),
-@@ -3594,7 +3598,8 @@ impl HostTexture {
+@@ -3594,7 +3716,9 @@ impl HostTexture {
              before: Default::default(),
              read_at: Default::default(),
              after: Default::default(),
 -            flags,
 +            flags: desc.Flags.0 as u32,
 +            gpu_written: crate::texture::GpuWritten::of(&desc),
++            cast: false,
          }
      }
  }
+@@ -3684,24 +3808,29 @@ pub(crate) fn made_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
+ }
+ 
+ /// A host texture like the title's: same description, in GPU memory,
+-/// without the console's layout and flags.
++/// without the console's layout and flags. `cast`: set if it was made with
++/// a list of formats to cast to, in the common layout and not in `state`
++/// ([`cast_device`]).
+ #[cfg(windows)]
+ fn host_texture(
+     desc: &ResourceDesc,
+     state: u32,
+     clear: *const c_void,
++    cast: &mut bool,
+ ) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+-    host_texture_as(desc, state, clear, false)
++    host_texture_as(desc, state, clear, false, Some(cast))
+ }
+ 
+ /// [`host_texture`]; `reserved`: without memory of its own, to be given
+-/// tiles level by level (`crate::tiles`).
++/// tiles level by level (`crate::tiles`). `cast`: `None` for a texture that
++/// must be in `state`.
+ #[cfg(windows)]
+ fn host_texture_as(
+     desc: &ResourceDesc,
+     state: u32,
+     clear: *const c_void,
+     reserved: bool,
++    cast: Option<&mut bool>,
+ ) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+     use windows::Win32::Graphics::Direct3D12::*;
+     const PC_FLAGS: u32 = 0xf; // render target, depth, UAV, no shader access
+@@ -3793,6 +3922,13 @@ fn host_texture_as(
+                 &mut texture,
+             )
+         }
++    } else if let Some(cast) = cast
++        && cast_fits(d.format, d.flags)
++        && let Some(device) = cast_device()
++        && cast_texture(device, &heap, &d, clear_value.as_ref(), &mut texture)
++    {
++        *cast = true;
++        Ok(())
+     } else {
+         // SAFETY: the description has the host layout (checked size, same
+         // fields); the out pointer is ours.
+@@ -3857,6 +3993,68 @@ fn host_texture_as(
+     texture
+ }
+ 
++/// Makes `texture` as [`host_texture_as`] makes one with memory of its own,
++/// with the list of formats its views may cast it to (R9G9B9E5 beside its
++/// own R32_UINT: both of four bytes, neither compressed, which is what
++/// DirectX-Specs, VulkanOn12, "Format List Casting" asks of a list) and in
++/// the common layout ([`cast_device`]). False if the host refuses: the
++/// caller makes it without, as before.
++#[cfg(windows)]
++fn cast_texture(
++    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10,
++    heap: &windows::Win32::Graphics::Direct3D12::D3D12_HEAP_PROPERTIES,
++    d: &ResourceDesc,
++    clear: Option<&[u32; 5]>,
++    texture: &mut Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
++) -> bool {
++    use std::sync::atomic::Ordering::Relaxed;
++    use windows::Win32::Graphics::Direct3D12::*;
++    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R9G9B9E5_SHAREDEXP, DXGI_FORMAT_R32_UINT};
++    // SAFETY: the description has the host layout (checked size, same
++    // fields), as for the call without a list.
++    let p = unsafe { std::ptr::from_ref(d).cast::<D3D12_RESOURCE_DESC>().read_unaligned() };
++    let d1 = D3D12_RESOURCE_DESC1 {
++        Dimension: p.Dimension,
++        Alignment: p.Alignment,
++        Width: p.Width,
++        Height: p.Height,
++        DepthOrArraySize: p.DepthOrArraySize,
++        MipLevels: p.MipLevels,
++        Format: p.Format,
++        SampleDesc: p.SampleDesc,
++        Layout: p.Layout,
++        Flags: p.Flags,
++        SamplerFeedbackMipRegion: Default::default(),
++    };
++    // SAFETY: a whole description, heap and clear value; the out pointer is
++    // ours.
++    let made = unsafe {
++        device.CreateCommittedResource3(
++            heap,
++            crate::host::not_resident(),
++            &d1,
++            D3D12_BARRIER_LAYOUT_COMMON,
++            clear.map(|v| std::ptr::from_ref(v).cast()),
++            None::<&ID3D12ProtectedResourceSession>,
++            Some(&[DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R9G9B9E5_SHAREDEXP]),
++            texture,
++        )
++    };
++    if made.is_ok() && texture.is_some() {
++        CAST[0].fetch_add(1, Relaxed);
++        return true;
++    }
++    *texture = None;
++    if CAST[1].fetch_add(1, Relaxed) == 0 {
++        tracing::warn!(
++            error = ?made.err(),
++            desc = ?d,
++            "the host refuses a texture with a list of formats to cast to (VICTORY_ALIAS_CAST): made without, as every such one from here on that it refuses; views of it in another format are read by a copy"
++        );
++    }
++    false
++}
++
+ /// The host copy of title texture `this` if it is made and was made
+ /// without memory of its own (`crate::tiles`); it is not made here.
+ #[cfg(windows)]
 diff --git a/crates/victory-gpu/src/sampler.rs b/crates/victory-gpu/src/sampler.rs
 index 43c5f70..52f6fb6 100644
 --- a/crates/victory-gpu/src/sampler.rs
@@ -2771,16 +3095,20 @@ index 43c5f70..52f6fb6 100644
      fn bias_address_and_comparison_stay_in_host_bounds() {
          let mut w = [0u32; 27];
 diff --git a/crates/victory-gpu/src/shader_cache.rs b/crates/victory-gpu/src/shader_cache.rs
-index b91e078..229e662 100644
+index b91e078..784c4ba 100644
 --- a/crates/victory-gpu/src/shader_cache.rs
 +++ b/crates/victory-gpu/src/shader_cache.rs
-@@ -154,6 +154,15 @@ fn build() -> [u8; 32] {
+@@ -154,6 +154,19 @@ fn build() -> [u8; 32] {
              bytes.extend_from_slice(b"VICTORY_LEGACY_MUL=");
              bytes.extend_from_slice(form.as_bytes());
          }
 +        // Quad reads guarded (`VICTORY_QUAD_GUARD`), likewise.
 +        if victory_shader::emit::quad_guard_on() {
 +            bytes.extend_from_slice(b"VICTORY_QUAD_GUARD=1");
++        }
++        // Killed pixels that run on (`VICTORY_KILL_CONTINUE`), likewise.
++        if victory_shader::emit::kill_continue() {
++            bytes.extend_from_slice(b"VICTORY_KILL_CONTINUE=1");
 +        }
 +        // What ray node tests answer (`VICTORY_BVH_MISS`), likewise.
 +        if let Some(form) = victory_shader::emit::bvh_miss() {
@@ -2857,7 +3185,7 @@ index a49d599..7f818e1 100644
                  changed(key.0, entry.end);
                  gone.extend(entry.shadow.take());
 diff --git a/crates/victory-gpu/src/texture.rs b/crates/victory-gpu/src/texture.rs
-index 2252ed3..9bafa83 100644
+index 2252ed3..479f07e 100644
 --- a/crates/victory-gpu/src/texture.rs
 +++ b/crates/victory-gpu/src/texture.rs
 @@ -72,7 +72,10 @@ pub(crate) struct Staging {
@@ -2884,7 +3212,56 @@ index 2252ed3..9bafa83 100644
  
  /// The levels from `from` on (the title's numbers) that a host copy may take
  /// from `old`, the one it replaced: `old` was last filled from the first
-@@ -924,8 +928,13 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
+@@ -331,6 +335,25 @@ pub(crate) fn trim_through() {
+     }
+ }
+ 
++/// Since the last frame-rate line: the times a list read a view in another
++/// format in place ([`alias`], `VICTORY_ALIAS_CAST`), and by a copy.
++static ALIAS_READS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
++
++/// For the frame-rate line: the views in another format lists read in place
++/// and by a copy.
++pub(crate) fn alias_log(frames: f64) {
++    use std::sync::atomic::Ordering::Relaxed;
++    let [in_place, copies] = ALIAS_READS.each_ref().map(|n| n.swap(0, Relaxed) as f64 / frames);
++    if in_place + copies == 0.0 {
++        return;
++    }
++    let [made, refused, views] = crate::resource::CAST.each_ref().map(|n| n.load(Relaxed));
++    tracing::info!(
++        "views placed in another format in the memory of textures shaders write, per frame (VICTORY_ALIAS_CAST): read in place by a list {in_place:.1} times, \
++         {copies:.1} copies recorded; since the start {made} textures made with the list, {refused} the host refused so, {views} views given the texture itself"
++    );
++}
++
+ /// Brings `placed`, the texture of a view the title placed in the memory
+ /// of `source` in another format (`crate::resource::alias_of`), up to date
+ /// with what the host wrote to `source`: the texels of every level and
+@@ -353,6 +376,14 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
+     ) else {
+         return false;
+     };
++    // (`VICTORY_ALIAS_CAST`: the view has the texture's own host copy,
++    // `crate::resource::cast_copy`, and its slots show it as R9G9B9E5:
++    // nothing to copy. The caller moves it to the state the read needs, in
++    // the list's states under the one key the two title textures share.)
++    if std::ptr::eq(to, from) {
++        ALIAS_READS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        return true;
++    }
+     let Some(host) = host() else { return false };
+     let through = {
+         let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
+@@ -464,6 +495,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
+     if !new_source && before.is_none() {
+         return true;
+     }
++    ALIAS_READS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+     card_writes(list, placed, to, None);
+     crate::list::ensure_state(list, placed, COPY_DEST);
+     let part = |texture: &ID3D12Resource, index: usize| D3D12_TEXTURE_COPY_LOCATION {
+@@ -924,8 +956,13 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
      let first = if crate::resource::held_only() { first } else { 0 };
      let host_written = in_host_written(resource as usize);
      // shortcut: a texture the host copied into keeps the host's contents
@@ -2900,7 +3277,7 @@ index 2252ed3..9bafa83 100644
          return;
      }
      // Once a list for each first level; not again for one that the list's
-@@ -995,21 +1004,158 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
+@@ -995,21 +1032,158 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
          copy,
          resource: resource as usize,
          on_demand,
@@ -3066,7 +3443,7 @@ index 2252ed3..9bafa83 100644
  }
  
  /// A title texture deferred to submission time so `staging.refresh()` runs
-@@ -1020,6 +1166,10 @@ pub(crate) struct PreludeUpload {
+@@ -1020,6 +1194,10 @@ pub(crate) struct PreludeUpload {
      pub(crate) copy: Arc<crate::resource::HostTexture>,
      resource: usize,
      on_demand: Option<crate::resource::OnDemand>,
@@ -3077,7 +3454,7 @@ index 2252ed3..9bafa83 100644
  }
  
  impl PreludeUpload {
-@@ -1031,9 +1181,24 @@ impl PreludeUpload {
+@@ -1031,9 +1209,24 @@ impl PreludeUpload {
      /// Called on the submitting thread after `self.staging.refresh()` has
      /// completed for this submission. Returns `Some(first_upload)` when the
      /// list's prelude must record `CopyTextureRegion` into `self.copy.texture`.
@@ -3104,7 +3481,7 @@ index 2252ed3..9bafa83 100644
              #[cfg(feature = "diagnostics")]
              crate::copystat::add(crate::copystat::C::TexSkipped, 1);
              return None;
-@@ -1127,6 +1292,9 @@ impl PreludeUpload {
+@@ -1127,6 +1320,9 @@ impl PreludeUpload {
          // The staging buffer lives as long as `self.staging`, which the list's
          // deferred steps hold until the list is reset after GPU completion.
          for (i, footprint) in self.staging.footprints.iter().enumerate() {
@@ -3114,7 +3491,7 @@ index 2252ed3..9bafa83 100644
              let to = D3D12_TEXTURE_COPY_LOCATION {
                  // SAFETY: a borrowed pointer the location never releases.
                  pResource: unsafe { std::mem::transmute_copy(texture) },
-@@ -1660,10 +1828,16 @@ impl Staging {
+@@ -1660,10 +1856,16 @@ impl Staging {
                  if last.hash == Some(hash) {
                      return false;
                  }
@@ -3132,7 +3509,7 @@ index 2252ed3..9bafa83 100644
                  self.detile(read);
                  self.read_at.store(0, std::sync::atomic::Ordering::Relaxed);
                  true
-@@ -1817,7 +1991,6 @@ impl Staging {
+@@ -1817,7 +2019,6 @@ impl Staging {
      /// Detiles `tiled` (the texture's memory) into the staging buffer.
      fn detile(&self, tiled: &[u8]) {
          *self.parts.lock().unwrap_or_else(|e| e.into_inner()) = level_digests(&self.layout, self.first, tiled);
@@ -3140,7 +3517,7 @@ index 2252ed3..9bafa83 100644
          // (Read whole, unless the caller says otherwise after this.)
          let began = self.began.load(std::sync::atomic::Ordering::Relaxed);
          self.read_at.store(began, std::sync::atomic::Ordering::Relaxed);
-@@ -1847,6 +2020,8 @@ impl Staging {
+@@ -1847,6 +2048,8 @@ impl Staging {
              );
          }
          self.detile_levels(tiled, held, 0..kept);
@@ -3149,7 +3526,24 @@ index 2252ed3..9bafa83 100644
      }
  
      /// Detiles the levels `levels` of `tiled` (the title's level numbers)
-@@ -2508,7 +2683,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
+@@ -2354,10 +2557,12 @@ fn mapped_bytes_asked(at: *const u8, len: usize) -> u64 {
+     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+     let start = at as usize;
+     let end = start.saturating_add(len);
+-    if !committed(at, 1) && !committed((end - 1) as *const u8, 1) {
+-        return 0;
+-    }
+-    if !by_query() {
++    // With neither end there the regions between are asked for (one question
++    // where nothing is): the first level of a texture streaming in can lie in
++    // the middle of its memory, and counted as not there until an end came
++    // (from ProjectLeonida/mandy 0f19a0819, by way of ByBogdy/victory-bogdy).
++    let ends = committed(at, 1) || committed((end - 1) as *const u8, 1);
++    if ends && !by_query() {
+         static BY_PAGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+         if *BY_PAGE.get_or_init(|| std::env::var_os("VICTORY_MAPPED_BY_PAGE").is_some_and(|v| v == "1")) {
+             // By page, without the walk: whole pages, cut to the range.
+@@ -2508,7 +2713,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
          shape: desc.shape(),
          memory,
          last: Mutex::default(),
@@ -3159,7 +3553,7 @@ index 2252ed3..9bafa83 100644
          uploaded: std::sync::atomic::AtomicBool::new(false),
          used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
          expected: std::sync::atomic::AtomicU64::new(0),
-@@ -2638,35 +2814,98 @@ mod title_memory_tests {
+@@ -2638,35 +2844,98 @@ mod title_memory_tests {
  
  #[cfg(test)]
  mod prelude_upload_tests {
@@ -3264,7 +3658,7 @@ index 2252ed3..9bafa83 100644
          let ring: [(AtomicBool, AtomicBool); 3] =
              std::array::from_fn(|_| (AtomicBool::new(false), AtomicBool::new(true)));
          let mut gpu_frame = [0u32; 3];
-@@ -2693,7 +2932,7 @@ mod prelude_upload_tests {
+@@ -2693,7 +2962,7 @@ mod prelude_upload_tests {
              if changed {
                  dirty.store(true, Release);
              }
@@ -3273,7 +3667,7 @@ index 2252ed3..9bafa83 100644
                  gpu_frame[slot] = video_frame;
              }
              assert_eq!(
-@@ -3108,7 +3347,8 @@ mod keep_levels_tests {
+@@ -3108,7 +3377,8 @@ mod keep_levels_tests {
          assert!(matches!(*staging.card.lock().unwrap(), Card::Offered(_)));
          staging.refresh();
          assert!(matches!(*staging.card.lock().unwrap(), Card::Kept(_)));
@@ -5118,6 +5512,320 @@ index 2888d9d..77c6e71 100644
          );
          let text = std::fs::read_to_string(&file).expect("a late window still writes its profile");
          let _ = std::fs::remove_file(&file);
+diff --git a/crates/victory-shader/src/agility_test.rs b/crates/victory-shader/src/agility_test.rs
+new file mode 100644
+index 0000000..b7c4491
+--- /dev/null
++++ b/crates/victory-shader/src/agility_test.rs
+@@ -0,0 +1,23 @@
++//! For test programs: they load the D3D12 runtime `victory.exe` does (see
++//! `main.rs` there), from the folder its build put it in. With Windows 10's
++//! own the tests that use a device find none and test nothing.
++
++#![allow(non_upper_case_globals)]
++
++#[unsafe(no_mangle)]
++#[used]
++pub static D3D12SDKVersion: u32 = 621;
++
++#[repr(transparent)]
++pub struct Path(*const std::ffi::c_char);
++// SAFETY: a pointer to a string literal, never written.
++unsafe impl Sync for Path {}
++
++#[unsafe(no_mangle)]
++#[used]
++pub static D3D12SDKPath: Path = Path(c".\\..\\D3D12\\".as_ptr());
++
++/// For the linker, which exports nothing of a program unless told to.
++#[unsafe(link_section = ".drectve")]
++#[used]
++static EXPORT: [u8; 56] = *b" /EXPORT:D3D12SDKVersion,DATA /EXPORT:D3D12SDKPath,DATA ";
+diff --git a/crates/victory-shader/src/emit/bitcode.rs b/crates/victory-shader/src/emit/bitcode.rs
+index bf259c7..e8d9b13 100644
+--- a/crates/victory-shader/src/emit/bitcode.rs
++++ b/crates/victory-shader/src/emit/bitcode.rs
+@@ -239,6 +239,9 @@ pub(crate) struct Module {
+     pub(crate) finite_reads: bool,
+     /// [`Module::nonfinite`], made once the joins are complete.
+     nonfinite_cache: Option<Vec<bool>>,
++    /// Reads of what no shader writes: the same all through a run
++    /// ([`Module::mark_pure`]).
++    pure_loads: std::collections::HashSet<u32>,
+ }
+ 
+ impl Module {
+@@ -410,6 +413,15 @@ impl Module {
+         }
+     }
+ 
++    /// The read `v` gives the same whatever the program stores: a later one
++    /// of the same place is this one (from Erik's change in
++    /// lobomfz/VIctory-xmem, 36df1080).
++    pub fn mark_pure(&mut self, v: V) {
++        if let V::Inst(i) = v {
++            self.pure_loads.insert(i);
++        }
++    }
++
+     pub fn new_block(&mut self) -> usize {
+         self.blocks.push(Block::default());
+         self.blocks.len() - 1
+diff --git a/crates/victory-shader/src/emit/bitcode/opt.rs b/crates/victory-shader/src/emit/bitcode/opt.rs
+index 37a2c6c..a3f5661 100644
+--- a/crates/victory-shader/src/emit/bitcode/opt.rs
++++ b/crates/victory-shader/src/emit/bitcode/opt.rs
+@@ -60,12 +60,16 @@ pub const FIRST: u32 = 32;
+ /// the yard's frame replayed turn by turn, dispatches and draws 18.47 -> 18.45
+ /// ms (12 loops) and 18.23 -> 18.16 (5 loops): the driver joins the loads.
+ pub const WIDE: u32 = 64;
++/// Raw reads of read-only views are reused in the blocks below the first
++/// read too, while no path between has a store, an atomic or a barrier
++/// (lucalocastro's change in lobomfz/VIctory-xmem, fd19a206).
++pub const DOM_LOADS: u32 = 128;
+ /// The passes over the module.
+-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS;
++pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | DOM_LOADS;
+ /// Every pass.
+ pub const ALL: u32 = MODULE | FIRST | WIDE;
+ /// The passes that run when nothing says which: every one but [`WIDE`],
+-/// which no card has shown a gain for yet (`VICTORY_SHADER_OPT=127` asks
++/// which no card has shown a gain for yet (`VICTORY_SHADER_OPT=255` asks
+ /// for it).
+ pub const DEFAULT: u32 = ALL & !WIDE;
+ 
+@@ -92,6 +96,7 @@ pub(crate) struct Usage {
+ /// What makes two instructions without an effect the same value.
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+ enum Key {
++    BufferRead(usize, u32, Vec<V>),
+     Bin(u8, V, V),
+     Cast(u8, Ty, V),
+     Cmp(u8, V, V),
+@@ -229,7 +234,7 @@ pub(super) fn effect(f: &Func) -> Effect {
+ impl Module {
+     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
+     pub(crate) fn optimise(&mut self, passes: u32) {
+-        if passes & (FOLD | REUSE | FACTS | LOADS) != 0 {
++        if passes & (FOLD | REUSE | FACTS | LOADS | DOM_LOADS) != 0 {
+             // Values merged in one round can make two joins the same in
+             // the next (a loop's registers that only go round), and a
+             // branch that goes one way leaves blocks with one way in.
+@@ -1180,10 +1185,70 @@ impl Module {
+             }
+             Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => Effect::Writes,
+             Op::Phi(_) => Effect::Lanes,
++            Op::Call(..) if self.pure_loads.contains(&i) => Effect::Pure,
+             Op::Call(f, _) => effects[*f as usize],
+         }
+     }
+ 
++    /// For [`DOM_LOADS`], per block: what wrote memory last where it begins.
++    /// A block inherits its predecessors' last write only when they all agree
++    /// on it. A back edge not walked yet starts a new region at the loop's
++    /// header, and a write anywhere on a branch (a barrier or an atomic too)
++    /// ends reuse through the join. The numbers of blocks and of instructions
++    /// do not overlap.
++    fn memory_regions(&self, tree: &Tree, effects: &[Effect]) -> Vec<usize> {
++        let n = self.blocks.len();
++        let mut entry: Vec<_> = (0..n).collect();
++        let mut exit = vec![None; n];
++        for &b in &tree.order {
++            if let Some((&p, rest)) = tree.preds[b].split_first()
++                && let Some(region) = exit[p]
++                && rest.iter().all(|&p| exit[p] == Some(region))
++            {
++                entry[b] = region;
++            }
++            exit[b] = Some(
++                self.blocks[b]
++                    .body
++                    .iter()
++                    .rev()
++                    .find(|&&i| self.class(effects, i) == Effect::Writes)
++                    .map_or(entry[b], |&i| n + i as usize),
++            );
++        }
++        entry
++    }
++
++    /// For [`DOM_LOADS`]: what makes two raw reads of a read-only view the
++    /// same value within `region`.
++    fn raw_srv_key(&self, i: u32, region: usize) -> Option<Key> {
++        let call = |i: u32| match &self.insts[i as usize].op {
++            Op::Call(f, args) => Some((*f, &self.funcs[*f as usize].name, args)),
++            _ => None,
++        };
++        let (f, name, args) = call(i)?;
++        if !name.starts_with("dx.op.rawBufferLoad.") {
++            return None;
++        }
++        let V::Inst(handle) = *args.get(1)? else {
++            return None;
++        };
++        let (_, name, annotate) = call(handle)?;
++        if name != "dx.op.annotateHandle" {
++            return None;
++        }
++        let V::Const(props) = *annotate.get(2)? else {
++            return None;
++        };
++        let Const::Aggregate(words) = &self.consts[props as usize].1 else {
++            return None;
++        };
++        // A raw buffer that is not a UAV; handle, place, parts read and
++        // alignment all as the earlier read's.
++        (self.int_k(V::Const(*words.first()?)) == Some((32, 11)))
++            .then(|| Key::BufferRead(region, f, args.clone()))
++    }
++
+     fn key(&self, i: u32) -> Option<Key> {
+         let inst = &self.insts[i as usize];
+         Some(match &inst.op {
+@@ -1225,6 +1290,7 @@ impl Module {
+         }
+         let effects = self.effects();
+         let tree = self.dominator_tree();
++        let regions = (passes & DOM_LOADS != 0).then(|| self.memory_regions(&tree, &effects));
+         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+         let mut changed = false;
+         // Joins of one value: until none is left (one gone can leave
+@@ -1307,6 +1373,7 @@ impl Module {
+                 Some(false) => no,
+                 None => v,
+             };
++            let mut region = regions.as_ref().map_or(0, |r| r[b]);
+             read.clear();
+             // Two joins of the same values from the same blocks are one.
+             if passes & REUSE != 0 && self.blocks[b].phis.len() > 1 {
+@@ -1362,10 +1429,14 @@ impl Module {
+                     continue;
+                 }
+                 let class = self.class(&effects, i);
+-                if passes & REUSE != 0
+-                    && class == Effect::Pure
+-                    && let Some(key) = self.key(i)
+-                {
++                let across = if passes & REUSE != 0 && class == Effect::Pure {
++                    self.key(i)
++                } else if regions.is_some() && class == Effect::Reads {
++                    self.raw_srv_key(i, region)
++                } else {
++                    None
++                };
++                if let Some(key) = across {
+                     if let Some(&first) = known.get(&key) {
+                         repl[i as usize] = Some(first);
+                         changed = true;
+@@ -1388,6 +1459,7 @@ impl Module {
+                     read.insert(key, V::Inst(i));
+                 }
+                 if class == Effect::Writes {
++                    region = self.blocks.len() + i as usize;
+                     read.clear();
+                 }
+                 kept.push(i);
+@@ -1970,6 +2042,100 @@ mod tests {
+         m.write();
+     }
+ 
++    #[test]
++    fn raw_srv_reuse_requires_dominance_and_an_unbroken_memory_region() {
++        for (uav, write, back_edge, different_offset, same) in [
++            (false, false, false, false, true),
++            (false, true, false, false, false),
++            (false, false, true, false, false),
++            (true, false, false, false, false),
++            (false, false, false, true, false),
++        ] {
++            let Diamond {
++                k: Kit {
++                    mut m, b, writes, ..
++                },
++                then,
++                other,
++                join,
++                x,
++                y,
++                c,
++            } = diamond();
++            let i32t = m.int(32);
++            let props = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
++            let ty = m.func_ty(i32t, vec![i32t, i32t, props]);
++            let annotate = m.function("dx.op.annotateHandle", ty, Some(Attr::ReadNone), false);
++            let ty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
++            let load = m.function("dx.op.rawBufferLoad.i32", ty, Some(Attr::ReadOnly), false);
++            let (op, zero) = (m.i32(216), m.i32(0));
++            let kind = m.i32(if uav { 0x100b } else { 11 });
++            let desc = m.aggregate(props, &[kind, zero]);
++            let h = m.call(b, annotate, vec![op, x, desc]);
++            let op = m.i32(139);
++            let first = m.call(b, load, vec![op, h, x]);
++            if write {
++                m.call(other, writes, vec![x, y]);
++            }
++            if back_edge {
++                let tail = m.new_block();
++                m.terminate(join, Term::CondBr(c, then, tail));
++                m.terminate(tail, Term::Ret);
++                // The next turn sees this store before it reaches the join.
++                m.call(then, writes, vec![y, x]);
++            }
++            let at = if different_offset { y } else { x };
++            let second = m.call(join, load, vec![op, h, at]);
++            m.call(join, writes, vec![first, second]);
++            m.optimise(DOM_LOADS);
++            assert_eq!(
++                stores(&m, join),
++                [vec![first, if same { first } else { second }]]
++            );
++        }
++    }
++
++    #[test]
++    fn a_read_marked_pure_is_reused_past_a_store_on_a_branch() {
++        for marked in [true, false] {
++            let Diamond {
++                k:
++                    Kit {
++                        mut m,
++                        b,
++                        reads,
++                        writes,
++                        ..
++                    },
++                other,
++                join,
++                x,
++                y,
++                ..
++            } = diamond();
++            let first = m.call(b, reads, vec![x, y]);
++            m.call(other, writes, vec![x, y]);
++            let second = m.call(join, reads, vec![x, y]);
++            let elsewhere = m.call(join, reads, vec![y, x]);
++            if marked {
++                for v in [first, second, elsewhere] {
++                    m.mark_pure(v);
++                }
++            }
++            m.call(join, writes, vec![first, second]);
++            m.call(join, writes, vec![first, elsewhere]);
++            m.optimise(REUSE | LOADS | DOM_LOADS);
++            assert_eq!(
++                stores(&m, join),
++                [
++                    vec![first, if marked { first } else { second }],
++                    vec![first, elsewhere]
++                ]
++            );
++            m.write();
++        }
++    }
++
+     #[test]
+     fn a_size_query_is_not_reused() {
+         let Diamond {
 diff --git a/crates/victory-shader/src/emit/intersect.rs b/crates/victory-shader/src/emit/intersect.rs
 index cabbe71..af1328a 100644
 --- a/crates/victory-shader/src/emit/intersect.rs
@@ -5237,10 +5945,20 @@ index 72693cd..f8a4ccb 100644
  fn a_structure_that_returns_triangle_ids_is_refused_by_name() {
      // Triangle return mode 0 (bit 24 of dword 3 clear): the last two
 diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
-index 63325ee..b59a758 100644
+index 63325ee..e0128b3 100644
 --- a/crates/victory-shader/src/emit/lower.rs
 +++ b/crates/victory-shader/src/emit/lower.rs
-@@ -612,6 +612,8 @@ enum MaskData {
+@@ -464,6 +464,9 @@ struct Lower<'a> {
+     edges: HashMap<(usize, usize), usize>,
+     /// Per IR block: a `done` export is behind every lane entering it.
+     exported: Vec<bool>,
++    /// Edges (from, to) into a kill block turned into a discard (`super::kill_continue`): no
++    /// longer edges in the DXIL, so joins take nothing from them.
++    killed: std::collections::HashSet<(usize, usize)>,
+     /// Reverse-postorder index per IR block.
+     rpo: Vec<usize>,
+     /// DXIL block each IR block ends in (guarded stores split blocks).
+@@ -612,6 +615,8 @@ enum MaskData {
  
  /// What a value holding a lane mask read as a number stops with.
  pub(super) const LANE_MASK: Why = "a lane mask read as data";
@@ -5249,7 +5967,7 @@ index 63325ee..b59a758 100644
  /// A mask with lanes outside EXEC where it is written, read as a number where the lanes that
  /// run that block are not all of the wave.
  pub(super) const MASK_ELSEWHERE: Why = "a lane mask holding lanes elsewhere read as data";
-@@ -1759,6 +1761,12 @@ thread_local! {
+@@ -1759,6 +1764,12 @@ thread_local! {
      pub(super) static TEST_F16_MODE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
  }
  
@@ -5262,7 +5980,54 @@ index 63325ee..b59a758 100644
  /// `VICTORY_CS_DERIVATIVES=1`: a compute program's samples with an implicit
  /// level (`image_sample`, `image_sample_b`; 1842 in the title, nearly all
  /// in the ray-tracing material resolves and the deferred apply passes) take
-@@ -5295,7 +5303,7 @@ impl<'a> Lower<'a> {
+@@ -2416,6 +2427,7 @@ impl<'a> Lower<'a> {
+             strides: HashMap::new(),
+             edges: HashMap::new(),
+             exported: vec![false; p.blocks.len()],
++            killed: Default::default(),
+             rpo: vec![usize::MAX; p.blocks.len()],
+             tail: vec![None; p.blocks.len()],
+             writes_uavs,
+@@ -3214,6 +3226,26 @@ impl<'a> Lower<'a> {
+         })
+     }
+ 
++    /// Whether the branch from `b` to `to` kills the lanes taking it (`super::kill_continue`): a
++    /// pixel program's block that only ends the program, with no export on the way. The console's
++    /// kill block sets EXEC back and signals the end with a null export: scalar ALU and
++    /// program-control instructions and null exports are allowed, nothing that stores, sends a
++    /// message or exports data.
++    fn kill_end(&self, b: usize, to: usize) -> bool {
++        let block = &self.x.p.blocks[to];
++        let quiet = |i: usize, inst: &crate::ir::Inst| match self.exports.get(&(to, i)) {
++            Some(e) => e.target == Target::Null,
++            None => {
++                matches!(inst.fields, Fields::Sop { .. } | Fields::Sopp { .. })
++                    && !inst.name().contains("sendmsg")
++            }
++        };
++        self.s.pixel
++            && matches!(self.x.st.exits[to], LaneExit::End)
++            && block.insts.iter().enumerate().all(|(i, inst)| quiet(i, inst))
++            && !self.exported_out(b)
++    }
++
+     fn exported_out(&self, b: usize) -> bool {
+         self.exported[b] || self.has_done_export(b)
+     }
+@@ -3954,6 +3986,11 @@ impl<'a> Lower<'a> {
+             139,
+             &[directory, at, iu, both, align],
+         );
++        // Only the host's copies ahead of a submission change the directory:
++        // an entry reads the same all through a dispatch, whatever the
++        // program stores (the note below, for one, which else parts every
++        // lookup from the one before it).
++        self.s.m.mark_pure(entry);
+         let (copy, start) = (self.s.m.extract(c, entry, 0), self.s.m.extract(c, entry, 1));
+         let (number, start) = (self.as_int(copy), self.as_int(start));
+         let mask = k(self, !MEMORY_READ_ONLY);
+@@ -5295,7 +5332,7 @@ impl<'a> Lower<'a> {
                  Ok(self.lane_bit(at, lo, Some(hi)))
              }
              Atom::Opaque(_) => Err("an opaque lane mask"),
@@ -5271,7 +6036,7 @@ index 63325ee..b59a758 100644
          }
      }
  
-@@ -6134,6 +6142,26 @@ impl<'a> Lower<'a> {
+@@ -6134,6 +6171,26 @@ impl<'a> Lower<'a> {
          r.unwrap_or(x)
      }
  
@@ -5298,7 +6063,7 @@ index 63325ee..b59a758 100644
      /// `x` in the first lane of this host wave where `guard` holds, and whether it has such a
      /// lane: the console reads the first lane of EXEC, and a lane that got here with EXEC clear
      /// (a guard, not a branch) is not one. With none, `x` of the wave's first lane here.
-@@ -11210,7 +11238,17 @@ impl<'a> Lower<'a> {
+@@ -11210,7 +11267,17 @@ impl<'a> Lower<'a> {
          if let Some(g) = guard
              && !mesh
          {
@@ -5317,8 +6082,66 @@ index 63325ee..b59a758 100644
                  return Err("a conditional export");
              }
              let t = self.s.m.bool(true);
+@@ -11599,6 +11666,37 @@ impl<'a> Lower<'a> {
+                 // A back edge is taken only below the iteration limit.
+                 let back =
+                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
++                // `super::kill_continue`: one side kills the lanes taking it; they are
++                // discarded and every lane goes on to the other side.
++                if super::kill_continue() {
++                    let side = [(taken, not_taken), (not_taken, taken)]
++                        .into_iter()
++                        .find(|&(dead, live)| {
++                            self.kill_end(b, dead) && !self.counters.contains_key(&live)
++                        });
++                    if let Some((dead, live)) = side {
++                        // A kill is per lane; in a block that branches wave-wide `cond` is the
++                        // wave's, with the sides in their first order.
++                        let own = if self.x.st.wide.contains(&b) {
++                            self.boolean(when, self.cur).map_err(|w| unsupported(offset, w))?
++                        } else {
++                            cond
++                        };
++                        let kill = if dead == taken {
++                            own
++                        } else {
++                            let t = self.s.m.bool(true);
++                            self.s.m.bin(self.cur, Bin::Xor, own, t)
++                        };
++                        self.killed.insert((b, dead));
++                        self.s
++                            .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
++                        self.enter_loop(b, live, self.cur);
++                        let to = self.block[live].expect("reachable");
++                        self.s.m.terminate(self.cur, Term::Br(to));
++                        return Ok(());
++                    }
++                }
+                 // (No `xor` of a compare: a loop exit testing one hung the
+                 // AMD driver.)
+                 let cond = if back(self, taken) {
+@@ -11739,6 +11837,9 @@ impl<'a> Lower<'a> {
+             let mut incoming = Vec::new();
+             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
+                 let Some(qb) = self.tail[q] else { continue };
++                if self.killed.contains(&(q, b)) {
++                    continue;
++                }
+                 let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
+                 let x = self.boolean(args[n], qb).map_err(|w| unsupported(offset, w))?;
+                 incoming.push((x, qb));
+@@ -11788,6 +11889,9 @@ impl<'a> Lower<'a> {
+             let mut incoming = Vec::new();
+             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
+                 let Some(qb) = self.tail[q] else { continue };
++                if self.killed.contains(&(q, b)) {
++                    continue;
++                }
+                 let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
+                 let arg = phi.args[n];
+                 if self.read_phis.contains(&phi.value) && !self.vals.contains_key(&arg) {
 diff --git a/crates/victory-shader/src/emit/mod.rs b/crates/victory-shader/src/emit/mod.rs
-index 26265a1..a59b502 100644
+index 26265a1..a2918c6 100644
 --- a/crates/victory-shader/src/emit/mod.rs
 +++ b/crates/victory-shader/src/emit/mod.rs
 @@ -138,7 +138,7 @@ use crate::{ShaderError, io, ir, resource, structure};
@@ -5330,7 +6153,37 @@ index 26265a1..a59b502 100644
  pub use rect::rect_list_gs;
  pub use shader::{
      MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-@@ -233,6 +233,23 @@ pub fn bvh_page_reuse() -> bool {
+@@ -149,6 +149,29 @@ pub use shader::{
+ /// The loop limit without an override: 2^20.
+ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
+ 
++/// Whether a pixel lane the console kills keeps running (`VICTORY_KILL_CONTINUE=1`; off unless
++/// set). A lane branch whose one side ends the program with no export (a kill: the console clears
++/// the lane's EXEC bit and jumps to `s_endpgm`) becomes a discard of the lanes that take it and a
++/// branch of every lane to the other side. On the console those lanes stay in their quad as
++/// helpers, so the quad reads after the kill see values they computed; leaving the program instead
++/// left the registers to what earlier waves had in them, which the quad reads spread as lines and
++/// dots on frosted glass. From kyle41313's change in lobomfz/VIctory-xmem (3a056013). Part of the
++/// translation: the shader cache keys on it.
++pub fn kill_continue() -> bool {
++    #[cfg(test)]
++    if let Some(on) = TEST_KILL_CONTINUE.get() {
++        return on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_KILL_CONTINUE").is_some_and(|v| v == "1"))
++}
++
++#[cfg(test)]
++std::thread_local! {
++    /// A test's choice for [`kill_continue`], for its thread only.
++    pub(crate) static TEST_KILL_CONTINUE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
++}
++
+ /// The iteration count after which a translated loop is left, per lane and
+ /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
+ ///
+@@ -233,6 +256,23 @@ pub fn bvh_page_reuse() -> bool {
      *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_PAGE_REUSE").is_none_or(|v| v != "0"))
  }
  
@@ -5354,7 +6207,26 @@ index 26265a1..a59b502 100644
  /// The f32 denormal mode a translation declares (DXIL's `fp32-denorm-mode`
  /// on the entry), `VICTORY_F32_DENORM`: unset, none (DXIL's "any": the
  /// driver picks, as before); `ftz` flushes them, as the console does (every
-@@ -465,7 +482,22 @@ pub struct UserData {
+@@ -273,7 +313,7 @@ fn zero_mip_loads() -> bool {
+ /// is exact, so the switch is for telling a translator fault from a
+ /// clean-up fault, and for measuring what the clean-up is worth.
+ /// `VICTORY_SHADER_OPT`:
+-/// - unset: every pass but the last one below (63).
++/// - unset: every pass but 64 (191).
+ /// - `0`: none (the module as the lowering made it).
+ /// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
+ ///   and identities, 4 one instruction for one value, 8 what a branch taken
+@@ -281,7 +321,8 @@ fn zero_mip_loads() -> bool {
+ ///   32 a first-lane read of two host waves without the round that asks
+ ///   which half has a lane (where every lane has one).
+ ///   64 the dwords of one console load read by one call for every four
+-///   (not on unless asked: `127` is every pass with it).
++///   (not on unless asked: `255` is every pass with it), 128 one raw read
++///   of a read-only view for one place in the blocks below it.
+ ///
+ /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
+ /// does).
+@@ -465,7 +506,22 @@ pub struct UserData {
  /// numbers they compute (`lower::with_mask_ops_on_numbers`), and only such
  /// a program: with that on for every program, 69 compute programs that
  /// already translated came out changed (`CS_RaytracingResolve`, ...).
@@ -5377,6 +6249,166 @@ index 26265a1..a59b502 100644
      match translate_plain(container) {
          Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
              lower::with_first_half_pairs(|| translate_plain(container))
+@@ -1245,12 +1301,12 @@ mod tests {
+     #[test]
+     fn the_clean_up_switch_parses_or_runs_every_pass() {
+         let (all, usual) = (super::bitcode::opt::ALL, super::bitcode::opt::DEFAULT);
+-        assert_eq!(usual, 63, "the passes of the builds before the wide loads");
++        assert_eq!(usual, 191, "every pass but the wide loads");
+         assert_eq!(parse_shader_opt(None), usual);
+         assert_eq!(parse_shader_opt(Some("0")), 0);
+         assert_eq!(parse_shader_opt(Some(" 1 ")), 1);
+         assert_eq!(parse_shader_opt(Some("0x1")), 1);
+-        assert_eq!(parse_shader_opt(Some("127")), all);
++        assert_eq!(parse_shader_opt(Some("255")), all);
+         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
+         assert_eq!(parse_shader_opt(Some("on")), usual);
+     }
+@@ -1973,25 +2029,10 @@ mod tests {
+     #[test]
+     #[cfg(windows)]
+     fn quad_neighbours_at_a_triangles_edge_are_read() {
+-        use super::host::{Draw, Host, Root};
+-        use windows::Win32::Graphics::Direct3D12::{
+-            D3D12_SHADER_VISIBILITY_MESH, D3D12_SHADER_VISIBILITY_PIXEL,
+-        };
+-        let _one = super::valu_tests::ONE_AT_A_TIME
+-            .lock()
+-            .unwrap_or_else(|e| e.into_inner());
+-        // v2, v3: position x, y (input address: POS_X and POS_Y after the
+-        // two perspective barycentrics).
+-        let swizzle = |dst: u32, src: u32, pattern: u32| {
+-            [
+-                0xD800_0000 | 0x35 << 18 | 0x8000 | pattern,
+-                dst << 24 | src,
+-            ]
+-        };
+         let mut words = vec![0xBEFC_0380u32]; // s_mov_b32 m0, 0
+-        words.extend(swizzle(4, 2, 0xB1)); // lanes 1 0 3 2
+-        words.extend(swizzle(5, 3, 0x4E)); // lanes 2 3 0 1
+-        words.extend(swizzle(6, 2, 0xA0)); // lanes 0 0 2 2
++        words.extend(ds_swizzle(4, 2, 0xB1)); // lanes 1 0 3 2
++        words.extend(ds_swizzle(5, 3, 0x4E)); // lanes 2 3 0 1
++        words.extend(ds_swizzle(6, 2, 0xA0)); // lanes 0 0 2 2
+         words.extend([
+             0x0808_0504,  // v_sub_f32 v4, v4, v2
+             0x080A_0705,  // v_sub_f32 v5, v5, v3
+@@ -2001,7 +2042,82 @@ mod tests {
+             0xBF81_0000,
+         ]);
+         let _ = 6;
+-        let mut native = emit_native(&words, 1 << 1 | 1 << 8 | 1 << 9);
++        draw_quad_differences(&words, 1.3, 1.0, |label, lit| {
++            assert!((20..240).contains(&lit.len()), "{label}: {} texels lit", lit.len());
++        });
++    }
++
++    /// A pixel the console kills stays in its quad as a helper (`VICTORY_KILL_CONTINUE=1`): the
++    /// glass programs' screen-door kill, then quad reads of a value made after it. Pixels at x < 1
++    /// are killed; their right-hand neighbours read their 2x across the quad, which is there only
++    /// if the killed lanes ran on.
++    #[test]
++    #[cfg(windows)]
++    fn a_killed_pixel_stays_in_its_quad() {
++        let mut words = vec![
++            0xBE92_037Eu32, // s_mov_b32 s18, exec_lo (the live mask)
++            0xBEFE_097E,    // s_wqm_b32 exec_lo, exec_lo
++            0xBE96_037E,    // s_mov_b32 s22, exec_lo
++            0x7C28_04F2,    // v_cmpx_gt_f32 exec_lo, 1.0, v2 (x < 1: killed)
++            0x8A12_7E12,    // s_andn2_b32 s18, s18, exec_lo
++            0xBF84_0010,    // s_cbranch_scc0 kill (no lane left)
++            0xBE94_0912,    // s_wqm_b32 s20, s18
++            0x877E_1416,    // s_and_b32 exec_lo, s22, s20
++            0xBEFC_0380,    // s_mov_b32 m0, 0
++            0x060E_0502,    // v_add_f32 v7, v2, v2
++        ];
++        words.extend(ds_swizzle(4, 7, 0xB1)); // lanes 1 0 3 2
++        words.extend(ds_swizzle(5, 3, 0x4E)); // lanes 2 3 0 1
++        words.extend(ds_swizzle(6, 2, 0xA0)); // lanes 0 0 2 2
++        words.extend([
++            0x0808_0F04, // v_sub_f32 v4, v4, v7
++            0x080A_0705, // v_sub_f32 v5, v5, v3
++            0x080C_0506, // v_sub_f32 v6, v6, v2
++            0xF800_180F,
++            0x0302_0504, // exp mrt0 v4, v5, v2, v3 done vm
++            0xBF81_0000, // s_endpgm
++            // kill:
++            0x877E_127E, // s_and_b32 exec_lo, exec_lo, s18
++            0xBEFE_0312, // s_mov_b32 exec_lo, s18
++            0xF800_1890,
++            0x0000_0000, // exp null off, off, off, off done vm
++            0xBF81_0000, // s_endpgm
++        ]);
++        TEST_KILL_CONTINUE.set(Some(true));
++        draw_quad_differences(&words, 4.0, 2.0, |label, lit| {
++            assert!(lit.iter().all(|(n, _)| n % 16 != 0), "{label}: a killed texel was written");
++            assert_eq!(lit.len(), 16 * 15, "{label}: texels lit");
++        });
++        TEST_KILL_CONTINUE.set(None);
++    }
++
++    /// `ds_swizzle_b32 v<dst>, v<src>` across each quad by `pattern`.
++    fn ds_swizzle(dst: u32, src: u32, pattern: u32) -> [u32; 2] {
++        [
++            0xD800_0000 | 0x35 << 18 | 0x8000 | pattern,
++            dst << 24 | src,
++        ]
++    }
++
++    /// Draws a triangle of `reach` with the pixel program `words` (v2, v3: position x, y; input
++    /// address: POS_X and POS_Y after the two perspective barycentrics) on every host there is.
++    /// The texels written are for `check` and show the differences across their quads: `step` in
++    /// x and 1 in y.
++    #[cfg(windows)]
++    fn draw_quad_differences(
++        words: &[u32],
++        reach: f32,
++        step: f32,
++        check: impl Fn(&str, &[(usize, &[f32; 4])]),
++    ) {
++        use super::host::{Draw, Host, Root};
++        use windows::Win32::Graphics::Direct3D12::{
++            D3D12_SHADER_VISIBILITY_MESH, D3D12_SHADER_VISIBILITY_PIXEL,
++        };
++        let _one = super::valu_tests::ONE_AT_A_TIME
++            .lock()
++            .unwrap_or_else(|e| e.into_inner());
++        let mut native = emit_native(words, 1 << 1 | 1 << 8 | 1 << 9);
+         native.vgprs = 8;
+         let out = SigElement {
+             name: "SV_Target".into(),
+@@ -2040,7 +2156,7 @@ mod tests {
+             let mut v = super::validator::Validator::load(Some(&path)).unwrap();
+             v.validate(&mut ps.dxil.clone()).unwrap();
+         }
+-        let ms = triangle_mesh_to(TRIANGLE, 1.3).unwrap();
++        let ms = triangle_mesh_to(TRIANGLE, reach).unwrap();
+         for (label, warp) in [("hardware", false), ("warp", true)] {
+             let Ok(host) = Host::new(warp) else {
+                 continue;
+@@ -2071,11 +2187,11 @@ mod tests {
+                 )
+                 .unwrap_or_else(|e| panic!("{label}: draw: {e}"));
+             let lit: Vec<(usize, &[f32; 4])> = texels.iter().enumerate().filter(|t| t.1[2] != 0.0).collect();
+-            assert!((20..240).contains(&lit.len()), "{label}: {} texels lit", lit.len());
++            check(label, &lit);
+             let bad: Vec<_> = lit
+                 .iter()
+                 .filter(|(n, t)| {
+-                    let x = if n % 2 == 0 { 1.0 } else { -1.0 };
++                    let x = if n % 2 == 0 { step } else { -step };
+                     let y = if n / 16 % 2 == 0 { 1.0 } else { -1.0 };
+                     (t[0], t[1]) != (x, y)
+                 })
+@@ -2408,7 +2524,7 @@ mod tests {
+     /// (`VICTORY_SHADER_OPT` with 64) a call for every four: also where a
+     /// call's four dwords lie across the view's end (the dwords out of it
+     /// are 0, the others are read). On the software adapter only: run the
+-    /// test once plain and once with `VICTORY_SHADER_OPT=127`.
++    /// test once plain and once with `VICTORY_SHADER_OPT=255`.
+     #[test]
+     #[cfg(windows)]
+     fn scalar_buffer_loads_read_the_same_dwords_one_call_or_four() {
 diff --git a/crates/victory-shader/src/emit/valu.rs b/crates/victory-shader/src/emit/valu.rs
 index 12fa0c8..bef361c 100644
 --- a/crates/victory-shader/src/emit/valu.rs
@@ -5391,20 +6423,29 @@ index 12fa0c8..bef361c 100644
              self.read_lane(x, src)
          };
 diff --git a/crates/victory-shader/src/lib.rs b/crates/victory-shader/src/lib.rs
-index cbd4f99..3b8016a 100644
+index cbd4f99..8475553 100644
 --- a/crates/victory-shader/src/lib.rs
 +++ b/crates/victory-shader/src/lib.rs
-@@ -26,7 +26,7 @@ pub mod structure;
+@@ -6,6 +6,8 @@
+ //! (compiler options) and the zlib-compressed GFX10 code. The bitcode may use
+ //! console-only intrinsics, so the GFX10 code is translated in general.
+ 
++#[cfg(all(test, target_env = "msvc"))]
++mod agility_test;
+ pub mod bvh;
+ pub mod dxbc;
+ pub mod dxil;
+@@ -26,7 +28,7 @@ pub mod structure;
  /// translated before is kept across the rebuild. `victory shaders`
  /// translates again what an earlier build of the translator cached and says
  /// how many came out different: if any did, the bump was due.
 -pub const TRANSLATOR_VERSION: u32 = 11;
-+pub const TRANSLATOR_VERSION: u32 = 12;
++pub const TRANSLATOR_VERSION: u32 = 13;
  
  pub use dxbc::{Container, FourCC, Part};
  pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
 diff --git a/crates/victory-shader/src/structure.rs b/crates/victory-shader/src/structure.rs
-index 719805d..89eb70b 100644
+index 719805d..2ccca57 100644
 --- a/crates/victory-shader/src/structure.rs
 +++ b/crates/victory-shader/src/structure.rs
 @@ -13,8 +13,10 @@
@@ -5479,7 +6520,7 @@ index 719805d..89eb70b 100644
          })
      }
  
-@@ -1219,7 +1245,20 @@ impl<'a> Lanes<'a> {
+@@ -1219,7 +1245,22 @@ impl<'a> Lanes<'a> {
                              self.active.insert(k.0);
                          }
                      }
@@ -5489,10 +6530,12 @@ index 719805d..89eb70b 100644
 +                        // ones), which `s_wqm` widens again: a lane whose own
 +                        // bit is clear goes on with its quad (a helper that
 +                        // computes what the quad reads), so "no lane is set" is
-+                        // not its own bit's answer.
++                        // not its own bit's answer. (With `kill_continue` its
++                        // own bit discards it and it goes on as a helper.)
 +                        if let Some((k, _)) = r.dst
 +                            && self.quad_sources.contains(&k.0)
 +                            && LIVE_QUADS.get()
++                            && !crate::emit::kill_continue()
 +                        {
 +                            let born = self.born(k.0);
 +                            let q = self.b.atom(Atom::Quad(k.0), born);
@@ -5501,7 +6544,7 @@ index 719805d..89eb70b 100644
                          self.scc_lane.insert(scc, m);
                      }
                  }
-@@ -1685,6 +1724,39 @@ mod tests {
+@@ -1685,6 +1726,39 @@ mod tests {
          assert_eq!(s.masks.get(&mask), Some(&Bool::FALSE));
      }
  
@@ -5543,10 +6586,10 @@ index 719805d..89eb70b 100644
          let p = build(
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..0bcca13
+index 0000000..b75a7f0
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,97 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -5630,6 +6673,10 @@ index 0000000..0bcca13
 +    # the room (214447). The game's freed memory is let go first (victory-hle xmem.rs), none was in
 +    # these runs; nothing outside the prologue has been tried.
 +    VICTORY_INPLACE           = '2'
++    # Light the game packs with compute shaders is read where it lies and not through a copy: 76
++    # copies a frame gone, about 100 fewer barriers, 72 MB of copy buffers (play-20261203-022057
++    # against 022803, the same 22 fps). Pictures right in the bar, the cell and at the window (024831).
++    VICTORY_ALIAS_CAST        = '1'
 +    # No light added by the stand-in for the traced indirect light (play.ps1 sets 0.8), only its
 +    # bounds on missed reflections, glass and haze. Swapped every 20 s through the prologue's
 +    # cutscene (play-20261202-005820): at 0.8 the rooms filled with a bright haze and lamp-lit

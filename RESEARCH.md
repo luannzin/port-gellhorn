@@ -1070,7 +1070,39 @@ other part of the difference is fewer kept windows of the game's memory (3,080 a
 run to run.
 
 **Compiler settings.** Run 233357 (the plain release build) 21.5 to 22.0 frames a second, the submit thread 34.8 ms;
-run 234037 (the same for this processor only, `target-cpu=native`) 21.8 to 22.3 and 34.9 ms: the same.
+run 234037 (the same for this processor only, `target-cpu=native`) 21.8 to 22.3 and 34.9 ms: the same. A build from a
+recorded run (profile-guided, for this processor, 45 minutes to make) against the plain one right after it, runs 012843
+and 013537: 21.1 to 22.1 against 21.1 to 21.9 frames a second, the submit thread at 33 to 40 ms in both. The time is in
+waiting for memory and in Windows and the driver, which a compiler does not shorten (my reading, not measured).
+
+**The tests that draw were skipped on Windows 10.** Its own Direct3D 12 stops at shader model 6.5, so a test program
+found no device and passed without testing anything. Test programs now load the runtime `victory.exe` loads
+(`victory-shader/src/agility_test.rs`: the two exports, told to the linker in the object file). On the RX 7600 and on
+Windows' software device 332 tests of the translator and 636 of the graphics part pass, none fails. The first thing
+they found was a mistake of mine: the port of kyle41313's change for killed pixels (VIctory-xmem 3a056013) passed while
+skipped, and wrote killed pixels on the card, as this patch has a rule of its own for killed pixels. With the new switch
+on, that rule now stands aside.
+
+**Textures read in place through another format (2026-12-03, `VICTORY_ALIAS_CAST=1`, now in the script).** The game
+writes a texture in one format and reads it in another of the same size. Each was a texture of its own here, kept
+equal with copies. Where Direct3D allows the pair (the list of castable formats a texture is made with), both now look
+at one texture. The counters of the cell, the measuring build, three runs of one hour with the same shaders:
+
+| Run | Alias cast | Frames a second | Submit thread | Copies a frame | Barriers a frame | Card's own memory |
+|---|---|---|---|---|---|---|
+| 022057 | on | 22.45 | 36.8 ms | 0 | 565 to 581 | 5,779 MB |
+| 022803 | off | 22.09 | 36.6 ms | 76 | 671 | 5,974 MB |
+| 023555 | on | 21.88 | 38.4 ms | 0 | 565 to 581 | 5,834 MB |
+
+The frame is the same within what runs differ. The work that is gone is real: with every command timed the card's
+frame was 55.6 and 55.1 ms (232518, the older shaders) and is 52.6 and 52.5 ms (021111, with this and the new
+shaders), so the two together are 2.5 ms, of which the copies were 1.7. The pictures (024831) are right in the bar,
+the cell and the window.
+
+**The lines on the cell's window.** Straight bright and dark lines crossed the window in the pictures of 2026-12-02. They
+are gone since the BC7 fix. The only other change of that night to a texture's contents, uploads that leave out what the
+card has drawn, happens three times in a run, so I take it to be BC7. I did not go back to prove it. `VICTORY_KILL_CONTINUE=1`, tried for the same lines, shows no
+difference and stays off.
 
 **Clothes that come late.** In the picture run of the evening before, Lucia wears the prison suit in the bar of the
 opening scene; in run 235944, at the same line, the grey hoodie that belongs there. I read the suit as the model
@@ -1127,6 +1159,7 @@ each has a place where it may gain.
 | `VICTORY_TARGET_BARRIERS=1` | Swapped every 8 s in the cell (run 001343, 17 pairs): about 47 ms a frame either way | The card waits on targets more than on its own work, for example in a scene with many lamps |
 | `VICTORY_LANE_CORE=1` again | Swapped every 8 s in the cell (run 003055, 16 pairs): 46.1 ms a frame off, 46.6 on | Other programs take the submit thread's core, or a processor with fewer cores |
 | A build for this processor only (`target-cpu=native`) | 34.9 for 34.8 ms of the submit thread | Someone builds for their own PC; a ready-made package has to run on every PC |
+| A build from a recorded run (profile-guided) | 21.1 to 22.1 for 21.1 to 21.9 frames a second (runs 012843, 013537), 45 minutes to build | The submit thread's own work is the limit, for example in a cutscene with a recording of that |
 | Copies into textures seen through other formats (`VICTORY_PLACED_COPIED`, VIctory-xmem 914276d6, 685 lines) | Read, not tried: the print on the prison suit is there without it | Prints, tattoos or jersey numbers are missing somewhere |
 | Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
