@@ -198,6 +198,10 @@ pub fn variables(own: &str, overlay: &str, measured_card: bool, threads: usize) 
     if get(own, "quality") == Some("console") {
         out.remove("VICTORY_TITLE_QUALITY");
     }
+    // Its larger picture needs that room. Measured: 1.1 frames a second with it, 10.2 to 11.1 without.
+    if console(own) == "series-x" {
+        out.remove("VICTORY_CARD_WINDOWS_MB");
+    }
     out
 }
 
@@ -268,6 +272,8 @@ pub mod tests {
         for name in ["VICTORY_INPLACE", "VICTORY_POOL_SMALL", "VICTORY_KBM_GTA", "VICTORY_TITLE_QUALITY"] {
             assert!(!there.contains_key(name), "{name}");
         }
+        assert!(here.contains_key("VICTORY_CARD_WINDOWS_MB"));
+        assert!(!variables("console=series-x\n", "", true, 28).contains_key("VICTORY_CARD_WINDOWS_MB"));
         // More threads than measured: the measured counts.
         assert_eq!(variables("", "", true, 64)["VICTORY_THIN_THREADS"], "20");
     }

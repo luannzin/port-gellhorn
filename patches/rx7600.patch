@@ -6803,10 +6803,10 @@ index 719805d..2ccca57 100644
          let p = build(
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..b75a7f0
+index 0000000..5b80ab8
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,102 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -6835,6 +6835,7 @@ index 0000000..b75a7f0
 +# 19.2 in one (play-20261202-200618, 202338 and 201158). -Build diag has the measuring switches.
 +param(
 +    [ValidateSet('diag', 'release')][string]$Build = 'release',
++    [ValidateSet('series-s', 'series-x')][string]$Console = 'series-s',
 +    [hashtable]$More = @{}
 +)
 +$pc = @{
@@ -6901,6 +6902,10 @@ index 0000000..b75a7f0
 +    # office and the cell block. F7 raises it while playing where a place is too dark.
 +    VICTORY_AMBIENT           = 'bounds'
 +}
++# Series X with -Fsr4K quality draws 2560x1440 for 3840x2160, and its targets need the room of the
++# game's memory on the card: 1.1 fps in the first room with it (play-20261203-104137, 8,285 of
++# 7,151 MB of the card), 10.2 to 11.1 without (play-20261203-110053, 7,009 MB).
++if ($Console -eq 'series-x') { $pc.VICTORY_CARD_WINDOWS_MB = '0' }
 +foreach ($k in $More.Keys) { $pc[$k] = $More[$k] }
-+& (Join-Path $PSScriptRoot 'play.ps1') -Console series-s -Build $Build -More $pc @args
++& (Join-Path $PSScriptRoot 'play.ps1') -Console $Console -Build $Build -More $pc @args
 +exit $LASTEXITCODE

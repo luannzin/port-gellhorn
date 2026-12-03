@@ -48,6 +48,7 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it |
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
 | Launcher, English and Portuguese | [Version 0.1.0](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
+| Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room |
 | 30 frames a second rendered | Open | Not reached on this PC |
 | The open world and the story after the prologue | Not tested | The measurements stop at the first room |
 
@@ -128,6 +129,30 @@ The texture pool is at 3,072 MB because at 2,048 MB the cutscene's cast freezes 
 The room's view changes what a frame costs: the same spot gave 2,300 to 6,300 draws a frame
 between runs. Read a difference under about a tenth as nothing. That is why the row with the data
 shaders is slower than the one above it: the card got lighter, and the scene got heavier.
+
+### Drawn at 1440p, shown in 4K
+
+The Lab of [PortWatch](https://portwatch-vi.xyz/) tests every port the same way: 2560x1440 drawn, 3840x2160 shown, FSR
+on Quality, no frame generation. Here that is the Series X profile. The first room, the measuring build, 2026-12-03:
+
+| Run | Card's memory in use | Frames a second |
+|---|---|---|
+| With the script's 1 GB of the game's memory on the card (play-20261203-104137) | 8,285 of 7,151 MB | 1.1 |
+| Without it, the texture pool at 2,048 MB (play-20261203-105251) | 6,628 of 7,259 MB | 10.4 to 10.8 |
+| Without it, the pool at 3,072 MB as always (play-20261203-110053) | 7,009 of 7,259 MB | **10.2 to 11.1** |
+
+With more on the card than fits, each frame waits for memory to be moved. The larger picture needs 1.8 GB more than
+the Series S one, so the script and the launcher now leave that 1 GB off the card with Series X. The card is 99 %
+busy. Four times the pixels of 1280x720 cost about twice the time.
+
+```powershell
+.\scripts\play-rx7600.ps1 -Console series-x -Fsr4K quality -More @{ VICTORY_FSR_FRAMEGEN = '0' } -Exe 'D:\...\game_scarlett_master.exe' -Log
+```
+
+In the launcher it is the page Video: Series X, FSR on Quality, frame generation off. Version 0.1.0 does not have the
+change yet, so on an RX 7600 it shows the first row. Other cards never had that 1 GB on them.
+
+### Other projects
 
 For scale, what other projects report for themselves. The Series X profile is heavier than mine, and
 every one of these processors is much faster:
@@ -279,7 +304,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Sixty-three files of ReVIctory changed or added, 3,423 lines added and 606 taken out, with
+Sixty-three files of ReVIctory changed or added, 3,428 lines added and 606 taken out, with
 ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and

@@ -1177,6 +1177,44 @@ What gave way to ReVIctory's own version of the same thing: the BC7 fix, `VICTOR
 Two of the night's other finds, not read yet: ReVIctory's pull request 22 (memory, frame pacing and measuring for AMD
 cards) and what MiniVI merged between its numbers 341 and 372.
 
+### Drawn at 1440p, shown in 4K (2026-12-03)
+
+PortWatch's Lab asks for 2560x1440 drawn, 3840x2160 shown, FSR on Quality and no frame generation. That is ReVIctory's
+Series X profile with `-Fsr4K quality`, which nothing here had ever run. Four runs, the diag build, none of them with
+pipelines warmed for this profile:
+
+| Run | What differs | Card's memory in use | First room |
+|---|---|---|---|
+| 103002 | The menu keys did nothing | | Never left the front end: says nothing |
+| 104137 | The preset as it is | 8,285 of 7,151 MB | 1.1 frames a second |
+| 105251 | `VICTORY_CARD_WINDOWS_MB=0`, texture pool 2,048 MB | 6,628 of 7,259 MB | 10.4 to 10.8 |
+| 110053 | `VICTORY_CARD_WINDOWS_MB=0`, texture pool 3,072 MB | 7,009 of 7,259 MB | 10.2 to 11.1 |
+
+- 103002: `cargo test --profile diag -p victory` had replaced `target\diag\victory.exe` with one without
+  `--features diagnostics`, so `VICTORY_KEYS` was not read. Build with the feature again after such a test.
+- 104137 looked like "Series X is hopeless here". The card's ledger says otherwise: 7,226 MB of our own against
+  4,994 MB with Series S (run 022057). Render targets 1,819 for 757 MB, textures that shaders write 774 for 311,
+  depth 380 for 175, texture blocks 2,144 for 1,792. Without the 1,012 MB of windows it fits.
+- Three pictures of 104137 were looked at, at half size: one in the bar, two at the cell's window. The cast, the
+  clothes and the light at the window are right. The hoodie's cloth in the bar is coarse, which fits a card without
+  room for its textures, and the dark corner beside the window has the known specks. Not compared side by side with a
+  Series S picture, and no picture yet of a run that fits. The detail levels are the preset's, one step under the
+  console's.
+- Card 99 % busy at 90 to 97 ms a frame, against 44 to 46 ms with Series S in the same room.
+- Commit in 110053: 20,958 MB, of which the card's own 7,003, the PC's memory the card uses 5,539 and the rest 8,416.
+
+Not tried yet: a warm for this profile, FSR Balanced and Performance (not the Lab's rule), `VICTORY_POOL_SMALL` blocks
+of 16 MB, the cutscene's cast at this setting in a picture run with the memory fixed.
+
+### Read on 2026-12-03, afternoon
+
+MiniVI merged four changes for PCs with little RAM or a busy submit thread:
+[383](https://github.com/Androtim/MiniVI/pull/383) (unchanged 256-byte blocks are not copied again, after VIctory-lap
+0388407), [384](https://github.com/Androtim/MiniVI/pull/384) (cold pages of the game given back to Windows when RAM runs
+low, after LinkoArts and Leila), [386](https://github.com/Androtim/MiniVI/pull/386) (smaller spare pools up to 18 GB of
+RAM) and [388](https://github.com/Androtim/MiniVI/pull/388) (fewer locks per draw on the recording threads). Only 383
+has been read line by line. Nothing is ported yet.
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
@@ -1199,6 +1237,7 @@ each has a place where it may gain.
 | A build from a recorded run (profile-guided) | 21.1 to 22.1 for 21.1 to 21.9 frames a second (runs 012843, 013537), 45 minutes to build | The submit thread's own work is the limit, for example in a cutscene with a recording of that |
 | `VICTORY_GUARD_HOT=60` with card buffers from 64 KB, 1 GB of them | Together 19.9 and 21.5 frames a second (runs 030407, the PC busy, and 031727) for 22.0 without (031047) | Alone, `VICTORY_GUARD_HOT=60` cut the page faults from 245 to 185 a frame: worth a run without the buffers |
 | Copies into textures seen through other formats (`VICTORY_PLACED_COPIED`, VIctory-xmem 914276d6, 685 lines) | Read, not tried: the print on the prison suit is there without it | Prints, tattoos or jersey numbers are missing somewhere |
+| Unchanged 256-byte blocks not copied again (MiniVI 383) | Read, not ported: with `VICTORY_INPLACE=2` the copies it filters are 2.7 to 3.1 MB a frame in the cell (022057), 3.1 to 3.6 ms over all threads | A place where "title buffers in the PC's memory" or "windows outside buffers" in the log copy much more, or a run without `VICTORY_INPLACE` |
 | Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
 ## 10. Sources
