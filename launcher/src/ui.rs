@@ -261,12 +261,6 @@ impl App {
         }
     }
 
-    fn set_overlay(&mut self, key: &str, value: &str) {
-        if let Err(e) = self.overlay.set(key, value) {
-            self.note = Some(Err(e.to_string()));
-        }
-    }
-
     /// A setting of the launcher that is a step done.
     fn done(&mut self, key: &str) {
         self.set(key, "1");
@@ -522,7 +516,7 @@ impl App {
         ui.add_space(8.0);
     }
 
-    /// What the pages with one hero and no place of their own for it have to say.
+    /// What went wrong with the last job, and the note, on the pages that have no other place for them.
     fn said(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.failed.clone() {
             section(ui, &t("That did not work."), |ui| {
@@ -936,13 +930,7 @@ impl App {
             });
         }
         section(ui, &t("How it starts"), |ui| {
-            row(ui, soft(t("Intro movie")), |ui| {
-                let on = self.own.is("skip_intro", "1");
-                let all = [(false, t("show")), (true, t("skip"))];
-                if let Some(v) = look::choice(ui, &t("Intro movie"), on, &all) {
-                    self.set("skip_intro", if v { "1" } else { "0" });
-                }
-            });
+            self.own_row(ui, l("Intro movie"), "skip_intro", "0", &[("0", l("show")), ("1", l("skip"))]);
             row(ui, soft(t("Picture")), |ui| {
                 ui.label(mono(self.picture_in_words()));
             });
@@ -1094,10 +1082,13 @@ impl App {
         let usual = settings::shared_default(key).unwrap_or_default();
         let now = self.overlay.get(key).unwrap_or(usual).to_owned();
         if let Some(v) = setting(ui, name, &now, live, all) {
-            if win::running("victory.exe").is_empty() {
-                self.set_overlay(key, v);
+            let done = if win::running("victory.exe").is_empty() {
+                self.overlay.set(key, v).map_err(|e| e.to_string())
             } else {
-                self.note = Some(Err(t("Close the game first.")));
+                Err(t("Close the game first."))
+            };
+            if let Err(e) = done {
+                self.note = Some(Err(e));
             }
         }
     }
@@ -1445,10 +1436,9 @@ fn short(path: &std::path::Path) -> String {
 fn setting(ui: &mut Ui, name: &str, now: &str, live: bool, all: &[(&'static str, &str)]) -> Option<&'static str> {
     let name = t(name);
     let all: Vec<(&'static str, String)> = all.iter().map(|(v, s)| (*v, t(s))).collect();
-    let current = all.iter().map(|(v, _)| *v).find(|v| *v == now).unwrap_or("");
     let mut picked = None;
     row(ui, soft(&name), |ui| {
-        picked = look::choice(ui, &name, current, &all);
+        picked = look::choice(ui, &name, now, &all);
         if live {
             ui.add_space(8.0);
             look::key(ui, "F1", &t("also changes while you play"));
