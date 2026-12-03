@@ -15,7 +15,7 @@ from there.
 |---|---|---|
 | Your PC | Shows what the game needs and what your PC has. Changes nothing | A moment |
 | Game | You show where your copy is (`game_scarlett_master.exe`, version 1.0.2.1). It is only read | A moment |
-| Build | Gets the engine's source code and builds `victory.exe` on your PC | 6 minutes on the test PC with 8 threads, longer when tools are missing |
+| Engine | Downloads the ready-made engine, `victory.exe`, and checks it. Or builds it on your PC from its source code, if you prefer that | Minutes. Building: 6 minutes on the test PC with 8 threads, longer when tools are missing |
 | Shaders | The game's small drawing programs are translated for Windows | 6 minutes on the test PC |
 | First play | Slow, and that is normal. Play 5 to 10 minutes, then close the game | Up to you |
 | Warm up | The card's driver prepares what the game used, so the next play does not stutter | Minutes |
@@ -27,8 +27,8 @@ The test PC has an RX 7600, a processor with 28 threads and 16 GB of memory. A s
 - **Play.** What is ready, how much memory is free, and the button. The window closes while you play, because the game
   needs the memory. A small process without a window stays, backs up your saves before and after, and opens the
   launcher again when the game ends.
-- **Video.** Screen, detail, upscaler, frame generation, frame limit. A gold dot means the menu in the game (F1) can
-  change it too while you play.
+- **Video.** Screen, detail, upscaler, frame generation, frame limit. Those with F1 beside them can also be changed
+  while you play, in the menu that F1 opens.
 - **Controls.** Which key does what. Keys cannot be changed yet.
 - **Saves.** Backups before and after each play, backups with a name, restore, undo, and zips in and out. No save
   states: Windows cannot store and rebuild a running program.
@@ -43,15 +43,25 @@ Nothing moves when Windows' animations are off.
 
 | What | From | How it is checked |
 |---|---|---|
+| The ready-made engine | This repository's release of the same version | The owner's Ed25519 signature on a list with the version, and the size and SHA-256 of the zip and of every file in it |
+| A newer launcher | This repository's releases | The owner's Ed25519 signature, size, SHA-256, newer versions only |
+
+Only when the engine is built on your PC:
+
+| What | From | How it is checked |
+|---|---|---|
 | ReVIctory's source code | `github.com/ReTerryDavis/ReVIctory`, one fixed commit | The commit's id is a fingerprint of all that is in it |
 | Rust libraries for the build | crates.io, fetched by cargo | `Cargo.lock` has the SHA-256 of each (`--locked`) |
 | The Rust version the source names, only when missing | rust-lang.org, fetched by rustup | rustup's own SHA-256 list |
-| D3D12 Agility SDK 1.621.0 | Microsoft, nuget.org | Fixed SHA-256 of the two DLLs, then Microsoft's signature |
+| D3D12 Agility SDK 1.621.0 | Microsoft, nuget.org | Fixed SHA-256 of the two DLLs |
 | Git, Rust, Visual Studio Build Tools, only when missing | Microsoft's winget, in its own window, when you press Install | winget's own checks; it asks you first |
-| A newer launcher | This repository's releases | The owner's Ed25519 key, size, SHA-256, newer versions only |
 
-AMD's upscaler and frame generation files are part of ReVIctory's source. AMD's signature on them is checked. The button
-for AMD's drivers opens AMD's page in your browser.
+Either way, Microsoft's and AMD's DLLs must carry their signatures, the new engine must answer before it is used, and
+the one before is kept: Updates has a button that goes back to it. The button for AMD's drivers opens AMD's page in your
+browser.
+
+A launcher without the owner's key in it (see "Make a release") cannot check a signature. It looks for no updates and
+no ready-made engine, and builds the engine on your PC.
 
 It never searches for, links to or downloads game files. It does not run as administrator, changes no Windows setting,
 loads no other people's DLLs and sends nothing. The game gets a short list of environment variables and not all of
@@ -105,11 +115,13 @@ To look at the pages without touching anything of yours, give it another folder 
 port-gellhorn.exe --home C:\some\empty\folder
 ```
 
-A debug build also has `--shots FOLDER`: it saves a picture of each page in both languages and closes.
+A debug build also has `--shots FOLDER`: it saves a picture of each page in both languages and closes. `--narrow` takes
+them in the smallest window, `--with-key` with the ready-made engine as it is once the owner's key is there. How the
+pages should look is in `DESIGN.md`.
 
 ## Make a release
 
-For the owner. Until step 1 is done, the launcher looks for no updates.
+For the owner. Until step 1 is done, the launcher looks for no updates and no ready-made engine.
 
 1. Once: make the key pair, on your own PC, outside the repository. Keep `gellhorn-key.pem` safe and never upload it.
    Without it, no launcher that is out there accepts an update any more.
@@ -131,11 +143,26 @@ For the owner. Until step 1 is done, the launcher looks for no updates.
 
 4. Compare the SHA-256 in it with the file you get when you download `port-gellhorn.exe`, and check that with
    `gh attestation verify`.
-5. Replace `update.txt` in the draft, add `update.sig`, publish.
+5. Build the engine from the same commit, without your Windows account's name in it, and pack it:
+
+   ```powershell
+   cd base
+   $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=."; cargo build --locked --release -p victory
+   cd ..
+   .\launcher\package.ps1 -Release .\base\target\release
+   openssl pkeyutl -sign -rawin -inkey gellhorn-key.pem -in launcher\target\package\engine-manifest.txt -out launcher\target\package\engine-manifest.sig
+   ```
+
+   `package.ps1` stops when `base\` is not the pinned commit with exactly this repository's patch on it, when the
+   program is older than its source, or when a DLL lacks its maker's signature.
+6. Replace `update.txt` in the draft. Add `update.sig` and the five files of `launcher\target\package`: the engine, its
+   source, `engine-manifest.txt`, `engine-manifest.sig`, `SHA256SUMS-engine.txt`. Publish. The launcher looks for the
+   engine only on the release of its own version, so both must be there together.
 
 ## License and thanks
 
-GPL-3.0-or-later, as the engine. The look, the updater and the release workflow follow
-[Deskline](https://github.com/luannzin/deskline) by the same owner. The engine is
-[ReVIctory](https://github.com/ReTerryDavis/ReVIctory) by its authors. Typefaces: Inter and Geist Mono, under the SIL
-Open Font License (`assets\fonts`).
+GPL-3.0-or-later, as the engine. The updater and the release workflow follow
+[Deskline](https://github.com/luannzin/deskline), the look follows [echo](https://useecho.dev), both by the same owner.
+Every picture is drawn by the program; nothing of Rockstar's or of the game is in it. The engine is
+[ReVIctory](https://github.com/ReTerryDavis/ReVIctory) by its authors. Typefaces: Instrument Serif, Inter and Geist
+Mono, under the SIL Open Font License (`assets\fonts`).

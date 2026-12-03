@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Align, Context, Layout, Ui, ViewportCommand};
 
-use crate::engine::{self, Engine, Status, Tool};
+use crate::engine::{self, Status, Tool};
 use crate::i18n::{self, l, num, span, t, tenth, tf};
 use crate::look::{self, Picture, fault, mono, muted, prose, row, section, soft, strong};
 use crate::pc::{self, Pc, State};
@@ -64,7 +64,7 @@ enum Step {
 const STEPS: [(Step, &str); LAMPS] = [
     (Step::Pc, l("Your PC")),
     (Step::Game, l("Game")),
-    (Step::Engine, l("Build")),
+    (Step::Engine, l("Engine")),
     (Step::Shaders, l("Shaders")),
     (Step::FirstPlay, l("First play")),
     (Step::Warm, l("Warm up")),
@@ -89,9 +89,18 @@ fn next_step(own: &str, game: bool, engine: bool, cache: Option<&Cache>) -> Step
 /// A long job.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum What {
+    /// The engine, ready-made.
+    Get,
+    /// The engine, from its source code.
     Build,
     Shaders,
     Warm,
+}
+
+/// Whether there can be a ready-made engine: it is taken only when the owner signed it. (For pictures of it:
+/// `--with-key`, in debug builds.)
+fn ready_made() -> bool {
+    update::on() || cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--with-key")
 }
 
 /// What a file was picked for.
@@ -114,6 +123,8 @@ pub struct App {
     pc: Pc,
     game_problem: Option<String>,
     engine: Status,
+    /// How the player gets the engine: `Get` or `Build`.
+    way: What,
     tools: Option<[Tool; 3]>,
     cache: Option<Cache>,
     checking: bool,
@@ -163,6 +174,7 @@ impl App {
             updates: update::watch(&dirs, move || repaint.request_repaint()),
             game_problem: None,
             engine: Status::Missing,
+            way: if ready_made() { What::Get } else { What::Build },
             tools: None,
             cache: None,
             checking: false,
@@ -295,16 +307,17 @@ impl App {
         let used = self.cache.as_ref().is_some_and(|c| c.used_total > 0);
         let work = work::start(
             move || repaint.request_repaint_after(Duration::from_millis(100)),
-            move |job| match (what, engine::ENGINE) {
-                (What::Build, Engine::Local) => {
+            move |job| match what {
+                What::Get => engine::fetch(&dirs, job),
+                What::Build => {
                     let path = |i: usize| tools.as_ref().and_then(|t| t[i].path.clone());
                     let (Some(git), Some(cargo)) = (path(0), path(1)) else {
                         return Err(t("Install the missing tools first."));
                     };
                     engine::build(&dirs, &git, &cargo, copy.as_deref(), job)
                 }
-                (What::Shaders, _) => play::shaders(&dirs, &own, &pc, job),
-                (What::Warm, _) => play::warm(&dirs, &own, &pc, used, job),
+                What::Shaders => play::shaders(&dirs, &own, &pc, job),
+                What::Warm => play::warm(&dirs, &own, &pc, used, job),
             },
         );
         self.work = Some((what, work));
@@ -360,13 +373,13 @@ impl App {
             match end {
                 Ok(()) => {
                     match what {
-                        What::Build => {}
+                        What::Get | What::Build => {}
                         What::Shaders => self.set("shaders", "1"),
                         What::Warm => self.set("warmed", "1"),
                     }
                     self.refresh();
                     // Nothing to ask between the two.
-                    if what == What::Build && self.step == Step::Shaders {
+                    if what == self.way && self.step == Step::Shaders {
                         self.start(What::Shaders, None, ctx);
                     } else {
                         self.check(ctx);
@@ -501,11 +514,11 @@ impl App {
     }
 
     fn note(&self, ui: &mut Ui) {
-        match &self.note {
+        look::announce(&match &self.note {
             Some(Ok(text)) => ui.label(strong(text)),
             Some(Err(text)) => ui.label(fault(text)),
             None => return,
-        };
+        });
         ui.add_space(8.0);
     }
 
@@ -513,12 +526,13 @@ impl App {
     fn said(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.failed.clone() {
             section(ui, &t("That did not work."), |ui| {
-                ui.add(egui::Label::new(mono(failed)).wrap());
-                ui.label(prose(t("Try it once more: what is done stays done. If it fails again, the log says more.")));
+                look::announce(&ui.add(egui::Label::new(mono(failed)).wrap()));
+                ui.label(prose(t("Try it once more: what is done stays done.")));
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if look::button(ui, true, t("Open the whole log")).clicked() {
-                        win::open(engine::log(&self.dirs));
+                    let log = engine::log(&self.dirs);
+                    if log.is_file() && look::button(ui, true, t("Open the whole log")).clicked() {
+                        win::open(log);
                     }
                     self.report_button(ui);
                 });
@@ -552,7 +566,8 @@ impl App {
             look::meter(ui, (state.total > 0).then(|| state.done as f32 / state.total as f32));
             look::line(ui, muted(tf("{} so far", &[&span(state.seconds())])), |ui| {
                 if state.total > 0 {
-                    let size = |n: u64| if state.title.contains("SDK") { format!("{} MB", n >> 20) } else { num(n) };
+                    let download = state.title.starts_with("Get ");
+                    let size = |n: u64| if download { format!("{} MB", n >> 20) } else { num(n) };
                     ui.label(mono(tf("{} of {}", &[&size(state.done), &size(state.total)])));
                 }
                 if let Some(left) = state.left() {
@@ -564,6 +579,7 @@ impl App {
                 ui.add_space(8.0);
             }
             ui.label(muted(match what {
+                What::Get => t("If you close this, the download starts over next time."),
                 What::Build => t("You can close this. What is done stays done."),
                 _ => t("You can close this. It goes on where it stopped."),
             }));
@@ -601,7 +617,7 @@ impl App {
 
     fn welcome(&mut self, ui: &mut Ui) {
         let lede = t(
-            "This gets your PC ready to run your own copy of the game, then starts it. The first time takes about an hour, most of it waiting.",
+            "This gets your PC ready to run your own copy of the game, then starts it. The first time takes half an hour or more, most of it waiting.",
         );
         self.hero(ui, &t("Greetings from Port Gellhorn"), &lede, |app, ui| {
             if look::primary(ui, true, t("Start")).clicked() {
@@ -614,7 +630,7 @@ impl App {
                     "There are no game files here, and nothing here gets them for you. You show it the folder you have. It only reads that folder.",
                 ),
                 l(
-                    "The engine, the program that runs the game, is made on this PC from public source code. Every download is checked before it is used.",
+                    "The engine, the program that runs the game, is free software with public source code. Every download is checked before it is used.",
                 ),
                 l("Nothing is sent anywhere. There is no account and nobody counts anything."),
                 l("You can close this at any time. It goes on where it stopped."),
@@ -689,18 +705,45 @@ impl App {
         });
     }
 
+    /// The tools for making the engine here are all there.
+    fn can_make(&self) -> bool {
+        self.tools.as_ref().is_some_and(|all| all.iter().all(|t| t.path.is_some()))
+    }
+
+    /// The switch between the two ways to get the engine, where there are two.
+    fn other_way(&mut self, ui: &mut Ui) {
+        let (other, text) = match self.way {
+            What::Get => (What::Build, t("Make it on this PC instead")),
+            _ => (What::Get, t("Get the ready-made one instead")),
+        };
+        if ready_made() && look::quiet(ui, true, text).clicked() {
+            self.way = other;
+        }
+    }
+
     fn get_engine(&mut self, ui: &mut Ui) {
-        let tools = self.tools.clone();
-        let have_all = tools.as_ref().is_some_and(|all| all.iter().all(|t| t.path.is_some()));
+        let make = self.way == What::Build;
         let disk = pc::gb(self.pc.disk_free) >= pc::DISK_GB;
-        let lede = t(
-            "The engine is the program that runs the game on Windows. It is made on this PC from source code at one fixed version, with this project's changes. Three free tools are needed for that.",
-        );
-        self.hero(ui, &t("Make the engine"), &lede, |app, ui| {
-            if look::primary(ui, have_all && disk, t("Make the engine")).clicked() {
-                app.start(What::Build, None, ui.ctx());
+        let (title, lede) = if make {
+            (
+                t("Make the engine"),
+                t(
+                    "The engine is the program that runs the game on Windows. It is made on this PC from source code at one fixed version, with this project's changes. Three free tools are needed for that.",
+                ),
+            )
+        } else {
+            (
+                t("Get the engine"),
+                t(
+                    "The engine is the program that runs the game on Windows. It comes ready-made from this project's page.",
+                ),
+            )
+        };
+        self.hero(ui, &title, &lede, |app, ui| {
+            if look::primary(ui, disk && (!make || app.can_make()), title.clone()).clicked() {
+                app.start(app.way, None, ui.ctx());
             }
-            if !have_all && look::button(ui, !app.checking, t("Check again")).clicked() {
+            if make && !app.can_make() && look::button(ui, !app.checking, t("Check again")).clicked() {
                 app.check(ui.ctx());
             }
         });
@@ -712,8 +755,31 @@ impl App {
             });
         }
         self.said(ui);
+        if make {
+            self.tools(ui);
+        }
+        section(ui, &t("What happens"), |ui| {
+            ui.label(prose(if make {
+                t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.")
+            } else {
+                t("It downloads one zip from github.com. The list of what is in it carries the owner's signature, and every file must be exactly as listed. Anything else is deleted. The shaders follow by themselves.")
+            }));
+            ui.add_space(8.0);
+            if make && self.can_make() {
+                ui.label(muted(t(
+                    "For when the source code is no longer online. The copy must hold the same fixed version.",
+                )));
+                if look::quiet(ui, disk, t("Use a copy of the source on this PC")).clicked() {
+                    self.pick(For::Source, ui.ctx());
+                }
+            }
+            self.other_way(ui);
+        });
+    }
+
+    fn tools(&mut self, ui: &mut Ui) {
         section(ui, &t("Tools"), |ui| {
-            let Some(tools) = tools else {
+            let Some(tools) = self.tools.clone() else {
                 ui.label(muted(t("Looking for the tools…")));
                 return;
             };
@@ -724,7 +790,7 @@ impl App {
                         ui.label(mono(t("there")));
                     }
                     None => {
-                        if look::button(ui, true, t("Install")).clicked()
+                        if look::of(look::button(ui, true, t("Install")), tool.name).clicked()
                             && let Err(e) = engine::install_tool(tool)
                         {
                             self.note = Some(Err(e.to_string()));
@@ -737,20 +803,8 @@ impl App {
                 }
                 look::hairline(ui);
             }
-            if !have_all {
+            if !self.can_make() {
                 ui.label(prose(t("Install opens a window with Microsoft's own installer (winget) and the line above. It asks you before it changes anything. It takes 5 to 30 minutes, depending on your connection.")));
-            }
-        });
-        section(ui, &t("What happens"), |ui| {
-            ui.label(prose(t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.")));
-            if have_all {
-                ui.add_space(8.0);
-                ui.label(muted(t(
-                    "For when the source code is no longer online. The copy must hold the same fixed version.",
-                )));
-                if look::quiet(ui, disk, t("Use a copy of the source on this PC")).clicked() {
-                    self.pick(For::Source, ui.ctx());
-                }
             }
         });
     }
@@ -1077,7 +1131,7 @@ impl App {
 
     fn controls_page(&mut self, ui: &mut Ui) {
         let lede = t(
-            "A gamepad works at the same time. The keys cannot be changed yet. The game shows the pictures of a gamepad.",
+            "A gamepad works beside keyboard and mouse. The keys cannot be changed yet, and the game's hints show a gamepad's buttons.",
         );
         self.hero(ui, &t("Controls"), &lede, |_, _| {});
         self.said(ui);
@@ -1185,9 +1239,10 @@ impl App {
         let size = num(backup.bytes.div_ceil(1024));
         ui.add_space(4.0);
         ui.add(egui::Label::new(name).truncate());
-        look::line(ui, mono(format!("{}  {size} KB", i18n::date(&backup.stamp))), |ui| {
+        let when = i18n::date(&backup.stamp);
+        look::line(ui, mono(format!("{when}  {size} KB")), |ui| {
             ui.spacing_mut().item_spacing.x = 24.0;
-            if look::quiet(ui, !locked, t("Delete")).clicked() {
+            if look::of(look::quiet(ui, !locked, t("Delete")), &when).clicked() {
                 match saves::delete(&self.dirs, backup) {
                     Ok(gone) => {
                         self.deleted = Some(gone);
@@ -1197,10 +1252,10 @@ impl App {
                     Err(e) => self.note = Some(Err(e)),
                 }
             }
-            if look::quiet(ui, true, t("Save as zip")).clicked() {
+            if look::of(look::quiet(ui, true, t("Save as zip")), &when).clicked() {
                 self.pick(For::Export(backup.clone()), ui.ctx());
             }
-            if look::quiet(ui, !locked, t("Restore")).clicked() {
+            if look::of(look::quiet(ui, !locked, t("Restore")), &when).clicked() {
                 let done = saves::restore(&self.dirs, backup);
                 self.say(done.map(|()| t("Restored. What was there before is kept as a backup.")));
             }
@@ -1223,7 +1278,7 @@ impl App {
                 let name = log.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let when = i18n::date(name.trim_start_matches("gellhorn-").trim_end_matches(".log"));
                 row(ui, soft(tf("Play of {}", &[&when])), |ui| {
-                    if look::quiet(ui, true, t("Open")).clicked() {
+                    if look::of(look::quiet(ui, true, t("Open")), &when).clicked() {
                         win::open(&log);
                     }
                 });
@@ -1282,22 +1337,29 @@ impl App {
             }
         });
         section(ui, &t("Engine"), |ui| {
-            row(ui, soft(t("Made")), |ui| {
-                ui.label(mono(i18n::date(&engine::made(&self.dirs).unwrap_or_default())));
+            row(ui, soft(t("In use since")), |ui| {
+                ui.label(mono(i18n::date(&engine::said(&self.dirs, "made"))));
+            });
+            row(ui, soft(t("It was made")), |ui| {
+                let package = engine::said(&self.dirs, "from") == "package";
+                ui.label(mono(if package { t("by this project") } else { t("on this PC") }));
             });
             ui.label(muted(t(match self.engine {
-                Status::Older => l("This launcher has newer changes for it. Make it again to get them."),
+                Status::Older => l("This launcher has a newer one."),
                 _ => l("It has all the changes of this launcher."),
             })));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                let enabled = !self.busy() && self.tools.is_some();
-                let pressed = match self.engine {
-                    Status::Older => look::primary(ui, enabled, t("Make the engine again")),
-                    _ => look::button(ui, enabled, t("Make the engine again")),
+                let make = self.way == What::Build;
+                let enabled = !self.busy() && (!make || self.can_make());
+                let pressed = match (self.engine, make) {
+                    (Status::Older, true) => look::primary(ui, enabled, t("Make the new engine")),
+                    (Status::Older, false) => look::primary(ui, enabled, t("Get the new engine")),
+                    (_, true) => look::button(ui, enabled, t("Make the engine again")),
+                    (_, false) => look::button(ui, enabled, t("Get the engine again")),
                 };
                 if pressed.clicked() {
-                    self.start(What::Build, None, ui.ctx());
+                    self.start(self.way, None, ui.ctx());
                 }
                 if engine::has_previous(&self.dirs)
                     && look::button(ui, !self.busy(), t("Go back to the one before")).clicked()
@@ -1307,7 +1369,11 @@ impl App {
                     self.check(ui.ctx());
                 }
             });
+            self.other_way(ui);
         });
+        if self.way == What::Build && !self.can_make() {
+            self.tools(ui);
+        }
         section(ui, &t("About"), |ui| {
             ui.label(prose(t("The only official download is github.com/luannzin/port-gellhorn/releases. Port Gellhorn never gives you the game. Any site, video or chat that offers it under this name is fake.")));
             ui.add_space(8.0);

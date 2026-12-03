@@ -56,6 +56,11 @@ pub fn save(
     }
 }
 
+/// Whether a file is the one it should be.
+pub fn is(path: &Path, size: u64, hash: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() == size) && sha256(path).is_ok_and(|h| h == hash)
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

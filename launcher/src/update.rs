@@ -1,5 +1,5 @@
 //! Updates of the launcher from this repository's GitHub releases. The launcher has the patch and the preset in it, so
-//! this is also how a newer port arrives: the engine is then built again.
+//! this is also how a newer port arrives: the engine of that version is then fetched, or built again.
 //!
 //! A release has three files for this: the program, `update.txt` (version, size, SHA-256, notes) and `update.sig`, the
 //! owner's Ed25519 signature of update.txt. HTTPS alone is not trusted. From Deskline's update.rs.
@@ -16,12 +16,12 @@ use crate::net;
 use crate::settings::{Dirs, get};
 use crate::work::first_line;
 
-/// THE OWNER'S PUBLIC KEY GOES HERE, 32 bytes. With zeros this build looks for no updates. The private half is never
-/// in the repository: launcher\README.md says how to make the pair and how to sign.
-const KEY: [u8; 32] = [0; 32];
+/// THE OWNER'S PUBLIC KEY GOES HERE, 32 bytes. With zeros this build looks for no updates and for no ready-made engine.
+/// The private half is never in the repository: launcher\README.md says how to make the pair and how to sign.
+pub const KEY: [u8; 32] = [0; 32];
 
 const LATEST: &str = "https://github.com/luannzin/port-gellhorn/releases/latest/download";
-const RELEASES: &str = "https://github.com/luannzin/port-gellhorn/releases/download";
+pub const RELEASES: &str = "https://github.com/luannzin/port-gellhorn/releases/download";
 const FILE: &str = "port-gellhorn.exe";
 /// Where an update moves the program it replaced (it may still be running).
 const OLD: &str = "port-gellhorn.old.exe";
@@ -81,13 +81,21 @@ fn look(downloads: &Path) -> Result<Option<Update>, String> {
     Ok(Some(update))
 }
 
-/// What a release says about itself, when the owner signed it and it is newer than `current`.
-fn signed(text: &[u8], signature: &[u8], key: &[u8; 32], current: &str) -> Result<Option<Update>, String> {
-    let bad = || t("The update is not signed by the owner. Nothing was installed.");
+fn bad() -> String {
+    t("This download is not signed by the owner. Nothing was installed.")
+}
+
+/// A text that the owner signed.
+pub fn checked<'a>(text: &'a [u8], signature: &[u8], key: &[u8; 32]) -> Result<&'a str, String> {
     let key = VerifyingKey::from_bytes(key).map_err(|_| bad())?;
     let signature = Signature::from_slice(signature).map_err(|_| bad())?;
     key.verify_strict(text, &signature).map_err(|_| bad())?;
-    let text = std::str::from_utf8(text).map_err(|_| bad())?;
+    std::str::from_utf8(text).map_err(|_| bad())
+}
+
+/// What a release says about itself, when the owner signed it and it is newer than `current`.
+fn signed(text: &[u8], signature: &[u8], key: &[u8; 32], current: &str) -> Result<Option<Update>, String> {
+    let text = checked(text, signature, key)?;
     let field = |key: &str| get(text, key).ok_or_else(bad);
     let update = Update {
         version: field("version")?.to_owned(),
@@ -111,8 +119,7 @@ fn newer(version: &str, current: &str) -> bool {
 
 /// The size and the hash of the download.
 fn check(update: &Update) -> Result<(), String> {
-    let size = std::fs::metadata(&update.file).map(|m| m.len()).unwrap_or(0);
-    if size == update.size && net::sha256(&update.file).is_ok_and(|h| h == update.sha256) {
+    if net::is(&update.file, update.size, &update.sha256) {
         return Ok(());
     }
     Err(tf("{} is not the file it should be. It was deleted.", &[FILE]))

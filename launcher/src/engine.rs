@@ -1,6 +1,7 @@
-//! Getting the engine, `victory.exe`. It is built on the player's PC: source at a fixed commit, this repository's patch,
-//! Microsoft's Agility SDK. Every step can be stopped, or cut off by a power loss, and is done again or skipped next
-//! time. What setup.ps1 does by hand.
+//! Getting the engine, `victory.exe`, in one of two ways. Ready-made: a package on this launcher's own release, taken
+//! only when the owner signed the list of what is in it. Or built on the player's PC, what setup.ps1 does by hand:
+//! source at a fixed commit, this repository's patch, Microsoft's Agility SDK. Every step can be stopped, or cut off by
+//! a power loss, and is done again or skipped next time.
 
 use std::fs;
 use std::io::Read;
@@ -11,19 +12,13 @@ use std::process::Command;
 use sha2::{Digest, Sha256};
 
 use crate::i18n::{l, t, tf};
-use crate::net;
+use crate::saves::{self, List};
 use crate::settings::{self, Dirs, get};
-use crate::win;
 use crate::work::{Job, clean, first_line};
+use crate::{net, update, win};
 
-/// Where the engine comes from. A ready, signed package would be a second line here; there is none.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Engine {
-    Local,
-}
-
-/// How this version of the launcher gets it.
-pub const ENGINE: Engine = Engine::Local;
+/// The ready-made engine on the release of this version. launcher\package.ps1 makes it.
+const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION"), "-win64.zip");
 
 const REPOSITORY: &str = "https://github.com/ReTerryDavis/ReVIctory";
 /// Git names a commit after what is in it, so this is also the check of the source.
@@ -48,7 +43,7 @@ fn patch() -> String {
     PATCH.replace("\r\n", "\n")
 }
 
-/// What an engine built by this launcher is made of.
+/// What an engine of this launcher is made of, whoever built it.
 fn recipe() -> String {
     format!("commit={COMMIT}\npatch={}\nagility={AGILITY}\n", net::hex(&Sha256::digest(patch())))
 }
@@ -75,10 +70,11 @@ pub fn status(dirs: &Dirs) -> Status {
     }
 }
 
-/// When the engine in use was installed, as `i18n::date` takes it.
-pub fn made(dirs: &Dirs) -> Option<String> {
-    let text = fs::read_to_string(dirs.engine().join("current").join("engine.txt")).ok()?;
-    get(&text, "made").map(str::to_owned)
+/// What is written down about the engine in use. `made`: when it was put in place, as `i18n::date` takes it. `from`:
+/// `package` or `here`.
+pub fn said(dirs: &Dirs, key: &str) -> String {
+    let text = fs::read_to_string(dirs.engine().join("current").join("engine.txt")).unwrap_or_default();
+    get(&text, key).unwrap_or_default().to_owned()
 }
 
 pub fn has_previous(dirs: &Dirs) -> bool {
@@ -148,6 +144,85 @@ fn io(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 
 pub fn log(dirs: &Dirs) -> PathBuf {
     dirs.own().join("build.log")
+}
+
+/// The ready-made engine, from this launcher's own release and from nowhere else.
+pub fn fetch(dirs: &Dirs, job: &Job) -> Result<(), String> {
+    job.title("Get the engine");
+    let at = |name: &str| format!("{}/v{}/{name}", update::RELEASES, env!("CARGO_PKG_VERSION"));
+    let text = net::read(&at("engine-manifest.txt"), 1 << 16)?;
+    let signature = net::read(&at("engine-manifest.sig"), 64)?;
+    let package = package(&text, &signature, &update::KEY)?;
+    let zip = dirs.own().join("downloads").join(PACKAGE);
+    let got = net::save(&at(PACKAGE), &zip, package.size, |done, _| {
+        job.progress(done, package.size);
+        job.stopped()
+    });
+    let done = got.and_then(|()| {
+        job.title("Put it in place");
+        unpack(&zip, &package, &dirs.engine().join("new"))?;
+        use_new(dirs, "package")
+    });
+    // It has done its job, or it is not what it should be.
+    let _ = fs::remove_file(&zip);
+    done
+}
+
+/// What the signed list says about the package.
+struct Package {
+    size: u64,
+    sha256: String,
+    files: List,
+}
+
+/// Only a list that the owner signed, and only one for this launcher: an older package, signed as well, is refused.
+fn package(text: &[u8], signature: &[u8], key: &[u8; 32]) -> Result<Package, String> {
+    let text = update::checked(text, signature, key)?;
+    let files = saves::written(text);
+    let ours = get(text, "version") == Some(env!("CARGO_PKG_VERSION"))
+        && recipe().lines().all(|want| text.lines().any(|line| line == want))
+        && files.contains_key("victory.exe")
+        && files.keys().all(|path| plain(path));
+    let size = get(text, "size").and_then(|n| n.parse().ok());
+    match (ours, size, get(text, "sha256")) {
+        (true, Some(size), Some(sha256)) => Ok(Package { size, sha256: sha256.to_owned(), files }),
+        _ => Err(t("This engine is not for this version of the launcher. Nothing was installed.")),
+    }
+}
+
+/// A path that can only be below the folder it is put in.
+fn plain(path: &str) -> bool {
+    path.split('/').all(|part| {
+        !part.is_empty()
+            && !part.ends_with('.')
+            && !saves::reserved(part)
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    })
+}
+
+/// The files of the list, no other ones, and each only when it is the one it should be.
+fn unpack(zip: &Path, package: &Package, to: &Path) -> Result<(), String> {
+    let wrong = |name: &str| tf("{} is not the file it should be. It was deleted.", &[name]);
+    let broken = |e: &dyn std::fmt::Display| tf("The download {} is broken: {}", &[PACKAGE, &e.to_string()]);
+    if !net::is(zip, package.size, &package.sha256) {
+        return Err(wrong(PACKAGE));
+    }
+    let mut zip = zip::ZipArchive::new(fs::File::open(zip).map_err(|e| broken(&e))?).map_err(|e| broken(&e))?;
+    if zip.len() != package.files.len() {
+        return Err(wrong(PACKAGE));
+    }
+    remove(to)?;
+    for (name, (size, hash)) in &package.files {
+        let mut bytes = Vec::new();
+        zip.by_name(name).map_err(|e| broken(&e))?.take(*size).read_to_end(&mut bytes).map_err(|e| broken(&e))?;
+        if net::hex(&Sha256::digest(&bytes)) != *hash {
+            return Err(wrong(name));
+        }
+        let target = to.join(name);
+        fs::create_dir_all(target.parent().unwrap_or(to)).map_err(io(&target))?;
+        fs::write(&target, bytes).map_err(io(&target))?;
+    }
+    Ok(())
 }
 
 /// Everything from nothing to an engine that answers. `copy`: a checkout on this PC to take the source from.
@@ -274,29 +349,38 @@ fn compile(dirs: &Dirs, cargo: &Path, job: &Job) -> Result<(), String> {
     job.run_shown(out, &log(dirs))
 }
 
-/// Puts the built engine into `engine\current`, and what was there into `engine\previous`. Only one that answers.
+/// Puts what was built here in place.
 fn install(dirs: &Dirs) -> Result<(), String> {
-    let (built, engine) = (dirs.source().join(r"target\release"), dirs.engine());
-    let [new, current, previous] = ["new", "current", "previous"].map(|n| engine.join(n));
+    let (built, new) = (dirs.source().join(r"target\release"), dirs.engine().join("new"));
     remove(&new)?;
     copy_files(&built.join("D3D12"), &new.join("D3D12"))?;
     copy_files(&dirs.source().join(FIDELITYFX), &new.join("fidelityfx"))?;
-    for file in fs::read_dir(new.join("fidelityfx")).map_err(io(&new))?.flatten().map(|f| f.path()) {
-        let dll = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
-        if dll && !win::signer(&file).is_some_and(|s| s.starts_with(AMD)) {
-            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            remove(&new)?;
-            return Err(tf("{} is not signed by {}. It was deleted.", &[&name, AMD]));
-        }
-    }
     let exe = new.join("victory.exe");
     fs::copy(built.join("victory.exe"), &exe).map_err(io(&exe))?;
-    let mut ask = clean(&exe, dirs);
+    use_new(dirs, "here")
+}
+
+/// Puts `engine\new` into `engine\current`, and what was there into `engine\previous`. Only one that answers, and only
+/// with DLLs that are signed by those who make them.
+fn use_new(dirs: &Dirs, from: &str) -> Result<(), String> {
+    let engine = dirs.engine();
+    let [new, current, previous] = ["new", "current", "previous"].map(|n| engine.join(n));
+    for (folder, maker) in [("D3D12", MICROSOFT), ("fidelityfx", AMD)] {
+        for file in fs::read_dir(new.join(folder)).map_err(io(&new))?.flatten().map(|f| f.path()) {
+            let dll = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
+            if dll && !win::signer(&file).is_some_and(|s| s.starts_with(maker)) {
+                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                remove(&new)?;
+                return Err(tf("{} is not signed by {}. It was deleted.", &[&name, maker]));
+            }
+        }
+    }
+    let mut ask = clean(&new.join("victory.exe"), dirs);
     ask.arg("--version");
     if !first_line(ask).is_some_and(|l| l.starts_with("victory")) {
         return Err(t("The new engine does not start. The old one stays."));
     }
-    let stamp = format!("{}made={}\n", recipe(), win::stamp());
+    let stamp = format!("{}made={}\nfrom={from}\n", recipe(), win::stamp());
     settings::write(&new.join("engine.txt"), &stamp).map_err(io(&new))?;
     remove(&previous)?;
     if current.exists() {
@@ -348,6 +432,7 @@ mod tests {
     use super::*;
     use crate::settings::tests::folder;
     use crate::work;
+    use ed25519_dalek::{Signer, SigningKey};
 
     /// The fake of examples\fake_victory.rs, which `cargo test` builds too. It plays git and cargo as well.
     fn fake() -> PathBuf {
@@ -368,9 +453,9 @@ mod tests {
         let dirs = Dirs { local: folder("engine") };
         let job = work::job(|| ()).1;
         let program = fake();
-        // What the source would bring. (No DLLs, so that no signature of AMD's is needed.)
+        // What the source would bring. (No DLLs, so that no signatures are needed.)
         let src = dirs.source();
-        files(&src, &[(r"bin\fidelityfx-2.4.0\LICENSE.txt", ""), (r"target\release\D3D12\D3D12Core.dll", "")]);
+        files(&src, &[(r"bin\fidelityfx-2.4.0\LICENSE.txt", ""), (r"target\release\D3D12\LICENSE.txt", "")]);
         fs::create_dir_all(dirs.own()).unwrap();
 
         // git fails: its own words come out, and nothing counts as done.
@@ -393,7 +478,7 @@ mod tests {
         install(&dirs).unwrap();
         assert_eq!(status(&dirs), Status::Ready);
         assert!(!has_previous(&dirs));
-        assert!(made(&dirs).is_some());
+        assert_eq!((said(&dirs, "made").len(), said(&dirs, "from").as_str()), (15, "here"));
 
         // An engine that does not answer never replaces one that does.
         fs::write(src.join(r"target\release\victory.exe"), "broken").unwrap();
@@ -409,6 +494,93 @@ mod tests {
         assert_eq!(status(&dirs), Status::Older);
         go_back(&dirs).unwrap();
         assert_eq!(status(&dirs), Status::Ready);
+        fs::remove_dir_all(dirs.local).unwrap();
+    }
+
+    #[test]
+    fn only_a_list_of_the_owners_for_this_launcher_counts() {
+        // A key only for this test.
+        let pair = SigningKey::from_bytes(&[9; 32]);
+        let key = pair.verifying_key().to_bytes();
+        let read = |text: &str| package(text.as_bytes(), &pair.sign(text.as_bytes()).to_bytes(), &key);
+        let good =
+            format!("version={}\n{}size=7\nsha256=ab\nfile cd 3 victory.exe\n", env!("CARGO_PKG_VERSION"), recipe());
+        let got = read(&good).unwrap();
+        assert_eq!((got.size, got.sha256.as_str(), got.files.len()), (7, "ab", 1));
+        for (old, new) in [
+            (env!("CARGO_PKG_VERSION"), "0.0.9"),
+            (COMMIT, "another"),
+            ("patch=", "patch=0"),
+            ("size=7", "size=seven"),
+            ("sha256=ab\n", ""),
+            ("victory.exe", "victory.txt"),
+        ] {
+            assert!(read(&good.replacen(old, new, 1)).is_err(), "{new}");
+        }
+        for path in ["../evil.dll", "D3D12/../../evil.dll", "C:/evil.dll", r"D3D12\evil.dll", "/evil.dll", "a//b"] {
+            assert!(read(&format!("{good}file cd 3 {path}\n")).is_err(), "{path}");
+        }
+        for path in ["D3D12/aux.dll", "a/b.", "a b", "evil.dll:stream", "é"] {
+            assert!(read(&format!("{good}file cd 3 {path}\n")).is_err(), "{path}");
+        }
+        // Signed by someone else, or changed after it was signed.
+        let other = SigningKey::from_bytes(&[8; 32]).sign(good.as_bytes()).to_bytes();
+        assert!(package(good.as_bytes(), &other, &key).is_err());
+        let signature = pair.sign(good.as_bytes()).to_bytes();
+        assert!(package(good.replace("cd", "ce").as_bytes(), &signature, &key).is_err());
+    }
+
+    #[test]
+    fn a_ready_made_engine_is_checked_and_put_in_place() {
+        use std::io::Write;
+        let dirs = Dirs { local: folder("package") };
+        let file = dirs.local.join("package.zip");
+        let exe = fs::read(fake()).unwrap();
+        let good: [(&str, &[u8]); 3] =
+            [("victory.exe", &exe), ("D3D12/LICENSE.txt", b"one"), ("fidelityfx/LICENSE.txt", b"two")];
+        let list = |entries: &[(&str, &[u8])]| -> List {
+            entries.iter().map(|(n, b)| (n.to_string(), (b.len() as u64, net::hex(&Sha256::digest(b))))).collect()
+        };
+        // What is in the zip, and what the list says is in it.
+        let get = |entries: &[(&str, &[u8])], files: List| {
+            let mut zip = zip::ZipWriter::new(fs::File::create(&file).unwrap());
+            for (name, bytes) in entries {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+            let (size, sha256) = (fs::metadata(&file).unwrap().len(), net::sha256(&file).unwrap());
+            let package = Package { size, sha256, files };
+            unpack(&file, &package, &dirs.engine().join("new")).and_then(|()| use_new(&dirs, "package"))
+        };
+        let with = |name: &'static str, bytes: &'static [u8]| [good.to_vec(), vec![(name, bytes)]].concat();
+
+        // One byte more, one file more, one file less.
+        let mut other = list(&good);
+        other.get_mut("victory.exe").unwrap().0 -= 1;
+        assert!(get(&good, other).is_err());
+        assert!(get(&with("evil.dll", b"x"), list(&good)).is_err());
+        assert!(get(&good, list(&with("missing.txt", b"x"))).is_err());
+        // All as the list says, but Microsoft or AMD did not sign it.
+        for name in ["D3D12/D3D12Core.dll", "fidelityfx/amd_fidelityfx_upscaler_dx12.dll"] {
+            let error = get(&with(name, b"x"), list(&with(name, b"x"))).unwrap_err();
+            assert!(error.contains(if name.starts_with('D') { MICROSOFT } else { AMD }), "{error}");
+        }
+        // It does not start.
+        let broken = [("victory.exe", &b"broken"[..]), good[1], good[2]];
+        assert!(get(&broken, list(&broken)).is_err());
+        // The zip is another one than the list is for.
+        let package = Package { size: fs::metadata(&file).unwrap().len(), sha256: "ab".into(), files: list(&good) };
+        assert!(unpack(&file, &package, &dirs.engine().join("new")).is_err());
+        assert_eq!(status(&dirs), Status::Missing);
+
+        get(&good, list(&good)).unwrap();
+        assert_eq!((status(&dirs), said(&dirs, "from").as_str()), (Status::Ready, "package"));
+        // A bad one later leaves it alone; a good one later keeps it for going back.
+        assert!(get(&broken, list(&broken)).is_err());
+        assert!(status(&dirs) == Status::Ready && !has_previous(&dirs));
+        get(&good, list(&good)).unwrap();
+        assert!(has_previous(&dirs));
         fs::remove_dir_all(dirs.local).unwrap();
     }
 
@@ -445,6 +617,22 @@ mod tests {
         fs::write(&package, "not a zip").unwrap();
         assert!(unpack_sdk(&package, &out, &[("a.dll", &good)], |_| true).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What package.ps1 made is what the launcher takes. The folder is in PACKAGE:
+    /// `cargo test -- --ignored what_package_ps1_made`.
+    #[test]
+    #[ignore = "needs a folder that package.ps1 made"]
+    fn what_package_ps1_made() {
+        let made = PathBuf::from(std::env::var_os("PACKAGE").unwrap());
+        let text = fs::read(made.join("engine-manifest.txt")).unwrap();
+        let pair = SigningKey::from_bytes(&[9; 32]);
+        let package = package(&text, &pair.sign(&text).to_bytes(), &pair.verifying_key().to_bytes()).unwrap();
+        let dirs = Dirs { local: folder("made") };
+        unpack(&made.join(PACKAGE), &package, &dirs.engine().join("new")).unwrap();
+        use_new(&dirs, "package").unwrap();
+        assert_eq!(status(&dirs), Status::Ready);
+        fs::remove_dir_all(dirs.local).unwrap();
     }
 
     /// The whole way for real, as on a player's PC: `cargo test -- --ignored --nocapture a_real_build`.

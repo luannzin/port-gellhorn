@@ -107,11 +107,12 @@ fn tail(path: &Path) -> Option<String> {
 fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
     let overlay = File::open(dirs.overlay_file());
     let mut out = format!(
-        "Port Gellhorn launcher {}\nEngine: {:?}, made {}\nWindows {}\nCard: {}, {} MB, driver {}\nProcessor: {}, {} \
+        "Port Gellhorn launcher {}\nEngine: {:?}, from {}, {}\nWindows {}\nCard: {}, {} MB, driver {}\nProcessor: {}, {} \
          threads\nMemory: {} MB, free {} MB\nPage file: {} MB\nFree disk: {} MB\nLast exit: {}\n\nSettings\n",
         env!("CARGO_PKG_VERSION"),
         engine::status(dirs),
-        engine::made(dirs).unwrap_or_default(),
+        engine::said(dirs, "from"),
+        engine::said(dirs, "made"),
         pc.windows,
         pc.card,
         pc.card_bytes >> 20,

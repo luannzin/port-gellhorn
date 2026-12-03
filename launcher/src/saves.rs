@@ -51,7 +51,7 @@ pub struct Backup {
 }
 
 /// What a folder holds: path below it, size, SHA-256.
-type List = BTreeMap<String, (u64, String)>;
+pub type List = BTreeMap<String, (u64, String)>;
 
 fn saves(dirs: &Dirs) -> PathBuf {
     dirs.title_data().join("saves")
@@ -159,7 +159,7 @@ fn read(dir: &Path) -> Option<Backup> {
 }
 
 /// The list inside `backup.txt`: lines of hash, size and path.
-fn written(text: &str) -> List {
+pub fn written(text: &str) -> List {
     let line = |l: &str| {
         let mut parts = l.strip_prefix("file ")?.splitn(3, ' ');
         let (hash, size, name) = (parts.next()?, parts.next()?, parts.next()?);
@@ -329,7 +329,7 @@ fn save_path(name: &str) -> Option<&str> {
 }
 
 /// Names that mean a device on Windows, whatever follows the dot.
-fn reserved(name: &str) -> bool {
+pub fn reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
     let numbered =
         |p: &str| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && n != "0" && n.as_bytes()[0].is_ascii_digit());

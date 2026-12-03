@@ -103,16 +103,16 @@ const LINES: &[(&str, &str)] = &[
     ("Before you start", "Antes de começar"),
     ("What it keeps", "O que ele guarda"),
     (
-        "This gets your PC ready to run your own copy of the game, then starts it. The first time takes about an hour, most of it waiting.",
-        "Isto prepara seu PC pra rodar a sua própria cópia do jogo e depois abre o jogo. A primeira vez leva mais ou menos uma hora, quase toda de espera.",
+        "This gets your PC ready to run your own copy of the game, then starts it. The first time takes half an hour or more, most of it waiting.",
+        "Isto prepara seu PC pra rodar a sua própria cópia do jogo e depois abre o jogo. A primeira vez leva meia hora ou mais, quase toda de espera.",
     ),
     (
         "There are no game files here, and nothing here gets them for you. You show it the folder you have. It only reads that folder.",
         "Não tem nenhum arquivo do jogo aqui, e nada aqui busca esses arquivos pra você. Você mostra a pasta que já tem. Ela só é lida.",
     ),
     (
-        "The engine, the program that runs the game, is made on this PC from public source code. Every download is checked before it is used.",
-        "O motor, o programa que roda o jogo, é feito neste PC a partir de código-fonte público. Tudo que é baixado é conferido antes de ser usado.",
+        "The engine, the program that runs the game, is free software with public source code. Every download is checked before it is used.",
+        "O motor, o programa que roda o jogo, é software livre com código-fonte público. Tudo que é baixado é conferido antes de ser usado.",
     ),
     (
         "Nothing is sent anywhere. There is no account and nobody counts anything.",
@@ -181,6 +181,21 @@ const LINES: &[(&str, &str)] = &[
     ("This is version {}. Only {} works.", "Esta é a versão {}. Só a {} funciona."),
     ("Pick the game folder first.", "Escolha a pasta do jogo primeiro."),
     // engine
+    ("Get the engine", "Baixar o motor"),
+    (
+        "The engine is the program that runs the game on Windows. It comes ready-made from this project's page.",
+        "O motor é o programa que roda o jogo no Windows. Ele vem pronto da página deste projeto.",
+    ),
+    (
+        "It downloads one zip from github.com. The list of what is in it carries the owner's signature, and every file must be exactly as listed. Anything else is deleted. The shaders follow by themselves.",
+        "Ele baixa um zip do github.com. A lista do que tem dentro leva a assinatura do dono, e cada arquivo precisa ser exatamente como está na lista. O resto é apagado. Os shaders vêm em seguida, sozinhos.",
+    ),
+    ("Make it on this PC instead", "Fazer neste PC em vez disso"),
+    ("Get the ready-made one instead", "Baixar o pronto em vez disso"),
+    (
+        "This engine is not for this version of the launcher. Nothing was installed.",
+        "Este motor não é pra esta versão do launcher. Nada foi instalado.",
+    ),
     ("Make the engine", "Fazer o motor"),
     (
         "The engine is the program that runs the game on Windows. It is made on this PC from source code at one fixed version, with this project's changes. Three free tools are needed for that.",
@@ -233,15 +248,16 @@ const LINES: &[(&str, &str)] = &[
     ("{} so far", "{} até agora"),
     ("{} of {}", "{} de {}"),
     ("about {} left", "faltam mais ou menos {}"),
+    (
+        "If you close this, the download starts over next time.",
+        "Se você fechar, o download começa de novo na próxima vez.",
+    ),
     ("You can close this. What is done stays done.", "Você pode fechar. O que está feito continua feito."),
     ("You can close this. It goes on where it stopped.", "Você pode fechar. Continua de onde parou."),
     ("Stop", "Parar"),
     ("Stopped.", "Parado."),
     ("That did not work.", "Não deu certo."),
-    (
-        "Try it once more: what is done stays done. If it fails again, the log says more.",
-        "Tente mais uma vez: o que está feito fica feito. Se falhar de novo, o registro diz mais.",
-    ),
+    ("Try it once more: what is done stays done.", "Tente mais uma vez: o que está feito continua feito."),
     ("Open the whole log", "Abrir o registro inteiro"),
     // shaders, first play, warm
     ("Translate shaders", "Traduzir os shaders"),
@@ -382,8 +398,8 @@ const LINES: &[(&str, &str)] = &[
     ("Keyboard only", "Só teclado"),
     ("Both", "Os dois"),
     (
-        "A gamepad works at the same time. The keys cannot be changed yet. The game shows the pictures of a gamepad.",
-        "Um controle funciona ao mesmo tempo. As teclas ainda não podem ser trocadas. O jogo mostra as imagens de um controle.",
+        "A gamepad works beside keyboard and mouse. The keys cannot be changed yet, and the game's hints show a gamepad's buttons.",
+        "Um controle funciona junto com teclado e mouse. As teclas ainda não podem ser trocadas, e as dicas do jogo mostram os botões de um controle.",
     ),
     (
         "F2, or the key left of 1, gives the mouse to the game. Esc and P give it back to Windows. The wheel does nothing.",
@@ -528,19 +544,22 @@ const LINES: &[(&str, &str)] = &[
         "Procura agora e a cada 6 horas. Uma versão nova só é aceita se o dono assinou.",
     ),
     (
-        "The update is not signed by the owner. Nothing was installed.",
-        "A atualização não é assinada pelo dono. Nada foi instalado.",
+        "This download is not signed by the owner. Nothing was installed.",
+        "Este download não é assinado pelo dono. Nada foi instalado.",
     ),
     ("The new version does not start. {} stays.", "A versão nova não abre. A {} continua."),
     ("Cannot replace {}: {}", "Não dá pra trocar {}: {}"),
     ("Engine", "Motor"),
-    ("Made", "Feito em"),
-    (
-        "This launcher has newer changes for it. Make it again to get them.",
-        "Este launcher tem mudanças mais novas pra ele. Faça de novo pra receber.",
-    ),
+    ("In use since", "Em uso desde"),
+    ("It was made", "Foi feito"),
+    ("by this project", "por este projeto"),
+    ("on this PC", "neste PC"),
+    ("This launcher has a newer one.", "Este launcher tem um mais novo."),
     ("It has all the changes of this launcher.", "Ele tem todas as mudanças deste launcher."),
+    ("Make the new engine", "Fazer o motor novo"),
+    ("Get the new engine", "Baixar o motor novo"),
     ("Make the engine again", "Fazer o motor de novo"),
+    ("Get the engine again", "Baixar o motor de novo"),
     ("Go back to the one before", "Voltar pro anterior"),
     ("About", "Sobre"),
     (

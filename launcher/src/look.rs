@@ -156,6 +156,11 @@ pub fn fault(text: impl Into<String>) -> RichText {
     RichText::new(text).color(FAULT).line_height(Some(22.0))
 }
 
+/// Has a screen reader say a text as soon as it is there.
+pub fn announce(r: &Response) {
+    r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+}
+
 /// One line of spaced capitals.
 fn caps(ui: &Ui, text: &str, color: Color32) -> Arc<Galley> {
     let mut format = TextFormat::simple(FontId::monospace(CAPS), color);
@@ -311,6 +316,15 @@ fn press(ui: &mut Ui, kind: Kind, enabled: bool, text: &str) -> Response {
     if r.has_focus() {
         focus_ring(ui, rect.expand2(if kind == Kind::Quiet { vec2(6.0, 0.0) } else { vec2(3.0, 3.0) }));
     }
+    r
+}
+
+/// Has a screen reader say what a button is for after its name, where several on a page have the same.
+pub fn of(r: Response, what: &str) -> Response {
+    r.ctx.accesskit_node_builder(r.id, |node| {
+        let name = node.label().unwrap_or_default().to_owned();
+        node.set_label(format!("{name}: {what}"));
+    });
     r
 }
 
@@ -671,6 +685,21 @@ pub fn column(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_reader_hears_more_than_is_drawn() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        ctx.enable_accesskit();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            of(quiet(ui, true, "Open"), "Monday");
+            announce(&ui.label("Done."));
+        });
+        let nodes = out.platform_output.accesskit_update.clone().unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Open: Monday")));
+        assert!(nodes.iter().any(|(_, n)| n.live() == Some(egui::accesskit::Live::Polite)));
+        out.drop_without_applying_deltas();
+    }
 
     /// A page longer than the window, and Tab again and again: what has the keyboard comes into the window.
     #[test]

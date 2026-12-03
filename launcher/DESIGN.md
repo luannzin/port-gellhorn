@@ -85,6 +85,14 @@ the next thing to do. A title's lines are about as long as each other.
 The smallest window is 480 by 420, which is also what a window of 960 is to a player who has zoomed in to 200 %. The bar
 wraps. Nothing scrolls sideways.
 
+## Without a mouse or without eyes
+
+Tab reaches everything that can be pressed, and the page scrolls to it. The ring around it is 2 wide, cream. Page Up and
+Page Down scroll. A screen reader gets titles as headings, choices as radio buttons with the name of their row, signs as
+words, and what a button is for where several on a page have the same name ("Restore: 2026-12-02 21:44"). What has just
+happened is said at once. Nothing is lost by pressing the wrong thing: what is deleted or restored has an undo, and
+ending the game asks first.
+
 ## The picture says something
 
 While the launcher gets ready, the sun goes down step by step, and one of six lamps on the pier is lit for each step
