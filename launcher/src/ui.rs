@@ -686,7 +686,7 @@ impl App {
             );
         }
         ui.add_space(16.0);
-        ui.label(prose(t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which takes some minutes. The shaders follow by themselves.")));
+        ui.label(prose(t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.")));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if look::primary(ui, have_all && disk, t("Make the engine")).clicked() {

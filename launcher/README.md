@@ -15,7 +15,7 @@ from there.
 |---|---|---|
 | Your PC | Shows what the game needs and what your PC has. Changes nothing | A moment |
 | Game | You show where your copy is (`game_scarlett_master.exe`, version 1.0.2.1). It is only read | A moment |
-| Build | Gets the engine's source code and builds `victory.exe` on your PC | Some minutes, longer when tools are missing |
+| Build | Gets the engine's source code and builds `victory.exe` on your PC | 6 minutes on the test PC with 8 threads, longer when tools are missing |
 | Shaders | The game's small drawing programs are translated for Windows | 6 minutes on the test PC |
 | First play | Slow, and that is normal. Play 5 to 10 minutes, then close the game | Up to you |
 | Warm up | The card's driver prepares what the game used, so the next play does not stutter | Minutes |
@@ -92,6 +92,12 @@ cargo build --locked --release              # target\release\port-gellhorn.exe
 The tests use folders of their own and a fake engine (`examples\fake_victory.rs`). They never start the game or touch
 real saves. One test runs the real `base\scripts\play-rx7600.ps1` with the fake engine and compares what it sets with
 `..\presets\rx7600.txt`. Without `base\` it is skipped.
+
+One more test is left out unless you ask for it. It does the whole engine build for real, as a player's PC would:
+
+```powershell
+cargo test --locked a_real_build -- --ignored --nocapture
+```
 
 To look at the pages without touching anything of yours, give it another folder in the place of `%LOCALAPPDATA%`:
 

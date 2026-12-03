@@ -192,8 +192,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Only {} GB are free on this disk. {} GB are needed.", "Só tem {} GB livres neste disco. Precisa de {} GB."),
     (
-        "It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which takes some minutes. The shaders follow by themselves.",
-        "Ele baixa o código-fonte do github.com, bibliotecas de código do crates.io, um pacote da Microsoft do nuget.org e, se faltar, a versão certa do Rust do rust-lang.org. Depois compila, o que leva alguns minutos. Os shaders vêm em seguida, sozinhos.",
+        "It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.",
+        "Ele baixa o código-fonte do github.com, bibliotecas de código do crates.io, um pacote da Microsoft do nuget.org e, se faltar, a versão certa do Rust do rust-lang.org. Depois compila, o que levou 6 minutos no PC em que foi testado. Um processador menor demora mais. Os shaders vêm em seguida, sozinhos.",
     ),
     ("Use a copy of the source on this PC", "Usar uma cópia do código que está neste PC"),
     (

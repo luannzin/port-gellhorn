@@ -448,6 +448,32 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The whole way for real, as on a player's PC: `cargo test -- --ignored --nocapture a_real_build`.
+    #[test]
+    #[ignore = "downloads from github.com and nuget.org, builds for minutes, needs 2 GB of disk"]
+    fn a_real_build() {
+        let dirs = Dirs { local: folder("real") };
+        // The PC is in use while this runs.
+        files(&dirs.own(), &[(r".cargo\config.toml", "[build]\njobs = 8\n")]);
+        let [git, cargo, _] = tools().map(|t| t.path.unwrap());
+        let (work, job) = work::job(|| ());
+        let began = std::time::Instant::now();
+        let said = |what: &str| eprintln!("{what}: {} s", began.elapsed().as_secs());
+        source(&dirs, &git, None, &job).unwrap();
+        said("source");
+        sdk(&dirs.source(), &dirs.own().join("downloads"), &job).unwrap();
+        said("sdk");
+        compile(&dirs, &cargo, &job).unwrap();
+        said(&format!("build ({})", work.state().line));
+        install(&dirs).unwrap();
+        assert_eq!(status(&dirs), Status::Ready);
+        // Once more: nothing is left to do.
+        build(&dirs, &git, &cargo, None, &job).unwrap();
+        said("again");
+        assert!(has_previous(&dirs));
+        fs::remove_dir_all(dirs.local).unwrap();
+    }
+
     #[test]
     fn the_patch_is_the_repositorys_and_ready_for_git() {
         assert!(patch().starts_with("diff --git ") && !patch().contains('\r'));
