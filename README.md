@@ -32,7 +32,7 @@ failed too.
 ## Status
 
 Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, as of
-2026-12-02:
+2026-12-03:
 
 | Part | Status | How far |
 |---|---|---|
@@ -47,8 +47,8 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | 30 frames a second rendered | Open | Not reached on this PC |
 | The open world and the story after the prologue | Not tested | The measurements stop at the first room |
 
-Each change to the layer's code comes with unit tests: 190 in the graphics part and 50 in the system
-part passed at the last commit that changed it (`cargo test`).
+Each change to the layer's code comes with unit tests: 208 in the graphics part, 43 in the texture
+formats and 50 in the system part passed at the last commit that changed it (`cargo test`).
 
 ## Benchmark
 
@@ -116,7 +116,7 @@ to 60 ms a frame.
 
 ## What the runs found
 
-Found on 2026-12-01 and 2026-12-02, each from the log or the pictures of a run. The details are in
+Found from 2026-12-01 to 2026-12-03, each from the log or the pictures of a run. The details are in
 [RESEARCH.md](RESEARCH.md), section 9c.
 
 | Found | Before | Now |
@@ -137,6 +137,9 @@ Found on 2026-12-01 and 2026-12-02, each from the log or the pictures of a run. 
 | The card reads 3 GB of the game's memory out of the PC's RAM | 51 ms of the card a frame in the cell | 45 ms with 1 GB of it on the card (`VICTORY_CARD_WINDOWS_MB=1024`, now the default) |
 | The measuring build was the one being played | 19.2 frames a second in the cell | 20.2 in the plain build, in two runs |
 | The card can read the game's memory without a copy of it | 18.8 frames a second in the cell, submit thread 48 to 52 ms | 21.4, submit thread 41 to 45 ms (`VICTORY_INPLACE=2`, now the default) |
+| Most BC7 textures were decoded wrong, one pixel off | 2,101,646 of the game's 2,866,176 blocks, by the count of the projects that found it | Right: skin and jewellery show more detail |
+| Uploads overwrote make-up and skin the card had drawn | Coloured dots on faces | Left out of the upload, three times a run in the prologue |
+| Upload memory for textures came in blocks of 64 MB | 576 MB for 40 MB of data | Blocks of 16 MB. All of the PC's memory the card uses: 4,965 MB, 5,640 in the run before |
 | Each of 1,370 command lists kept 1 MB or more of RAM for itself | 2.2 GB of the PC's memory with no name in the log | 1.05 GB: 172 blocks for all lists |
 | Spare memory was thrown away every second and made again | 13,000 waits in a run, 26 s | 4,000 waits, 12 s |
 
@@ -298,6 +301,17 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   [LucVIa](https://github.com/Lkxex/LucVIa) 4701cf3a, GPL-3.0). With less than 3 GB of RAM free the
   memory for uploads was let go every second and made again, each time with a wait. It is now let go
   only when Windows is about to run out, and up to 256 MB of it is kept.
+- **BC7 textures decoded as the console does** (`bcpack.rs`). The dictionary of the game's packed
+  textures was read with one word skipped, so every index came one pixel early. Found by
+  trustno1-coder's VIctory-NVIDIA (f9de61c5) and ubiquitarianism's leonida (b589e0fe), here by way
+  of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) b73c5c5e. A test covers the dictionary.
+- **What the card has drawn into a texture stays there** (`VICTORY_KEEP_GPU_WRITTEN`, on;
+  `texture.rs`, after Unverifiedd's change in VIctory-xmem dbd059f8). The game draws make-up and skin
+  into some levels of a texture with the card, and a later upload from the game's memory put other
+  bytes over them: the coloured dots on faces. Uploads now leave those levels out.
+- **Staging memory in blocks of 16 MB** (`pool.rs`), not 64, so an empty kept block costs a quarter.
+- **The memory log names our own blocks from 1 MB on** (`copystat.rs`). Before, only those of 32 MB
+  and more, which left 555 MB without a name.
 - **The sound decoder's thread goes ahead of the game's workers** (`audio.rs`, after
   [MiniVI](https://github.com/Androtim/MiniVI/pull/370), GPL-3.0). Not measured on its own.
 - **SSE4a instructions replaced at their first fault** (`console_insn.rs`). `extrq` and `insertq`

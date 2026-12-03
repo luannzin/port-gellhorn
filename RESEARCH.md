@@ -959,13 +959,16 @@ A second reader (Claude Fable 5.2) read the whole path of one frame. What it fou
 
 | Proposal | Expected | Here |
 |---|---|---|
-| Small buffers on the card, now that there is room (`VICTORY_CARD_BUFFERS_MIN_KB=64`) | 0 to 4 ms of the card | To be run |
+| Small buffers on the card, now that there is room (`VICTORY_CARD_BUFFERS_MIN_KB=64`) | 0 to 4 ms of the card | Gave nothing before there was room (16.4 to 17.3 frames a second, 17.7 without); to be run again |
 | Early preparation that adds to the turn instead of replacing it | 6 to 8 ms of the submit thread in the cell, 10 to 15 in the cutscene | Written as `VICTORY_SUBMIT_PREP=pre`, run 220835: nothing in the cell |
-| Blocks that are written every frame left open (`VICTORY_GUARD_HOT=60` or `100`) | Up to 59 ms over all threads | To be run, judged by the faults and not by the frame |
-| New memory made ready ahead of use | Stutter: 15,000 waits, 27.9 s in one run | Not yet |
-| A map of the card's time by pass at two picture sizes | Only knowledge | Not yet |
-| Ray structures that nobody builds filled so that every ray misses | Maybe the dark speckles | Not yet |
+| Blocks that are written every frame left open (`VICTORY_GUARD_HOT=60` or `100`) | Up to 59 ms over all threads | `60`, run 002123, 16 pairs in the cell: 245 faults a frame fall to 185, the frame stays the same (47.1 ms off, 47.4 on). Goes into the test of all small gains together |
+| New memory made ready ahead of use | Stutter: 15,000 waits, 27.9 s in one run | Not needed so far: 4,000 waits are left since the lists share their memory and spare upload memory is kept |
+| A map of the card's time by pass at two picture sizes | Only knowledge | Done (runs 140343 and 232518). It showed the copies between two views of one surface, which are being replaced |
+| Windows on the card chosen by how much they are used | Unknown | Not written: a second GB of windows on the card gave no frame time (run 231838) |
+| Ray structures that nobody builds filled so that every ray misses | Maybe the dark speckles | To be decided by `rtstamps` |
 | Lookups of the list threads without shared locks | 22 ms over those threads | Not yet, they have slack |
+| Windows of 1 MiB | Less to copy | An early 1 MiB grid was worse. Reading the game's memory in place did what this was for: 2.6 frames a second |
+| No staging on the PC's side | RAM | Not written. The lists' shared memory and smaller staging blocks gave about 1.9 GB instead |
 
 [papers-on-compiler-optimizations](https://github.com/FedericoBruzzone/papers-on-compiler-optimizations) is a
 reading list, not code. Three of its ideas fit a program that is already compiled by LLVM: building for the
@@ -1048,6 +1051,38 @@ cause: the time is a long tail of small ones.
 The largest block of the process's own memory, 251.63 MB from about 40 s on, is the game's own sound memory
 (`ApuAlloc`), found with a backtrace of every block above 100 MB. It stays.
 
+**Two picture fixes, found in other projects (2026-12-02, night).** Both were bugs here too, and ReVIctory's own
+code has the first one still.
+
+- *BC7 textures.* The decoder of the game's packed textures skipped two bytes of a dictionary and read 31 index
+  words where there are 32. Of the title's 2,866,176 BC7 blocks 2,101,646 came out wrong before the fix and none
+  after it, by the count of the projects it came from (trustno1-coder's VIctory-NVIDIA f9de61c5 and
+  ubiquitarianism's leonida b589e0fe, by way of
+  [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) b73c5c5e). Here skin and jewellery show more detail.
+- *Coloured dots on faces.* The game draws make-up and skin into parts of a texture with the card. A later upload
+  of the same texture from the game's memory overwrote those parts with what lay there. Uploads now leave out the
+  levels the card has written (`VICTORY_KEEP_GPU_WRITTEN=0` turns it off). After Unverifiedd's change in
+  VIctory-xmem (dbd059f8). In the prologue it happens three times a run.
+
+**Staging memory in blocks of 16 MB, not 64.** 576 MB in 9 blocks held 40 MB of data. Run 000704 against 224207, both
+in the cell: the PC's memory the card uses 4,965 MB against 5,640, at the same 21 to 22 frames a second. The
+other part of the difference is fewer kept windows of the game's memory (3,080 against 3,480 MB), which differ from
+run to run.
+
+**Compiler settings.** Run 233357 (the plain release build) 21.5 to 22.0 frames a second, the submit thread 34.8 ms;
+run 234037 (the same for this processor only, `target-cpu=native`) 21.8 to 22.3 and 34.9 ms: the same.
+
+**Clothes that come late.** In the picture run of the evening before, Lucia wears the prison suit in the bar of the
+opening scene; in run 235944, at the same line, the grey hoodie that belongs there. I read the suit as the model
+the game shows when the other one is not loaded in time. One run each way.
+
+**Also read that night:** [victory-bogdy](https://github.com/ByBogdy/victory-bogdy), a port for Windows and AMD
+cards (19 to 22 frames a second on an RX 9060 XT 16 GB with 64 GB of RAM). Its "sharper textures" tell the game it uses
+at most 2 GB (`VICTORY_TITLE_USED_MB`). Here the question comes from AMD's upscaling file inside the game and not
+from its texture loading, and since FSR 4 runs outside of the game nothing asks at all: none of 102 runs. Its "lit interiors"
+are ReVIctory's, which is this patch's base. [vi-small-vram](https://github.com/dodo4154/vi-small-vram) has the same
+card and about 3 frames a second in the world.
+
 **Also read:** MiniVI pull requests [370](https://github.com/Androtim/MiniVI/pull/370) (the sound decoder's thread
 ahead of the job workers, taken over; assuming that what shaders read is finite turns 0 times infinity into
 not-a-number, a possible source of the dark specks, since the script's `VICTORY_LEGACY_MUL=data` assumes it) and
@@ -1087,7 +1122,13 @@ each has a place where it may gain.
 | A queue of its own for the game's compute | Two projects wrote it, neither gained | The layer's own steps no longer put waits between the queues |
 | `VICTORY_LIST_PARK` | Shared allocators do its work now | The lists stop sharing them |
 | `VICTORY_ASK_EARLY` | Off, nothing in the cell | The submit thread is the limit and asking Windows is its largest part |
-| `VICTORY_LATE_FENCE`, textures made outside the table's lock (victory-linux-perf) | Read, not tried | Next, judged by the waits of the submit thread and not by the frame |
+| `VICTORY_LATE_FENCE` (victory-linux-perf) | Not ported: in all of run 224207 the line stood 0.0 ms at a queue's fence, and no fence ended a joined part | "ms at a queue's fence" in the log is not 0, for example in the city |
+| Textures made outside the table's lock (victory-linux-perf) | Read, not tried | Next, judged by the waits of the submit thread and not by the frame |
+| `VICTORY_TARGET_BARRIERS=1` | Swapped every 8 s in the cell (run 001343, 17 pairs): about 47 ms a frame either way | The card waits on targets more than on its own work, for example in a scene with many lamps |
+| `VICTORY_LANE_CORE=1` again | Swapped every 8 s in the cell (run 003055, 16 pairs): 46.1 ms a frame off, 46.6 on | Other programs take the submit thread's core, or a processor with fewer cores |
+| A build for this processor only (`target-cpu=native`) | 34.9 for 34.8 ms of the submit thread | Someone builds for their own PC; a ready-made package has to run on every PC |
+| Copies into textures seen through other formats (`VICTORY_PLACED_COPIED`, VIctory-xmem 914276d6, 685 lines) | Read, not tried: the print on the prison suit is there without it | Prints, tattoos or jersey numbers are missing somewhere |
+| Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
 ## 10. Sources
 

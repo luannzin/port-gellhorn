@@ -399,6 +399,90 @@ index ef76d1c..35f13a0 100644
                          Ok(shader) => {
                              census_line(&label(), &p, &program, &shader);
                              *counter(t, p.stage, 1) += 1;
+diff --git a/crates/victory-formats/src/bcpack.rs b/crates/victory-formats/src/bcpack.rs
+index ebc3bca..fe19ca1 100644
+--- a/crates/victory-formats/src/bcpack.rs
++++ b/crates/victory-formats/src/bcpack.rs
+@@ -153,8 +153,8 @@ impl Tables {
+     /// alpha 64 B and colour 256 B, BC4 64 B, BC5 64 B), 512 u16 BC7 control
+     /// words, then 255 dictionary entries per format in format order: BC1
+     /// 6 + 16 B, BC3 8 + 32 B, BC4 2 + 16 B, BC5 4 + 32 B, BC6H (u8 mode,
+-    /// 12 u16, u8 mode, 16 i16), BC7 (u16 control, 24 u16, 2 u8, 2 B,
+-    /// 16 + 15 i16). Little-endian, no padding. Every model must tile 65536.
++    /// 12 u16, u8 mode, 16 i16), BC7 (u16 control, 24 u16, 2 u8, 32 i16).
++    /// Little-endian, no padding. Every model must tile 65536.
+     pub fn parse(bytes: &[u8]) -> Result<Tables, Error> {
+         if bytes.len() != TABLES_SIZE {
+             return Err(Error("table file has the wrong size"));
+@@ -260,10 +260,13 @@ impl Tables {
+                     bits: [r.u8(), r.u8()],
+                     ..Default::default()
+                 };
+-                // Unused: the widths again in all entries but the first.
+-                r.u16();
+-                // Only 15 slots for set 1, which no entry uses (0 bits).
+-                for v in &mut ix.ix.as_flattened_mut()[..31] {
++                // BCPack.dll takes all 32 words as indices, pixel 0 first, although
++                // the first repeats the widths in all entries but the first. Read as
++                // padding, every index came one pixel early: 2,101,646 of the title's
++                // 2,866,176 BC7 blocks were wrong (compared with BCPack.dll by
++                // trustno1-coder/VIctory-NVIDIA f9de61c5 and ubiquitarianism/leonida
++                // b589e0fe; here by way of lobomfz/VIctory-xmem b73c5c5e).
++                for v in ix.ix.as_flattened_mut() {
+                     *v = r.u16() as i16;
+                 }
+                 (ep, ix)
+@@ -1890,16 +1893,20 @@ mod tests {
+         assert!(n > 0);
+     }
+ 
+-    /// A dictionary entry stands in for a block the decoder made: a set with
+-    /// 0 index bits holds no indices, and pixel 0 is the anchor (top bit clear).
++    /// As BCPack.dll reads them: pixel 0 is the anchor (top bit clear; the widths
++    /// again in all entries but the first), and no entry gives set 1 any bits, so
++    /// [`add_indices`] drops the word that falls into its first slot.
+     #[test]
+     fn bc7_dictionary_indices_line_up() {
+         let t = Tables::builtin().unwrap();
++        assert_eq!(t.bc7[0].1.ix[0][..3], [2, 1, 0]);
+         for (k, (_, ix)) in t.bc7.iter().enumerate() {
+             let anchor = 0..1 << (ix.bits[0] - 1);
+-            let ok = (ix.bits[1] != 0 || ix.ix[1] == [0; 16]) && anchor.contains(&ix.ix[0][0]);
++            let ok = ix.bits[1] == 0 && ix.ix[1][1..] == [0; 15] && anchor.contains(&ix.ix[0][0]);
+             assert!(ok, "entry {k}: {:?}", ix.ix);
++            assert!(k == 0 || ix.ix[0][0] == i16::from(ix.bits[0]), "entry {k}: {:?}", ix.ix);
+         }
++        assert_eq!(add_indices(&[0; 16], 4, &[7; 16], 0), [0; 16]);
+     }
+ 
+     /// The decoder as first written ([`reference`]) on the same input: its
+diff --git a/crates/victory-formats/src/bcpack/reference.rs b/crates/victory-formats/src/bcpack/reference.rs
+index 0f46093..8634501 100644
+--- a/crates/victory-formats/src/bcpack/reference.rs
++++ b/crates/victory-formats/src/bcpack/reference.rs
+@@ -122,8 +122,8 @@ impl Tables {
+     /// alpha 64 B and colour 256 B, BC4 64 B, BC5 64 B), 512 u16 BC7 control
+     /// words, then 255 dictionary entries per format in format order: BC1
+     /// 6 + 16 B, BC3 8 + 32 B, BC4 2 + 16 B, BC5 4 + 32 B, BC6H (u8 mode,
+-    /// 12 u16, u8 mode, 16 i16), BC7 (u16 control, 24 u16, 2 u8, 2 B,
+-    /// 16 + 15 i16). Little-endian, no padding. Every model must tile 65536.
++    /// 12 u16, u8 mode, 16 i16), BC7 (u16 control, 24 u16, 2 u8, 32 i16).
++    /// Little-endian, no padding. Every model must tile 65536.
+     pub fn parse(bytes: &[u8]) -> Result<Tables, Error> {
+         if bytes.len() != TABLES_SIZE {
+             return Err(Error("table file has the wrong size"));
+@@ -215,10 +215,7 @@ impl Tables {
+                     bits: [r.u8(), r.u8()],
+                     ..Default::default()
+                 };
+-                // Unused: the widths again in all entries but the first.
+-                r.u16();
+-                // Only 15 slots for set 1, which no entry uses (0 bits).
+-                for v in &mut ix.ix.as_flattened_mut()[..31] {
++                for v in ix.ix.as_flattened_mut() {
+                     *v = r.u16() as i16;
+                 }
+                 (ep, ix)
 diff --git a/crates/victory-gpu/src/ab.rs b/crates/victory-gpu/src/ab.rs
 index fba2dfc..8f7df37 100644
 --- a/crates/victory-gpu/src/ab.rs
@@ -528,10 +612,40 @@ index 7e2e39b..757e970 100644
  
  /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size.
 diff --git a/crates/victory-gpu/src/copystat.rs b/crates/victory-gpu/src/copystat.rs
-index f2765af..ebb41f0 100644
+index f2765af..2486986 100644
 --- a/crates/victory-gpu/src/copystat.rs
 +++ b/crates/victory-gpu/src/copystat.rs
-@@ -982,7 +982,7 @@ fn commit_parts(private: u64, local: u64, shared: u64, named: [u64; 2], allocato
+@@ -494,10 +494,12 @@ fn own_realloc(old_size: usize, new_size: usize) {
+ /// none) and its bytes. The memory map lists the process's big allocations
+ /// by size without saying whose they are (run 65: one of 544 MB, one of
+ /// 401 MB, two of 174 MB, two of 115 MB); the sizes here say which of them
+-/// are ours.
+-static BIG_AT: [std::sync::atomic::AtomicUsize; 64] = [const { std::sync::atomic::AtomicUsize::new(0) }; 64];
+-static BIG_BYTES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+-const BIG: usize = 32 << 20;
++/// are ours. From 1 MiB on, where a block is an allocation of its own
++/// (`crate::bigalloc`): play-20261202-224207 had 845 MB in 144 such blocks,
++/// and only two of them, 290 MB, were of 32 MiB and more.
++static BIG_AT: [std::sync::atomic::AtomicUsize; 256] = [const { std::sync::atomic::AtomicUsize::new(0) }; 256];
++static BIG_BYTES: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
++const BIG: usize = 1 << 20;
+ 
+ /// A block of [`BIG`] bytes or more was made at `at`, or released there.
+ fn big(at: *mut u8, size: usize, made: bool) {
+@@ -522,7 +524,11 @@ fn big(at: *mut u8, size: usize, made: bool) {
+ fn big_blocks() -> String {
+     let mut sizes: Vec<u64> = BIG_BYTES.iter().map(|b| b.load(Relaxed)).filter(|&b| b != 0).collect();
+     sizes.sort_unstable_by(|a, b| b.cmp(a));
+-    let text: Vec<String> = sizes.iter().map(|b| format!("{:.2}", *b as f64 / (1 << 20) as f64)).collect();
++    // (Blocks of one size are said once, with how many they are.)
++    let text: Vec<String> = sizes
++        .chunk_by(|a, b| a == b)
++        .map(|same| format!("{:.2} x{}", same[0] as f64 / (1 << 20) as f64, same.len()))
++        .collect();
+     if text.is_empty() { "none".into() } else { text.join(", ") }
+ }
+ 
+@@ -982,7 +988,7 @@ fn commit_parts(private: u64, local: u64, shared: u64, named: [u64; 2], allocato
  fn log_commit(private: u64, card: [u64; 4], windows: u64) {
      use std::sync::atomic::Ordering::Relaxed;
      let mb = |v: u64| v as f64 / (1 << 20) as f64;
@@ -540,7 +654,7 @@ index f2765af..ebb41f0 100644
      let own_preludes = crate::host::OWN_PRELUDES.load(Relaxed);
      let pooled = crate::host::preludes::counts();
      let named = if crate::ledger::on() { crate::ledger::totals() } else { [0, 0] };
-@@ -992,7 +992,7 @@ fn log_commit(private: u64, card: [u64; 4], windows: u64) {
+@@ -992,7 +998,7 @@ fn log_commit(private: u64, card: [u64; 4], windows: u64) {
          "memory, what the commit holds: {:.0} MB private = the card's own memory in use {:.0} MB (it counts against \
           the commit too) + the PC's memory the card uses {:.0} MB + the rest {:.0} MB; of the card's own, the ledger \
           names {:.0} MB; of the PC's, the ledger names {:.0} MB (windows of title memory {:.0} MB among them), command \
@@ -549,6 +663,15 @@ index f2765af..ebb41f0 100644
           pooled for preludes, with {} lists kept, of {} allocators and {} lists made; VICTORY_PRELUDE_POOL), and \
           {:.0} MB is not named; of the \
           rest our own allocations are {:.0} MB (the title's heaps and the driver's own are the others: the memory map \
+@@ -1224,7 +1230,7 @@ fn log_memory() {
+          lists were made; twins of depth textures: {:.0} MB; host copies of \
+          placed textures whose title memory is not mapped any more (estimate): {:.0} MB, of \
+          them still shown by a descriptor slot {:.0} MB; the pipeline library's mapped file \
+-         let go from memory so far: {:.0} MB; our own blocks of 32 MB and more, in MB: {}",
++         let go from memory so far: {:.0} MB; our own blocks of 1 MB and more, in MB: {}",
+         views[6],
+         views[7],
+         views[3],
 diff --git a/crates/victory-gpu/src/cores.rs b/crates/victory-gpu/src/cores.rs
 index f90970b..94e16a4 100644
 --- a/crates/victory-gpu/src/cores.rs
@@ -794,7 +917,7 @@ index e381c9c..05f51a2 100644
          once!(info, picture = ?size, buffer = ?buffer, "FidelityFX frame generation: the HUD-less picture (taken before the title's UI composite) goes with the generated frames; the title's UI is kept out of interpolation");
          Resource {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index bddd385..f29e31e 100644
+index bddd385..6e45c2f 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -677,7 +677,9 @@ fn sweep() {
@@ -880,7 +1003,26 @@ index bddd385..f29e31e 100644
  /// One piece of submission-time work, in recorded order.
  enum Step {
      /// A copy into title memory (destination, source, bytes): the title's
-@@ -3071,6 +3083,17 @@ fn relay_copy() -> bool {
+@@ -2798,6 +2810,10 @@ struct Deferred {
+     /// Whether the indirect-work budget is zeroed for this recording (a
+     /// step on the CPU, or in the list for the card's copy).
+     budget_zeroed: bool,
++    /// The host copies this list's copies and resolves write, each with the
++    /// subresources as [`crate::texture::GpuWritten::record`] gave them:
++    /// told to the host copy once more when the list is submitted.
++    copied_into: Vec<(std::sync::Arc<crate::resource::HostTexture>, u64)>,
+     /// The indirect scratch buffer (`HostList::indirect_args`, by its
+     /// interface pointer) that a clamp in this recording left readable as
+     /// indirect arguments; 0 if none. It stays readable until the next
+@@ -2878,6 +2894,7 @@ impl Deferred {
+         self.back_wanted.clear();
+         self.texture_backs.clear();
+         self.budget_zeroed = false;
++        self.copied_into.clear();
+         self.indirect_readable = 0;
+     }
+ }
+@@ -3071,6 +3088,17 @@ fn relay_copy() -> bool {
      *ON.get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY").is_some_and(|v| v == "1"))
  }
  
@@ -898,7 +1040,7 @@ index bddd385..f29e31e 100644
  /// Told when something joins [`LINE`], for the thread that lands flights
  /// ([`relay`]); [`LINE_MOVED`] stays the word for the thread that looks at
  /// what queues hold.
-@@ -3190,6 +3213,29 @@ fn late_writes() -> bool {
+@@ -3190,6 +3218,29 @@ fn late_writes() -> bool {
  /// (address, end).
  type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
  
@@ -928,7 +1070,7 @@ index bddd385..f29e31e 100644
  /// What [`Host::submit`] hands back for a submission it sent and did not
  /// wait for.
  struct Sent {
-@@ -3383,6 +3429,8 @@ fn acquire_flight_guards(
+@@ -3383,6 +3434,8 @@ fn acquire_flight_guards(
      if !prep::wanted() {
          return Vec::new();
      }
@@ -937,7 +1079,7 @@ index bddd385..f29e31e 100644
      let mut seen: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>> = Default::default();
      let mut guards = Vec::new();
      if let Some(whole) = whole {
-@@ -4962,13 +5010,11 @@ impl Host {
+@@ -4962,13 +5015,11 @@ impl Host {
      fn make_list(&self) -> windows::core::Result<HostList> {
          // SAFETY: plain object creation.
          unsafe {
@@ -953,7 +1095,7 @@ index bddd385..f29e31e 100644
                  None,
              )?;
              let prelude = OnceLock::new();
-@@ -5008,8 +5054,7 @@ impl Host {
+@@ -5008,8 +5059,7 @@ impl Host {
                  hudless: std::sync::atomic::AtomicBool::new(false),
                  prepared: std::sync::atomic::AtomicU64::new(0),
                  prep: Mutex::new(None),
@@ -963,7 +1105,7 @@ index bddd385..f29e31e 100644
                  deferred: Mutex::default(),
                  scratch: Mutex::default(),
                  states: Mutex::default(),
-@@ -5175,10 +5220,14 @@ impl Host {
+@@ -5175,10 +5225,14 @@ impl Host {
          }
          // The ranges this submission's shaders may write, per copy.
          let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
@@ -981,7 +1123,7 @@ index bddd385..f29e31e 100644
          // With the relay: the order of the queue is held from here until
          // what is taken is on the queue, and the taking is numbered.
          let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
-@@ -5197,6 +5246,12 @@ impl Host {
+@@ -5197,6 +5251,12 @@ impl Host {
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
          let work = work.as_mut()?;
@@ -994,7 +1136,7 @@ index bddd385..f29e31e 100644
          // A copy whose shader writes are declared for the first time gets
          // its bytes from before, whole.
          let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
-@@ -5213,33 +5268,32 @@ impl Host {
+@@ -5213,33 +5273,32 @@ impl Host {
              }
          }
          let mut used: Vec<(bool, Prelude)> = Vec::new();
@@ -1043,7 +1185,7 @@ index bddd385..f29e31e 100644
                      }
                      // Every copy first, then one barrier call, then every
                      // pass: a wait between each copy and its pass had the
-@@ -5252,10 +5306,10 @@ impl Host {
+@@ -5252,10 +5311,10 @@ impl Host {
                          // the copy queue; the sends come from there.
                          if looks.is_none() && upq::on() {
                              let (memory, used) = own.source();
@@ -1056,7 +1198,7 @@ index bddd385..f29e31e 100644
                      }
                      // With `upq`: the PC's bytes come into a buffer of ours
                      // on the copy queue, and this list copies them from
-@@ -5273,7 +5327,7 @@ impl Host {
+@@ -5273,7 +5332,7 @@ impl Host {
                                  }
                              }
                          }
@@ -1065,7 +1207,7 @@ index bddd385..f29e31e 100644
                              let (card, offset, _, bytes) = ranges[i];
                              list.CopyBufferRegion(card, card_offsets[i] + offset, bounce, at, bytes);
                          });
-@@ -5310,9 +5364,9 @@ impl Host {
+@@ -5310,9 +5369,9 @@ impl Host {
                      if !sent.is_empty() {
                          list.ResourceBarrier(&sent);
                      }
@@ -1078,7 +1220,7 @@ index bddd385..f29e31e 100644
                      for (shadow, ranges) in &dirty {
                          let (Some((_, Some(before), _)), size) = (shadow.card_sides(), shadow.card_hash_size()) else {
                              continue;
-@@ -5349,26 +5403,37 @@ impl Host {
+@@ -5349,26 +5408,37 @@ impl Host {
                          }
                      }
                      list.Close()?;
@@ -1126,7 +1268,7 @@ index bddd385..f29e31e 100644
          };
          // Each byte once, as the copy-back joins the declared ranges. The
          // results go behind those of plans still in the air.
-@@ -5486,13 +5551,14 @@ impl Host {
+@@ -5486,13 +5556,14 @@ impl Host {
      /// when nothing of ours is on the card, so the compare's results start
      /// from the beginning again.
      fn card_done(&self, plan: CardPlan) {
@@ -1144,7 +1286,7 @@ index bddd385..f29e31e 100644
              upq::give_back(slot);
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
-@@ -6828,6 +6894,8 @@ impl Host {
+@@ -6828,6 +6899,8 @@ impl Host {
              batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
          }
          stage.next("submit: the lists' steps");
@@ -1153,7 +1295,7 @@ index bddd385..f29e31e 100644
          let valid_fills = turn_prep.as_ref().map(|tp| &tp.valid_fills);
          #[cfg_attr(not(feature = "diagnostics"), allow(clippy::unused_enumerate_index))]
          for (_run, list) in runs.iter().enumerate() {
-@@ -6835,13 +6903,13 @@ impl Host {
+@@ -6835,13 +6908,13 @@ impl Host {
              firsts.push(lists.len());
              #[cfg(feature = "diagnostics")]
              let preluding = std::time::Instant::now();
@@ -1169,7 +1311,7 @@ index bddd385..f29e31e 100644
              }
              #[cfg(feature = "diagnostics")]
              marks.push((
-@@ -6851,7 +6919,7 @@ impl Host {
+@@ -6851,7 +6924,7 @@ impl Host {
                      _ => crate::copystat::Timed::Title(_run),
                  },
              ));
@@ -1178,7 +1320,7 @@ index bddd385..f29e31e 100644
          }
          batch.fill();
          stage.next("submit: the last refreshes");
-@@ -6910,7 +6978,7 @@ impl Host {
+@@ -6910,7 +6983,7 @@ impl Host {
              shadow.writing(*at, *len);
          }
          let declared = declared_writes(runs);
@@ -1187,7 +1329,7 @@ index bddd385..f29e31e 100644
          // The sends are taken: from here on the references hold what the
          // copies in the lists put.
          for (shadow, at, bytes) in batch.placed.drain(..) {
-@@ -6972,9 +7040,12 @@ impl Host {
+@@ -6972,9 +7045,12 @@ impl Host {
                  // declared. Its lists go to the queue, in this order among
                  // the others, on the send stage's thread.
                  send_stage::hand(send_stage::Job {
@@ -1200,7 +1342,7 @@ index bddd385..f29e31e 100644
                      lists,
                      cuts,
                      value: *submitted,
-@@ -7585,8 +7656,7 @@ impl HostList {
+@@ -7585,8 +7661,7 @@ impl HostList {
                  self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
              }
          }
@@ -1210,7 +1352,7 @@ index bddd385..f29e31e 100644
              fail(format_args!(
                  "a host command list did not close ({e}): a command recorded into it was invalid"
              ));
-@@ -7616,7 +7686,7 @@ impl HostList {
+@@ -7616,7 +7691,7 @@ impl HostList {
  
      /// Stable identity of this host list across moves into `Detached` (R2).
      pub(crate) fn id(&self) -> usize {
@@ -1219,7 +1361,7 @@ index bddd385..f29e31e 100644
      }
  
      /// Attaches an R2 `SubmissionPrep` (and this list's cut part index) to this
-@@ -7681,7 +7751,7 @@ impl HostList {
+@@ -7681,7 +7756,7 @@ impl HostList {
              crate::flash::ran(self);
          }
          #[cfg(feature = "diagnostics")]
@@ -1228,7 +1370,7 @@ index bddd385..f29e31e 100644
          #[cfg(feature = "diagnostics")]
          self.rt_ran();
          self.changed_something();
-@@ -7722,15 +7792,8 @@ impl HostList {
+@@ -7722,15 +7797,8 @@ impl HostList {
                  give_batch_buffers(buffers);
              }
          }
@@ -1246,7 +1388,7 @@ index bddd385..f29e31e 100644
          #[cfg(feature = "diagnostics")]
          crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
      }
-@@ -8056,8 +8119,16 @@ impl HostList {
+@@ -8056,8 +8124,16 @@ impl HostList {
      /// title-written textures refreshed on this submission (`uploads`), it
      /// records `CopyTextureRegion` right before the list runs.
      /// `submission`: the number of the submission it runs in ([`preludes`]
@@ -1265,7 +1407,7 @@ index bddd385..f29e31e 100644
          const COPY_DEST: u32 = 0x400;
          const COPY_SOURCE: u32 = 0x800;
          let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
-@@ -8180,6 +8251,8 @@ impl HostList {
+@@ -8180,6 +8256,8 @@ impl HostList {
              self.keep(&old.texture);
          }
          let has_copying = !copying.is_empty();
@@ -1274,7 +1416,7 @@ index bddd385..f29e31e 100644
          barriers.extend(states.iter().filter_map(|(key, (first, last, copy))| {
              let real = copy.state.swap(*last, Ordering::Relaxed);
              let real = if has_copying {
-@@ -8187,12 +8260,21 @@ impl HostList {
+@@ -8187,12 +8265,21 @@ impl HostList {
              } else {
                  real
              };
@@ -1298,7 +1440,7 @@ index bddd385..f29e31e 100644
          // From the pool shared by every list (`VICTORY_PRELUDE_POOL`): open
          // already; else the list's own, reset here.
          let pooled = preludes::on().then(|| {
-@@ -8251,7 +8333,7 @@ impl HostList {
+@@ -8251,7 +8338,7 @@ impl HostList {
          if pooled.is_some() {
              preludes::recorded(submission, list.clone());
          }
@@ -1307,7 +1449,61 @@ index bddd385..f29e31e 100644
      }
  
      /// Notes what the command about to be recorded does, as a marker
-@@ -11189,8 +11271,6 @@ struct Meter {
+@@ -8879,6 +8966,32 @@ impl HostList {
+         self.deferred().copies.push(Step::Host(Box::new(work), (from, from + len)));
+     }
+ 
++    /// A copy or resolve this list records writes subresource `sub` (`None`:
++    /// every one) of title texture `resource` on the host. Its host copy
++    /// learns it at once, for the uploads asked for from here on
++    /// (`crate::texture::upload_from`), and once more when this list is
++    /// submitted, for the uploads of the lists submitted after it
++    /// (`crate::texture::PreludeUpload::finish_refresh`). The list holds the
++    /// host copy until it is reset, as it does every texture it names.
++    pub(crate) fn note_gpu_written(&self, resource: crate::object::This, sub: Option<u32>) {
++        if !crate::texture::keep_gpu_written() {
++            return;
++        }
++        let Some(copy) = crate::resource::made_copy(resource) else {
++            return;
++        };
++        let written = copy.gpu_written.record(sub);
++        if written == 0 {
++            return;
++        }
++        let mut deferred = self.deferred();
++        match deferred.copied_into.last_mut() {
++            // (A bake copies level after level into one texture.)
++            Some((last, mask)) if std::sync::Arc::ptr_eq(last, &copy) => *mask |= written,
++            _ => deferred.copied_into.push((copy, written)),
++        }
++    }
++
+     /// Brings a texture's staging buffer up to date when the list is
+     /// submitted and records its upload on the prelude if changed, keeping
+     /// both staging and host texture alive until the list is reset.
+@@ -9093,11 +9206,19 @@ impl HostList {
+         // buffer changed so `self.prelude` uploads them on this exact submission.
+         batch.refresh_textures();
+         let mut uploads = Vec::new();
+-        for upload in textures {
++        for mut upload in textures {
+             if let Some(first_upload) = upload.finish_refresh() {
+                 uploads.push((upload, first_upload));
+             }
+         }
++        // What this list's copies and resolves write is written for the lists
++        // submitted after it: their uploads leave those levels out. Told only
++        // now: this list's own uploads, decided above, run on its prelude,
++        // before its copies. (A list submitted again tells it again, which
++        // changes nothing.)
++        for (copy, written) in &self.deferred().copied_into {
++            copy.gpu_written.submit(*written);
++        }
+         #[cfg(feature = "diagnostics")]
+         SPLIT[18].fetch_add(finishing.elapsed().as_nanos() as u64, Ordering::Relaxed);
+         uploads
+@@ -11189,8 +11310,6 @@ struct Meter {
      copy_stats_frames: u64,
      drawn: u64,
      logged: std::time::Instant,
@@ -1316,7 +1512,7 @@ index bddd385..f29e31e 100644
  }
  
  impl Meter {
-@@ -11204,7 +11284,6 @@ impl Meter {
+@@ -11204,7 +11323,6 @@ impl Meter {
              copy_stats_frames: 0,
              drawn: crate::draw::drawn(),
              logged: now,
@@ -1324,7 +1520,26 @@ index bddd385..f29e31e 100644
          }
      }
  
-@@ -11531,18 +11610,8 @@ impl Meter {
+@@ -11420,14 +11538,15 @@ impl Meter {
+                 if crate::resource::held_only() {
+                     let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
+                     let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
+-                    let [kept, on_card, uploaded, not_kept] =
+-                        [0, 1, 2, 3].map(|i| crate::texture::KEEP[i].load(Ordering::Relaxed));
++                    let [kept, on_card, uploaded, not_kept, spared] =
++                        [0, 1, 2, 3, 4].map(|i| crate::texture::KEEP[i].load(Ordering::Relaxed));
+                     tracing::info!(
+                         "textures from the first level viewed (VICTORY_HELD_LEVELS=0: whole), since the start: {copies} host copies of the \
+                          levels viewed alone ({} MB on the card, {} MB of title memory whole), {grown} replaced by one with more levels \
+                          (VICTORY_KEEP_LEVELS={}: {kept} first uploads took levels of the old copy on the card, {on_card} levels copied on \
+                          the card, {uploaded} levels uploaded from title memory, {not_kept} times the old copy's levels were not taken: \
+-                         written since, unlike, or not known), {flipped} slots made from their new view after its upload had run \
++                         written since, unlike, or not known), {spared} uploads left out levels the card had written \
++                         (VICTORY_KEEP_GPU_WRITTEN=0: made), {flipped} slots made from their new view after its upload had run \
+                          ({missed} written again first); {} uploads left \
+                          out as the host copy held those bytes (VICTORY_TEXTURE_SAME=0: made); {} MB of texture blocks free; \
+                          {} looks for textures to let go, {:.2} ms each, the longest {:.1}",
+@@ -11531,18 +11650,8 @@ impl Meter {
                      }
                  }
          });
@@ -1345,7 +1560,7 @@ index bddd385..f29e31e 100644
          // Setting the text waits for the window's thread (a title thread,
          // which may not pump for a while), so a thread of ours does it and
          // presenting never waits; it takes the newest text when free.
-@@ -11937,7 +12006,10 @@ impl Host {
+@@ -11937,7 +12046,10 @@ impl Host {
                  let at = boxed.map(|(_, at)| at);
                  let (x, y) = at.unwrap_or((0, 0));
                  let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
@@ -1357,7 +1572,7 @@ index bddd385..f29e31e 100644
                  fg.before_present(frame, (x, y, w, h), hudless, || settle_now(WHY_SYNC))
              });
              match p.framegen.as_mut() {
-@@ -12869,7 +12941,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+@@ -12869,7 +12981,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
          CreateWindowExW(
              WINDOW_EX_STYLE(0),
              CLASS,
@@ -2175,7 +2390,7 @@ index f3cb140..1c47e80 100644
  
  /// The most title memory in place at once, in bytes
 diff --git a/crates/victory-gpu/src/list.rs b/crates/victory-gpu/src/list.rs
-index e816660..2a1cb6f 100644
+index e816660..ef14d69 100644
 --- a/crates/victory-gpu/src/list.rs
 +++ b/crates/victory-gpu/src/list.rs
 @@ -294,7 +294,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
@@ -2215,6 +2430,81 @@ index e816660..2a1cb6f 100644
          let list = this.cast_mut().cast::<List>();
          // SAFETY: one of our lists, closed and submitted: nothing records
          // into it until the title resets it.
+@@ -980,6 +976,9 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
+             // A destination made level by level gets its levels' memory
+             // ahead of this list (`crate::tiles`).
+             crate::texture::card_writes(list, dst, to, None);
++            // (Which of it, before it counts as copied into: an upload
++            // asked for on another thread from then on finds both.)
++            list.note_gpu_written(dst, None);
+             crate::texture::host_written(dst);
+             if same {
+                 SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+@@ -1183,6 +1182,7 @@ extern "system" fn copy_texture_region(
+         // of its result into a block-compressed texture of that kind, and
+         // a copy into a level without memory is dropped.
+         crate::texture::card_writes(list, dst.resource, to, Some(dst.footprint.offset as u32));
++        list.note_gpu_written(dst.resource, Some(dst.footprint.offset as u32));
+         crate::texture::host_written(dst.resource);
+         if same {
+             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+@@ -1344,6 +1344,7 @@ extern "system" fn resolve(
+         crate::texture::card_writes(list, dst, to, Some(dst_sub));
+         ensure_state(list, dst, RESOLVE_DEST);
+         ensure_state(list, src, RESOLVE_SOURCE);
++        list.note_gpu_written(dst, Some(dst_sub));
+         crate::texture::host_written(dst);
+         #[cfg(feature = "diagnostics")]
+         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
+diff --git a/crates/victory-gpu/src/pool.rs b/crates/victory-gpu/src/pool.rs
+index 6e1416d..39be7da 100644
+--- a/crates/victory-gpu/src/pool.rs
++++ b/crates/victory-gpu/src/pool.rs
+@@ -26,10 +26,15 @@ use windows::Win32::Graphics::Direct3D12::*;
+ use windows::core::{GUID, HRESULT, IUnknown, Interface};
+ 
+ /// Bytes of a block; pieces of more than half of one are not pooled (with
+-/// blocks made ahead, [`ahead`]: of more than one). Blocks of staging
+-/// buffers are always this; blocks of textures [`block`].
++/// blocks made ahead, [`ahead`]: of more than one). Blocks of textures are
++/// [`block`], those of staging buffers [`STAGING_BLOCK`].
+ const BLOCK: u64 = 64 << 20;
+ 
++/// Bytes of a block of staging buffers. Of 64 MiB, the empty ones kept
++/// ([`STAGING_KEPT`]) made 576 MB of the PC's memory stand for 40 MB of
++/// pieces (play-20261202-224207).
++const STAGING_BLOCK: u64 = 16 << 20;
++
+ /// Bytes of a block of textures (`VICTORY_POOL_BLOCK_MB`: 32; 16 or 64).
+ ///
+ /// 32 since play-20261128-014226: blocks of 64 MiB held 1,564 MB of holes
+@@ -689,7 +694,7 @@ struct Upload(ID3D12Resource, *mut u8);
+ unsafe impl Send for Upload {}
+ 
+ static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
+-static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT));
++static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::sized(STAGING_KEPT, STAGING_BLOCK));
+ 
+ fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+     m.lock().unwrap_or_else(|e| e.into_inner())
+@@ -707,7 +712,7 @@ pub(crate) fn texture_room() -> u64 {
+ 
+ /// For the memory line: blocks of textures and of staging buffers, in MiB.
+ pub(crate) fn memory() -> [u64; 2] {
+-    [lock(&TEXTURES).blocks() as u64 * (block() >> 20), lock(&STAGING).blocks() as u64 * (BLOCK >> 20)]
++    [lock(&TEXTURES).blocks() as u64 * (block() >> 20), lock(&STAGING).blocks() as u64 * (STAGING_BLOCK >> 20)]
+ }
+ 
+ /// Bytes of a block of textures.
+@@ -780,7 +785,7 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
+         if speculative && !crate::residency::allow_staging_growth(false) {
+             return None;
+         }
+-        let (buffer, data) = host.upload_buffer(BLOCK)?;
++        let (buffer, data) = host.upload_buffer(STAGING_BLOCK)?;
+         crate::host::name(&buffer, || "staging of textures (a block)".into());
+         Some(Upload(buffer, data))
+     })?;
 diff --git a/crates/victory-gpu/src/queue/behind.rs b/crates/victory-gpu/src/queue/behind.rs
 index 866c241..31c4bdd 100644
 --- a/crates/victory-gpu/src/queue/behind.rs
@@ -2342,6 +2632,58 @@ index 7adc6e0..b89ba21 100644
          if let Some((_, state)) = of(this) {
              let mut inner = lock(&state.inner);
              let bytes = std::mem::take(&mut inner.bytes);
+diff --git a/crates/victory-gpu/src/resource.rs b/crates/victory-gpu/src/resource.rs
+index 287bc1a..f0940ab 100644
+--- a/crates/victory-gpu/src/resource.rs
++++ b/crates/victory-gpu/src/resource.rs
+@@ -1220,6 +1220,9 @@ pub(crate) struct HostTexture {
+     /// The texture's flags (asked once: the runtime takes 100 ns to say, and
+     /// every texture of every draw is asked about).
+     flags: u32,
++    /// The subresources lists' copies and resolves write on the host:
++    /// uploads from title memory leave them as they are.
++    pub(crate) gpu_written: crate::texture::GpuWritten,
+ }
+ 
+ /// What a host copy was filled with last: the first level of it and the
+@@ -3543,7 +3546,7 @@ impl HostTexture {
+         use std::sync::atomic::Ordering::Relaxed;
+         let bytes = host_bytes(&texture);
+         // SAFETY: a live texture.
+-        let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
++        let desc = unsafe { texture.GetDesc() };
+         HOST_TEXTURES[0].fetch_add(1, Relaxed);
+         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
+         HostTexture {
+@@ -3563,7 +3566,8 @@ impl HostTexture {
+             before: Default::default(),
+             read_at: Default::default(),
+             after: Default::default(),
+-            flags,
++            flags: desc.Flags.0 as u32,
++            gpu_written: crate::texture::GpuWritten::of(&desc),
+         }
+     }
+ 
+@@ -3576,7 +3580,7 @@ impl HostTexture {
+     ) -> HostTexture {
+         HOST_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         // SAFETY: a live texture.
+-        let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
++        let desc = unsafe { texture.GetDesc() };
+         HostTexture {
+             texture,
+             state: std::sync::atomic::AtomicU32::new(state),
+@@ -3594,7 +3598,8 @@ impl HostTexture {
+             before: Default::default(),
+             read_at: Default::default(),
+             after: Default::default(),
+-            flags,
++            flags: desc.Flags.0 as u32,
++            gpu_written: crate::texture::GpuWritten::of(&desc),
+         }
+     }
+ }
 diff --git a/crates/victory-gpu/src/sampler.rs b/crates/victory-gpu/src/sampler.rs
 index 43c5f70..52f6fb6 100644
 --- a/crates/victory-gpu/src/sampler.rs
@@ -2515,7 +2857,7 @@ index a49d599..7f818e1 100644
                  changed(key.0, entry.end);
                  gone.extend(entry.shadow.take());
 diff --git a/crates/victory-gpu/src/texture.rs b/crates/victory-gpu/src/texture.rs
-index 2252ed3..9a7cb91 100644
+index 2252ed3..9bafa83 100644
 --- a/crates/victory-gpu/src/texture.rs
 +++ b/crates/victory-gpu/src/texture.rs
 @@ -72,7 +72,10 @@ pub(crate) struct Staging {
@@ -2530,9 +2872,175 @@ index 2252ed3..9a7cb91 100644
      dirty: std::sync::atomic::AtomicBool,
      uploaded: std::sync::atomic::AtomicBool,
      /// When a list last recorded a use of it (`crate::host::moment`).
-@@ -999,17 +1002,20 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
+@@ -124,8 +127,9 @@ pub(crate) fn keep_levels() -> bool {
+ /// the card; levels so copied; levels detiled and uploaded from title
+ /// memory by first uploads (with or without a copy on the card); uploads
+ /// that could not take the old copy's levels (written since, unlike, or not
+-/// known to hold what title memory holds) and took them from title memory.
+-pub(crate) static KEEP: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
++/// known to hold what title memory holds) and took them from title memory;
++/// uploads that left out levels the host GPU had copied into ([`GpuWritten`]).
++pub(crate) static KEEP: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+ 
+ /// The levels from `from` on (the title's numbers) that a host copy may take
+ /// from `old`, the one it replaced: `old` was last filled from the first
+@@ -924,8 +928,13 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
+     let first = if crate::resource::held_only() { first } else { 0 };
+     let host_written = in_host_written(resource as usize);
+     // shortcut: a texture the host copied into keeps the host's contents
+-    // even if the title later writes its memory too.
+-    if host_written {
++    // even if the title later writes its memory too. With
++    // `VICTORY_KEEP_GPU_WRITTEN` (on) level by level: the levels copies
++    // write keep them, the others still come from title memory, so the
++    // upload is asked for while there is such a level among those from
++    // `first` on, and what it leaves out is decided when the list is
++    // submitted (`PreludeUpload::finish_refresh`).
++    if host_written && !(keep_gpu_written() && title_levels_left(resource, first)) {
+         return;
+     }
+     // Once a list for each first level; not again for one that the list's
+@@ -995,21 +1004,158 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
+         copy,
+         resource: resource as usize,
+         on_demand,
++        spared: 0,
+     });
  }
  
++/// `VICTORY_KEEP_GPU_WRITTEN` (on; `0` turns it off): an upload from title
++/// memory leaves out the levels the host GPU copied into, also when the
++/// copy was recorded after the upload was asked for and submitted before it
++/// ([`GpuWritten`]). Off, a texture the host copied into is not uploaded
++/// again from the copy's recording on, and nothing else is kept.
++/// (lobomfz/VIctory-xmem dbd059f86, by Unverifiedd.)
++pub(crate) fn keep_gpu_written() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_GPU_WRITTEN").is_none_or(|v| v != "0"))
++}
++
++/// What lists' copies and resolves write of a host copy on the host GPU, a
++/// bit for each subresource: title memory never has those bytes (on the
++/// console the GPU wrote that memory itself), so an upload from title
++/// memory over them puts back whatever the memory held before. People's
++/// baked decorations were overwritten so, with other textures' bytes:
++/// coloured confetti on faces, necks and shirts.
++///
++/// Lists are recorded on many threads and submitted in the title's order,
++/// so there are two times to know it at. When a list asks for an upload
++/// ([`upload_from`]) the copies recorded so far are known, whichever list
++/// they are in: a texture they write whole needs no upload any more. When a
++/// list is submitted the copies of the lists submitted before it are known,
++/// and those are the ones that run before its upload would: the upload
++/// leaves their levels out ([`PreludeUpload::finish_refresh`]), though it
++/// was asked for before they were recorded.
++///
++/// It is kept with the host copy, which the lists that name it hold: no
++/// table to lock or to clear, and a texture the title makes where a
++/// released one was starts with nothing written. The bits are never taken
++/// back, as a texture the host copied into was never uploaded again.
++///
++/// shortcut: a copy into part of a level counts as the whole level. Of a
++/// host copy of more than 64 subresources (long arrays) nothing is told
++/// apart: it is left alone whole once a copy into it is recorded, as
++/// before, and an upload asked for earlier still lands on it.
++pub(crate) struct GpuWritten {
++    /// The subresources recorded copies and resolves write.
++    recorded: std::sync::atomic::AtomicU64,
++    /// Those of them whose lists were submitted.
++    submitted: std::sync::atomic::AtomicU64,
++    /// The first level from which on `recorded` has every level of every
++    /// layer; `levels`: none. (Asked for every use of the texture by a
++    /// draw, so worked out when a copy is recorded.)
++    whole_from: std::sync::atomic::AtomicU32,
++    /// The levels of a layer and the layers (a volume's slices are one):
++    /// level `l` of layer `a` is subresource `a * levels + l`.
++    levels: u32,
++    layers: u32,
++}
++
++impl GpuWritten {
++    /// Of a host texture described by `d`, with nothing written.
++    pub(crate) fn of(d: &D3D12_RESOURCE_DESC) -> GpuWritten {
++        let levels = u32::from(d.MipLevels).max(1);
++        GpuWritten {
++            recorded: Default::default(),
++            submitted: Default::default(),
++            whole_from: std::sync::atomic::AtomicU32::new(levels),
++            levels,
++            layers: if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
++                1
++            } else {
++                u32::from(d.DepthOrArraySize).max(1)
++            },
++        }
++    }
++
++    /// A list records a copy or resolve into subresource `sub` (`None`:
++    /// into every one). Returns the bits to [`GpuWritten::submit`] when
++    /// that list is submitted; 0 if there is nothing to keep of it.
++    pub(crate) fn record(&self, sub: Option<u32>) -> u64 {
++        use std::sync::atomic::Ordering::Relaxed;
++        let count = self.levels * self.layers;
++        let all = if count > 64 { 0 } else { low_bits(count as usize) };
++        let written = match sub {
++            None => all,
++            Some(sub) if sub < count => all & 1u64.checked_shl(sub).unwrap_or(0),
++            // Another plane's (a planar format's second): uploads bring
++            // plane 0 only.
++            Some(_) => 0,
++        };
++        if written == 0 {
++            return 0;
++        }
++        let before = self.recorded.fetch_or(written, Relaxed);
++        let now = before | written;
++        if now != before {
++            let mut from = self.levels;
++            while from > 0 && (0..self.layers).all(|a| now & (1 << (a * self.levels + from - 1)) != 0) {
++                from -= 1;
++            }
++            // (Bits are only added, so the least any thread found holds.)
++            self.whole_from.fetch_min(from, Relaxed);
++        }
++        written
++    }
++
++    /// The list that recorded copies or resolves into `written`
++    /// ([`GpuWritten::record`]) is submitted.
++    pub(crate) fn submit(&self, written: u64) {
++        self.submitted.fetch_or(written, std::sync::atomic::Ordering::Relaxed);
++    }
++
++    /// Of the `count` subresources from `first` on, those that copies and
++    /// resolves of submitted lists wrote: a bit each, the first one's bit 0.
++    fn submitted_of(&self, first: u32, count: usize) -> u64 {
++        let written = self.submitted.load(std::sync::atomic::Ordering::Relaxed);
++        written.checked_shr(first).unwrap_or(0) & low_bits(count)
++    }
++}
++
++/// The lowest `count` bits (all 64 from there on).
++fn low_bits(count: usize) -> u64 {
++    if count >= 64 { u64::MAX } else { (1 << count) - 1 }
++}
++
++/// Whether an upload of the levels from `first` on of `resource`, a texture
++/// the host copied into, still has a level to bring: one that no recorded
++/// copy or resolve writes. Not where nothing is told apart ([`GpuWritten`]:
++/// more than 64 subresources, or written by host work of another kind,
++/// `crate::external::output_written`), and not of a host copy made in place
++/// of the one copied into: those are left alone whole, as before.
++fn title_levels_left(resource: This, first: u32) -> bool {
++    use std::sync::atomic::Ordering::Relaxed;
++    crate::resource::made_copy(resource).is_some_and(|copy| {
++        let written = &copy.gpu_written;
++        // (The upload begins at the host copy's first level at least.)
++        let first = first.saturating_sub(copy.base).min(written.levels - 1);
++        written.recorded.load(Relaxed) != 0 && written.whole_from.load(Relaxed) > first
++    })
++}
++
  /// Pure claim helper for [`PreludeUpload::finish_refresh`]: returns
 -/// `Some(first_upload)` when the host texture has never been uploaded or the
 -/// staging buffer was detiled since the last upload, and `None` when the host
@@ -2558,16 +3066,55 @@ index 2252ed3..9a7cb91 100644
  }
  
  /// A title texture deferred to submission time so `staging.refresh()` runs
-@@ -1033,7 +1039,7 @@ impl PreludeUpload {
+@@ -1020,6 +1166,10 @@ pub(crate) struct PreludeUpload {
+     pub(crate) copy: Arc<crate::resource::HostTexture>,
+     resource: usize,
+     on_demand: Option<crate::resource::OnDemand>,
++    /// The staging buffer's parts this upload leaves out, a bit each: what
++    /// lists submitted before its own copied into
++    /// ([`PreludeUpload::finish_refresh`], which sets it).
++    spared: u64,
+ }
+ 
+ impl PreludeUpload {
+@@ -1031,9 +1181,24 @@ impl PreludeUpload {
+     /// Called on the submitting thread after `self.staging.refresh()` has
+     /// completed for this submission. Returns `Some(first_upload)` when the
      /// list's prelude must record `CopyTextureRegion` into `self.copy.texture`.
-     pub(crate) fn finish_refresh(&self) -> Option<bool> {
+-    pub(crate) fn finish_refresh(&self) -> Option<bool> {
++    pub(crate) fn finish_refresh(&mut self) -> Option<bool> {
          use std::sync::atomic::Ordering::Relaxed;
 -        let Some(first_upload) = claim_upload(&self.staging.uploaded, &self.staging.dirty) else {
++        // The levels lists submitted before this one copied into are left
++        // out ([`GpuWritten`]) and the rest uploaded: a texture streamed
++        // bigger has its small levels copied from the smaller one and its
++        // large ones read into memory. (This list's own copies are not told
++        // yet: its uploads run before them.)
++        let parts = self.staging.footprints.len();
++        self.spared = self.copy.gpu_written.submitted_of(self.staging.first - self.staging.level0, parts);
++        if self.spared != 0 {
++            KEEP[4].fetch_add(1, Relaxed);
++            if self.spared == low_bits(parts) {
++                // (Not claimed: the staging buffer stays as it is for a host
++                // copy made anew.)
++                return None;
++            }
++        }
 +        let Some(first_upload) = claim_upload(&self.staging.staged, &self.staging.uploaded, &self.staging.dirty) else {
              #[cfg(feature = "diagnostics")]
              crate::copystat::add(crate::copystat::C::TexSkipped, 1);
              return None;
-@@ -1660,10 +1666,16 @@ impl Staging {
+@@ -1127,6 +1292,9 @@ impl PreludeUpload {
+         // The staging buffer lives as long as `self.staging`, which the list's
+         // deferred steps hold until the list is reset after GPU completion.
+         for (i, footprint) in self.staging.footprints.iter().enumerate() {
++            if i < 64 && self.spared & (1 << i) != 0 {
++                continue;
++            }
+             let to = D3D12_TEXTURE_COPY_LOCATION {
+                 // SAFETY: a borrowed pointer the location never releases.
+                 pResource: unsafe { std::mem::transmute_copy(texture) },
+@@ -1660,10 +1828,16 @@ impl Staging {
                  if last.hash == Some(hash) {
                      return false;
                  }
@@ -2585,7 +3132,7 @@ index 2252ed3..9a7cb91 100644
                  self.detile(read);
                  self.read_at.store(0, std::sync::atomic::Ordering::Relaxed);
                  true
-@@ -1817,7 +1829,6 @@ impl Staging {
+@@ -1817,7 +1991,6 @@ impl Staging {
      /// Detiles `tiled` (the texture's memory) into the staging buffer.
      fn detile(&self, tiled: &[u8]) {
          *self.parts.lock().unwrap_or_else(|e| e.into_inner()) = level_digests(&self.layout, self.first, tiled);
@@ -2593,7 +3140,7 @@ index 2252ed3..9a7cb91 100644
          // (Read whole, unless the caller says otherwise after this.)
          let began = self.began.load(std::sync::atomic::Ordering::Relaxed);
          self.read_at.store(began, std::sync::atomic::Ordering::Relaxed);
-@@ -1847,6 +1858,8 @@ impl Staging {
+@@ -1847,6 +2020,8 @@ impl Staging {
              );
          }
          self.detile_levels(tiled, held, 0..kept);
@@ -2602,7 +3149,7 @@ index 2252ed3..9a7cb91 100644
      }
  
      /// Detiles the levels `levels` of `tiled` (the title's level numbers)
-@@ -2508,7 +2521,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
+@@ -2508,7 +2683,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
          shape: desc.shape(),
          memory,
          last: Mutex::default(),
@@ -2612,7 +3159,70 @@ index 2252ed3..9a7cb91 100644
          uploaded: std::sync::atomic::AtomicBool::new(false),
          used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
          expected: std::sync::atomic::AtomicU64::new(0),
-@@ -2643,30 +2657,36 @@ mod prelude_upload_tests {
+@@ -2638,35 +2814,98 @@ mod title_memory_tests {
+ 
+ #[cfg(test)]
+ mod prelude_upload_tests {
+-    use super::claim_upload;
++    use super::{GpuWritten, claim_upload, low_bits};
+     use std::sync::atomic::{AtomicBool, Ordering::Release};
++    use windows::Win32::Graphics::Direct3D12::*;
++
++    fn gpu_written(levels: u16, layers: u16) -> GpuWritten {
++        GpuWritten::of(&D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++            DepthOrArraySize: layers,
++            MipLevels: levels,
++            ..Default::default()
++        })
++    }
++
++    /// A baked decoration (nine levels copied one by one): kept from uploads
++    /// once the bake's list is submitted and not before. A texture streamed
++    /// bigger (its nine small levels of twelve copied): the others still come
++    /// from title memory.
++    #[test]
++    fn levels_the_card_copied_are_kept_once_their_list_is_submitted() {
++        use std::sync::atomic::Ordering::Relaxed;
++        let baked = gpu_written(9, 1);
++        let written = (0..9).fold(0, |bits, level| {
++            assert_eq!(baked.whole_from.load(Relaxed), 9, "level {level}");
++            bits | baked.record(Some(level))
++        });
++        assert_eq!((written, baked.whole_from.load(Relaxed)), (0x1ff, 0));
++        assert_eq!(baked.submitted_of(0, 9), 0, "recorded, not submitted");
++        baked.submit(written);
++        assert_eq!(baked.submitted_of(0, 9), low_bits(9));
++
++        let streamed = gpu_written(12, 1);
++        streamed.submit((3..12).rev().fold(0, |bits, level| bits | streamed.record(Some(level))));
++        assert_eq!(streamed.whole_from.load(Relaxed), 3);
++        assert_eq!(streamed.submitted_of(0, 12), 0xff8);
++        // A staging buffer that begins at level 2.
++        assert_eq!(streamed.submitted_of(2, 10), 0x3fe);
++    }
++
++    /// Layers: whole from a level on only when every layer has it. Another
++    /// plane's subresources are no upload's, and more than 64 are not told apart.
++    #[test]
++    fn layers_planes_and_long_arrays_of_what_the_card_copied() {
++        use std::sync::atomic::Ordering::Relaxed;
++        let cube = gpu_written(3, 6);
++        for layer in 0..6 {
++            assert_eq!(cube.whole_from.load(Relaxed), 3);
++            assert_eq!(cube.record(Some(layer * 3 + 2)), 1 << (layer * 3 + 2));
++        }
++        assert_eq!(cube.whole_from.load(Relaxed), 2);
++        assert_eq!(cube.record(Some(18)), 0, "the second plane's first");
++        assert_eq!(cube.record(None), low_bits(18));
++        assert_eq!(cube.whole_from.load(Relaxed), 0);
++        let most = gpu_written(8, 8);
++        assert_eq!(most.record(None), u64::MAX);
++        assert_eq!(most.whole_from.load(Relaxed), 0);
++        let long = gpu_written(9, 8);
++        assert_eq!((long.record(Some(3)), long.record(Some(70)), long.record(None)), (0, 0, 0));
++        assert_eq!(long.whole_from.load(Relaxed), 9);
++    }
  
      #[test]
      fn first_upload_clean_skip_and_immediate_same_frame_reupload() {
@@ -2654,7 +3264,7 @@ index 2252ed3..9a7cb91 100644
          let ring: [(AtomicBool, AtomicBool); 3] =
              std::array::from_fn(|_| (AtomicBool::new(false), AtomicBool::new(true)));
          let mut gpu_frame = [0u32; 3];
-@@ -2693,7 +2713,7 @@ mod prelude_upload_tests {
+@@ -2693,7 +2932,7 @@ mod prelude_upload_tests {
              if changed {
                  dirty.store(true, Release);
              }
@@ -2663,6 +3273,16 @@ index 2252ed3..9a7cb91 100644
                  gpu_frame[slot] = video_frame;
              }
              assert_eq!(
+@@ -3108,7 +3347,8 @@ mod keep_levels_tests {
+         assert!(matches!(*staging.card.lock().unwrap(), Card::Offered(_)));
+         staging.refresh();
+         assert!(matches!(*staging.card.lock().unwrap(), Card::Kept(_)));
+-        let upload = PreludeUpload { staging: staging.clone(), copy: new.clone(), resource: texture as usize, on_demand: None };
++        let mut upload =
++            PreludeUpload { staging: staging.clone(), copy: new.clone(), resource: texture as usize, on_demand: None, spared: 0 };
+         assert!(upload.finish_refresh().is_some());
+         assert!(upload.card(|_| false).is_none());
+         assert!(new.holds.lock().unwrap().is_none());
 diff --git a/crates/victory-gpu/src/timeline.rs b/crates/victory-gpu/src/timeline.rs
 index 3bdbcf7..efb4510 100644
 --- a/crates/victory-gpu/src/timeline.rs
