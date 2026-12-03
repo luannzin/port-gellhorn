@@ -144,7 +144,7 @@ foreach ($library in $libraries | Sort-Object { "$($_[0])-$($_[1])" } -Unique) {
     Copy-Item (Join-Path $cargo "registry\cache\*\$who.crate") $crates
     if (-not (Test-Path (Join-Path $crates "$who.crate"))) { throw "No $who.crate on this PC." }
     $files = Get-ChildItem (Get-Item (Join-Path $cargo "registry\src\*\$who")).FullName -Recurse -File |
-        Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)' -and $_.Extension -in '', '.txt', '.md' -or $_.Name -match '^LICEN[CS]E-' }
+        Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)' -and $_.Extension -in '', '.txt', '.md' -or $_.Name -match '^LICEN[CS]E-' -or $_.FullName -match '\\fonts\\[^\\]+\.txt$' }
     if ($files) { Add-License $who $files } else { $silent += "$who`: $($library[2]), $($library[3])" }
 }
 Add-File (Join-Path $rust 'share\doc\rust\COPYRIGHT-library.html') 'RUST-LIBRARY-NOTICES.html'
