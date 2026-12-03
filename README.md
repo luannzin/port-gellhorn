@@ -47,7 +47,7 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
 | Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it |
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
-| Launcher, English and Portuguese | [Version 0.1.0](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
+| Launcher, English and Portuguese | [Version 0.1.1](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
 | Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room |
 | 30 frames a second rendered | Open | Not reached on this PC |
 | The open world and the story after the prologue | Not tested | The measurements stop at the first room |
@@ -149,8 +149,8 @@ busy. Four times the pixels of 1280x720 cost about twice the time.
 .\scripts\play-rx7600.ps1 -Console series-x -Fsr4K quality -More @{ VICTORY_FSR_FRAMEGEN = '0' } -Exe 'D:\...\game_scarlett_master.exe' -Log
 ```
 
-In the launcher it is the page Video: Series X, FSR on Quality, frame generation off. Version 0.1.0 does not have the
-change yet, so on an RX 7600 it shows the first row. Other cards never had that 1 GB on them.
+In the launcher it is the page Video: Series X, FSR on Quality, frame generation off, from version 0.1.1 on. Version
+0.1.0 shows the first row on an RX 7600. Other cards never had that 1 GB on them.
 
 ### Other projects
 
