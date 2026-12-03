@@ -79,9 +79,11 @@ natural case and set in capitals when drawn, and a screen reader gets them in na
 
 One left edge for the bar, the picture's words and the page. 40 free at each side, 24 in a narrow window, at most 1040
 between. Section titles have a column of 220 of their own where there is room and stand over their rows where there is
-not. Rows are ruled, not boxed. There is one filled button on a page at most: the next thing to do.
+not. Rows are ruled, not boxed, and take two lines where one is too short. There is one filled button on a page at most:
+the next thing to do. A title's lines are about as long as each other.
 
-The smallest window is 620 by 420. The bar wraps. Nothing scrolls sideways.
+The smallest window is 480 by 420, which is also what a window of 960 is to a player who has zoomed in to 200 %. The bar
+wraps. Nothing scrolls sideways.
 
 ## The picture says something
 

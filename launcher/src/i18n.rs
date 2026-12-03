@@ -238,6 +238,10 @@ const LINES: &[(&str, &str)] = &[
     ("Stop", "Parar"),
     ("Stopped.", "Parado."),
     ("That did not work.", "Não deu certo."),
+    (
+        "Try it once more: what is done stays done. If it fails again, the log says more.",
+        "Tente mais uma vez: o que está feito fica feito. Se falhar de novo, o registro diz mais.",
+    ),
     ("Open the whole log", "Abrir o registro inteiro"),
     // shaders, first play, warm
     ("Translate shaders", "Traduzir os shaders"),
@@ -287,6 +291,7 @@ const LINES: &[(&str, &str)] = &[
         "Ainda não tem nenhum save. O jogo faz um enquanto você joga.",
     ),
     ("Checking…", "Conferindo…"),
+    ("How it starts", "Como começa"),
     ("The game is running", "O jogo está aberto"),
     ("The game is running already.", "O jogo já está aberto."),
     ("The shaders are out of date", "Os shaders estão desatualizados"),

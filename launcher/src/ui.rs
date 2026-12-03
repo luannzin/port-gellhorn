@@ -426,7 +426,7 @@ impl App {
         let frame = egui::Frame::new().fill(look::DEEP).inner_margin(egui::Margin::symmetric(0, 8));
         egui::Panel::top("bar").frame(frame).show_separator_line(false).show(ui, |ui| {
             look::shell(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     look::mark(ui, &self.mark, 32.0);
                     ui.add_space(8.0);
                     let size = egui::vec2(ui.available_width() - 72.0, 32.0);
@@ -435,7 +435,7 @@ impl App {
                         ui.spacing_mut().item_spacing = egui::vec2(22.0, 0.0);
                         if self.step < Step::Ready { self.steps(ui) } else { self.tabs(ui) }
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                         for (lang, name, means) in [("pt", "PT", "Português"), ("en", "EN", "English")] {
                             if look::tab(ui, i18n::portuguese() == (lang == "pt"), name, means, false) {
                                 i18n::set(Some(lang));
@@ -514,6 +514,8 @@ impl App {
         if let Some(failed) = self.failed.clone() {
             section(ui, &t("That did not work."), |ui| {
                 ui.add(egui::Label::new(mono(failed)).wrap());
+                ui.label(prose(t("Try it once more: what is done stays done. If it fails again, the log says more.")));
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     if look::button(ui, true, t("Open the whole log")).clicked() {
                         win::open(engine::log(&self.dirs));
@@ -879,7 +881,7 @@ impl App {
                 });
             });
         }
-        section(ui, &t("Start"), |ui| {
+        section(ui, &t("How it starts"), |ui| {
             row(ui, soft(t("Intro movie")), |ui| {
                 let on = self.own.is("skip_intro", "1");
                 let all = [(false, t("show")), (true, t("skip"))];
@@ -1119,9 +1121,10 @@ impl App {
                 ui.label(muted(t("The game is running or something is being prepared. Saves wait until that ends.")));
             }
             ui.horizontal_wrapped(|ui| {
+                ui.set_row_height(48.0);
                 let label = ui.label(soft(t("Name")));
                 let field = egui::TextEdit::singleline(&mut self.name).desired_width(220.0).char_limit(60);
-                let field = field.min_size(egui::vec2(0.0, 40.0)).align(egui::Align2::LEFT_CENTER);
+                let field = field.min_size(egui::vec2(0.0, 48.0)).align(egui::Align2::LEFT_CENTER);
                 look::follow(ui.add(field)).labelled_by(label.id);
                 if look::primary(ui, !locked && self.saved.is_some(), t("Back up now")).clicked() {
                     let name = std::mem::take(&mut self.name);
@@ -1183,6 +1186,7 @@ impl App {
         ui.add_space(4.0);
         ui.add(egui::Label::new(name).truncate());
         look::line(ui, mono(format!("{}  {size} KB", i18n::date(&backup.stamp))), |ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
             if look::quiet(ui, !locked, t("Delete")).clicked() {
                 match saves::delete(&self.dirs, backup) {
                     Ok(gone) => {
@@ -1310,6 +1314,7 @@ impl App {
             ui.label(prose(t("Free software under the GPL, version 3 or later. The engine is ReVIctory by its authors. Typefaces: Instrument Serif, Inter and Geist Mono, under the SIL Open Font License.")));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
                 for (name, address) in [
                     (l("Open the official page"), "https://github.com/luannzin/port-gellhorn"),
                     (l("Open AMD's drivers"), "https://www.amd.com/en/support"),

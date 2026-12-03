@@ -167,9 +167,10 @@ fn caps(ui: &Ui, text: &str, color: Color32) -> Arc<Galley> {
 /// the words come up one after the other when the text has changed.
 pub fn display(ui: &mut Ui, text: &str, sizes: &[f32], lines: usize, rise: bool) -> Response {
     let width = ui.available_width();
-    let place = |ui: &Ui, size: f32| {
+    // The words with their places, and how many lines they take. None when one of them is wider than there is room.
+    let place = |ui: &Ui, size: f32, width: f32| {
         let mut words: Vec<(Arc<Galley>, f32, usize)> = Vec::new();
-        let (mut x, mut line) = (0.0, 0);
+        let (mut x, mut line, mut fits) = (0.0, 0, true);
         for word in text.to_uppercase().split_whitespace() {
             let mut format = TextFormat::simple(FontId::new(size, FontFamily::Name(DISPLAY.into())), CREAM);
             format.extra_letter_spacing = -0.012 * size;
@@ -178,17 +179,26 @@ pub fn display(ui: &mut Ui, text: &str, sizes: &[f32], lines: usize, rise: bool)
             if x > 0.0 && x + wide > width {
                 (x, line) = (0.0, line + 1);
             }
+            fits &= wide <= width;
             words.push((galley, x, line));
             x += wide + 0.22 * size;
         }
-        (words, line + 1)
+        (words, line + 1, fits)
     };
-    let (mut size, (mut words, mut count)) = (sizes[0], place(ui, sizes[0]));
-    for &next in &sizes[1..] {
-        if count > lines {
-            size = next;
-            (words, count) = place(ui, size);
+    let last = sizes[sizes.len() - 1];
+    let good = |&size: &f32| {
+        let (_, count, fits) = place(ui, size, width);
+        count <= lines && fits
+    };
+    let size = sizes.iter().copied().find(good).unwrap_or(last);
+    let (mut words, count, _) = place(ui, size, width);
+    // As narrow as it gets in that many lines: no word is left alone on the last one.
+    for part in (10..20u8).rev() {
+        let (even, same, fits) = place(ui, size, width * f32::from(part) / 20.0);
+        if same > count || !fits {
+            break;
         }
+        words = even;
     }
     // Capitals need no room for descenders, but a cedilla hangs, and accents stand over them.
     let leading = 1.05 * size;
@@ -253,7 +263,8 @@ fn press(ui: &mut Ui, kind: Kind, enabled: bool, text: &str) -> Response {
     let size = match kind {
         Kind::Solid => vec2((galley.size().x + 56.0).max(148.0), 48.0),
         Kind::Outline => vec2(galley.size().x + 36.0, 40.0),
-        Kind::Quiet => vec2(galley.size().x + 8.0, 40.0),
+        // No box, so its words stand on the edge.
+        Kind::Quiet => vec2(galley.size().x, 40.0),
     };
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let r = follow(r);
@@ -298,7 +309,7 @@ fn press(ui: &mut Ui, kind: Kind, enabled: bool, text: &str) -> Response {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if r.has_focus() {
-        focus_ring(ui, rect.expand(3.0));
+        focus_ring(ui, rect.expand2(if kind == Kind::Quiet { vec2(6.0, 0.0) } else { vec2(3.0, 3.0) }));
     }
     r
 }
@@ -415,11 +426,18 @@ pub fn hairline(ui: &mut Ui) {
     ui.painter().rect_filled(rect, 0.0, HAIRLINE);
 }
 
-/// A name at the left and what `add` puts at the right, in one line.
+/// A name at the left and what `add` puts at the right, in one line. In two where a line is too short for both.
 pub fn line(ui: &mut Ui, name: RichText, add: impl FnOnce(&mut Ui)) {
+    let one = ui.available_width() >= 500.0;
+    if !one {
+        ui.add_space(8.0);
+        ui.label(name.clone());
+    }
     ui.horizontal(|ui| {
         ui.set_min_height(40.0);
-        ui.label(name);
+        if one {
+            ui.label(name);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), add);
     });
 }

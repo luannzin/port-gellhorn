@@ -27,6 +27,9 @@ use eframe::egui;
 
 use settings::{Dirs, File};
 
+/// The smallest window. A player who has zoomed in to 200 % sees a window of 960 as one of 480.
+const MIN: (f32, f32) = (480.0, 420.0);
+
 fn main() -> eframe::Result {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let has = |name: &str| args.iter().any(|a| a == name);
@@ -59,13 +62,13 @@ fn main() -> eframe::Result {
     update::clean_up(&dirs);
     // For pictures of whole pages, and of the smallest window.
     let height = if has("--shots") { 1000.0 } else { 700.0 };
-    let width = if has("--narrow") { 620.0 } else { 960.0 };
+    let width = if has("--narrow") { MIN.0 } else { 960.0 };
     let icon = egui::IconData { rgba: mark::mark(), width: 32, height: 32 };
     let viewport = egui::ViewportBuilder::default()
         .with_title(ui::TITLE)
         .with_app_id("port-gellhorn")
         .with_inner_size([width, height])
-        .with_min_inner_size([620.0, 420.0])
+        .with_min_inner_size(MIN)
         .with_icon(icon);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let after_game = has("--after-game");
