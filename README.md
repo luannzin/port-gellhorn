@@ -18,6 +18,7 @@ failed too.
 > copy of the game, with its files readable on disk. Nothing here decrypts anything or goes
 > online.
 
+- [Status](#status)
 - [Benchmark](#benchmark)
 - [What the runs found](#what-the-runs-found)
 - [Install](#install)
@@ -27,6 +28,27 @@ failed too.
 - [What didn't work](#what-didnt-work)
 - [Frame generation](#frame-generation)
 - [Known problems](#known-problems)
+
+## Status
+
+Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, as of
+2026-12-02:
+
+| Part | Status | How far |
+|---|---|---|
+| Menus, with the keyboard | Works | Every run below starts through them |
+| The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right |
+| The first playable room | Works | About 22 frames a second rendered |
+| FSR frame generation, FSR 3.1 and 4 | Works | Up to 40 frames a second shown |
+| Sound | Works | 97 to 100 % of real time in the cutscene |
+| Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
+| Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it |
+| Dark specks in corners | Open | See [Known problems](#known-problems) |
+| 30 frames a second rendered | Open | Not reached on this PC |
+| The open world and the story after the prologue | Not tested | The measurements stop at the first room |
+
+Each change to the layer's code comes with unit tests: 190 in the graphics part and 50 in the system
+part passed at the last commit that changed it (`cargo test`).
 
 ## Benchmark
 
