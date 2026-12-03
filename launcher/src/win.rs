@@ -102,11 +102,11 @@ pub fn locale() -> String {
     narrow(&name)
 }
 
-/// Year, month, day, hour, minute, second.
-pub fn now() -> [u16; 6] {
+/// The local time as `20261202-140300`.
+pub fn stamp() -> String {
     let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut t) };
-    [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond]
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
 /// Every running process: its number and its file name.

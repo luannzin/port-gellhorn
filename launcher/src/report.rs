@@ -135,9 +135,8 @@ fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
 /// Writes the zip and says where it is.
 pub fn make(dirs: &Dirs, own: &File, pc: &Pc) -> Result<PathBuf, String> {
     let words = private();
-    let [y, m, d, h, min, s] = win::now();
     let folder = dirs.own().join("reports");
-    let path = folder.join(format!("report-{y:04}{m:02}{d:02}-{h:02}{min:02}{s:02}.zip"));
+    let path = folder.join(format!("report-{}.zip", win::stamp()));
     let cannot = |e: &dyn std::fmt::Display| tf("Cannot write {}: {}", &[&path.display().to_string(), &e.to_string()]);
     fs::create_dir_all(&folder).map_err(|e| cannot(&e))?;
     let mut zip = zip::ZipWriter::new(fs::File::create(&path).map_err(|e| cannot(&e))?);

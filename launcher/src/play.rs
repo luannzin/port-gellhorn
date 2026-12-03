@@ -100,12 +100,6 @@ pub fn start_waiting(dirs: &Dirs) -> Result<(), String> {
     cmd.spawn().map(drop).map_err(|e| e.to_string())
 }
 
-/// The game's log of one run.
-fn new_log(dirs: &Dirs) -> PathBuf {
-    let [y, m, d, h, min, s] = win::now();
-    dirs.logs().join(format!("gellhorn-{y:04}{m:02}{d:02}-{h:02}{min:02}{s:02}.log"))
-}
-
 /// Our own logs, newest first. (Those of the scripts are called play-… and are left alone.)
 pub fn logs(dirs: &Dirs) -> Vec<PathBuf> {
     let ours = |p: &PathBuf| {
@@ -140,7 +134,7 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     for old in logs(dirs).into_iter().skip(KEEP_LOGS - 1) {
         let _ = fs::remove_file(old);
     }
-    let log = new_log(dirs);
+    let log = dirs.logs().join(format!("gellhorn-{}.log", win::stamp()));
     let output = fs::File::create(dirs.logs().join("gellhorn-output.txt")).map_err(|e| e.to_string())?;
     let errors = output.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = victory(dirs, &own, &pc);

@@ -173,10 +173,9 @@ fn made_of(backup: &Backup) -> List {
 }
 
 fn new_dir(dirs: &Dirs, kind: Kind) -> PathBuf {
-    let [y, m, d, h, min, s] = win::now();
     let kind = KINDS.iter().find(|k| k.0 == kind).map_or("", |k| k.1);
     // A number of their own for those of one second, so that the names sort by age.
-    let second = format!("{y:04}{m:02}{d:02}-{h:02}{min:02}{s:02}-");
+    let second = win::stamp() + "-";
     let there = fs::read_dir(backups(dirs)).into_iter().flatten().flatten();
     let number = |e: fs::DirEntry| e.file_name().to_string_lossy().strip_prefix(&second)?.get(..3)?.parse::<u32>().ok();
     let n = there.filter_map(number).max().map_or(0, |n| n + 1);
@@ -264,10 +263,8 @@ pub fn recover(dirs: &Dirs) -> Result<(), String> {
         // Between the renames, or after the second.
         (false, true, true) => fs::rename(&new, &saves).map_err(failed)?,
         (false, false, true) => fs::rename(&old, &saves).map_err(failed)?,
-        // Before the first rename: the copy may not be whole.
-        (_, true, false) => fs::remove_dir_all(&new).map_err(failed)?,
-        // Not a state that a swap can leave. The copy goes, the two others stay.
-        (true, true, true) => fs::remove_dir_all(&new).map_err(failed)?,
+        // Before the first rename: the copy may not be whole. (A swap cannot leave all three.)
+        (_, true, false) | (true, true, true) => fs::remove_dir_all(&new).map_err(failed)?,
         _ => {}
     }
     if old.exists() {

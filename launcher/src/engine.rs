@@ -296,8 +296,7 @@ fn install(dirs: &Dirs) -> Result<(), String> {
     if !first_line(ask).is_some_and(|l| l.starts_with("victory")) {
         return Err(t("The new engine does not start. The old one stays."));
     }
-    let [y, m, d, h, min, s] = win::now();
-    let stamp = format!("{}made={y:04}{m:02}{d:02}-{h:02}{min:02}{s:02}\n", recipe());
+    let stamp = format!("{}made={}\n", recipe(), win::stamp());
     settings::write(&new.join("engine.txt"), &stamp).map_err(io(&new))?;
     remove(&previous)?;
     if current.exists() {

@@ -52,7 +52,6 @@ struct Shared {
 pub struct Work(Arc<Shared>);
 
 /// The job's own end.
-#[derive(Clone)]
 pub struct Job(Arc<Shared>);
 
 pub fn job(repaint: impl Fn() + Send + Sync + 'static) -> (Work, Job) {
