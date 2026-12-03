@@ -16,9 +16,9 @@ out of the made frames. This repository is what got it there: one patch on top o
 ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
 failed too.
 
-> This repository has no game files, no code of the game and no executable. You need your own
-> copy of the game, with its files readable on disk. Nothing here decrypts anything or goes
-> online.
+> This repository and its releases have no game files and no code of the game. You need your own
+> copy of the game, with its files readable on disk. Nothing here decrypts anything. Only the
+> launcher goes online, for its own downloads.
 
 - [Status](#status)
 - [Launcher](#launcher)
@@ -47,7 +47,7 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
 | Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it |
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
-| Launcher, English and Portuguese | Version 0.1, as source | Its own 37 tests pass. No ready-made download yet |
+| Launcher, English and Portuguese | [Version 0.1.0](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
 | 30 frames a second rendered | Open | Not reached on this PC |
 | The open world and the story after the prologue | Not tested | The measurements stop at the first room |
 
@@ -72,7 +72,14 @@ It never gets game files for you, sends nothing, changes no Windows setting and 
 What it may download, and how each download is checked, is in [launcher/README.md](launcher/README.md).
 The drawings are made by the program itself, nothing in them is Rockstar's.
 
-There is no release yet, so for now it is built from source (Rust and the Visual Studio Build Tools):
+**Download: [port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest)**, one file, nothing to
+install. It fetches the ready-made engine from the same release and offers newer launchers when there are some, each
+checked against my signature. It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
+and signs that it did (`gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`). The engine is built on my
+PC, and all of its source is on the release page. Windows may warn that it does not know the program, because it has no
+paid certificate.
+
+Or from source (Rust and the Visual Studio Build Tools):
 
 ```powershell
 git clone https://github.com/luannzin/port-gellhorn
@@ -272,7 +279,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Fifty-four files of ReVIctory changed or added, 2,443 lines added and 403 taken out, with
+Sixty-three files of ReVIctory changed or added, 3,423 lines added and 606 taken out, with
 ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
@@ -395,8 +402,9 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   off). ReVIctory's own modes put the early work in place of the later one, and next to all of it
   was thrown away here. This one only adds to it. It gives nothing in the first room, where few
   copies are left to start early.
-- **Small things**: the window is called Port Gellhorn and shows the frame rate, and scripted menu keys
+- **Small things**: the window is called Port Gellhorn and shows the frame rate. Scripted menu keys
   (`VICTORY_KEYS`) work in the plain build too when it is built with `--features keys`, for tests.
+  ReVIctory's own start page has its name in plain text, in place of a logo and a picture in Rockstar's style.
 
 ## What didn't work
 
