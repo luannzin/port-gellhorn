@@ -48,7 +48,7 @@ fn main() {
             fail("hint: some words first\nfatal: the repository is gone\nerror: more words", 128);
         }
         if command == "rev-parse" {
-            println!("925ac0a32f6a05c31373a2843bc555f57afba4f7");
+            println!("{}", told("head").unwrap_or_default());
         }
     } else if has("build") {
         println!("   Compiling fake v0.0.0");

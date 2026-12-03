@@ -273,17 +273,19 @@ pub mod tests {
     }
 
     /// Runs the patch's script with a fake engine that prints what it was given, and compares. It runs ReVIctory's own
-    /// play.ps1 in its turn: skipped where that checkout is not there.
+    /// play.ps1 in its turn, as it is at the pinned commit: skipped where no `base` has that commit.
     #[test]
     fn the_preset_is_what_the_scripts_set() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let play = here.ancestors().map(|a| a.join(r"base\scripts\play.ps1")).find(|p| p.is_file());
-        let Some(play) = play else {
-            eprintln!("skipped: no base\\scripts\\play.ps1");
+        let base = here.ancestors().map(|a| a.join("base")).find(|b| b.join(".git").exists());
+        let play = format!("{}:scripts/play.ps1", crate::engine::COMMIT);
+        let git = |base| std::process::Command::new("git").arg("-C").arg(base).args(["show", &play]).output().ok();
+        let Some(play) = base.and_then(git).filter(|out| out.status.success()) else {
+            eprintln!("skipped: no base with {play}");
             return;
         };
         let dir = folder("preset");
-        std::fs::copy(play, dir.join("play.ps1")).unwrap();
+        std::fs::write(dir.join("play.ps1"), play.stdout).unwrap();
         let patch = crate::engine::patch();
         let (_, script) = patch.split_once("\n+++ b/scripts/play-rx7600.ps1\n").unwrap();
         let script = script.split("\ndiff --git").next().unwrap();

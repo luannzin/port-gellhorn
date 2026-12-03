@@ -217,6 +217,23 @@ mod tests {
         fs::remove_dir_all(dirs.local).unwrap();
     }
 
+    /// The real shaders, with the engine that `a_real_build` left in the folder REAL and the player's own copy of the
+    /// game, the file in GAME: `cargo test -- --ignored --nocapture the_real_shaders`.
+    #[test]
+    #[ignore = "needs a built engine and the game, and takes minutes"]
+    fn the_real_shaders() {
+        let var = |name| PathBuf::from(std::env::var_os(name).unwrap());
+        let dirs = Dirs { local: var("REAL") };
+        let mut own = File::open(dirs.own_file());
+        own.set("game", &var("GAME").to_string_lossy()).unwrap();
+        let pc = crate::pc::look(&dirs);
+        let (work, job) = work::job(|| ());
+        shaders(&dirs, &own, &pc, &job).unwrap();
+        let (state, cache) = (work.state(), check(&dirs, &own, &pc).unwrap());
+        eprintln!("{} of {}, {} s, {cache:?}", state.done, state.total, state.seconds());
+        assert!(cache.shaders_fresh);
+    }
+
     #[test]
     fn a_warm_can_be_stopped() {
         let (dirs, own, pc) = home("warm");
