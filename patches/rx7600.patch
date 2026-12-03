@@ -527,6 +527,28 @@ index 7e2e39b..757e970 100644
  }
  
  /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size.
+diff --git a/crates/victory-gpu/src/copystat.rs b/crates/victory-gpu/src/copystat.rs
+index f2765af..ebb41f0 100644
+--- a/crates/victory-gpu/src/copystat.rs
++++ b/crates/victory-gpu/src/copystat.rs
+@@ -982,7 +982,7 @@ fn commit_parts(private: u64, local: u64, shared: u64, named: [u64; 2], allocato
+ fn log_commit(private: u64, card: [u64; 4], windows: u64) {
+     use std::sync::atomic::Ordering::Relaxed;
+     let mb = |v: u64| v as f64 / (1 << 20) as f64;
+-    let lists = crate::host::ALIVE[0].load(Relaxed);
++    let lists = crate::host::rec::MADE.load(Relaxed);
+     let own_preludes = crate::host::OWN_PRELUDES.load(Relaxed);
+     let pooled = crate::host::preludes::counts();
+     let named = if crate::ledger::on() { crate::ledger::totals() } else { [0, 0] };
+@@ -992,7 +992,7 @@ fn log_commit(private: u64, card: [u64; 4], windows: u64) {
+         "memory, what the commit holds: {:.0} MB private = the card's own memory in use {:.0} MB (it counts against \
+          the commit too) + the PC's memory the card uses {:.0} MB + the rest {:.0} MB; of the card's own, the ledger \
+          names {:.0} MB; of the PC's, the ledger names {:.0} MB (windows of title memory {:.0} MB among them), command \
+-         memory is at least {:.0} MB (1 MB for each command allocator: {} host lists, {} preludes of their own, {} \
++         memory is at least {:.0} MB (1 MB for each command allocator: {} for all host lists, {} preludes of their own, {} \
+          pooled for preludes, with {} lists kept, of {} allocators and {} lists made; VICTORY_PRELUDE_POOL), and \
+          {:.0} MB is not named; of the \
+          rest our own allocations are {:.0} MB (the title's heaps and the driver's own are the others: the memory map \
 diff --git a/crates/victory-gpu/src/cores.rs b/crates/victory-gpu/src/cores.rs
 index f90970b..94e16a4 100644
 --- a/crates/victory-gpu/src/cores.rs
@@ -772,10 +794,21 @@ index e381c9c..05f51a2 100644
          once!(info, picture = ?size, buffer = ?buffer, "FidelityFX frame generation: the HUD-less picture (taken before the title's UI composite) goes with the generated frames; the title's UI is kept out of interpolation");
          Resource {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index bddd385..e4c24a6 100644
+index bddd385..f29e31e 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
-@@ -1594,8 +1594,7 @@ fn trim_batch_buffers() {
+@@ -677,7 +677,9 @@ fn sweep() {
+     #[cfg(feature = "diagnostics")]
+     crate::book::check();
+     crate::residency::refresh();
+-    if crate::residency::pressured() {
++    // (Not already under pressure, which is the normal state on 16 GiB: what went was what the
++    // frames use, made again and waited for every second. After LucVIa 4701cf3a, GPL-3.0.)
++    if crate::residency::critical_commit() {
+         trim_spare_chunks();
+     }
+     // Under the commit floor (`crate::commit`): the spare things this module
+@@ -1594,8 +1596,7 @@ fn trim_batch_buffers() {
  
  /// A host command list and its allocator, always used together.
  pub(crate) struct HostList {
@@ -785,7 +818,7 @@ index bddd385..e4c24a6 100644
      pub(crate) list: rec::Rec,
      /// Work for submission time, in recorded order.
      deferred: Mutex<Deferred>,
-@@ -1712,10 +1711,7 @@ const STAMPS: u32 = 4096;
+@@ -1712,10 +1713,7 @@ const STAMPS: u32 = 4096;
  #[cfg(feature = "diagnostics")]
  type Note = (String, Option<(u64, u64)>);
  
@@ -797,7 +830,30 @@ index bddd385..e4c24a6 100644
  
  /// What a list does with a depth texture that has a colour twin
  /// ([`crate::resource::Twin`]). Lists are recorded on many threads and run
-@@ -2706,6 +2702,15 @@ struct CardPlan {
+@@ -2344,8 +2342,9 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
+ /// lists put a few constants or a rectangle's corners there, and every
+ /// list that did took 4 MiB of the PC's memory for it.
+ const SCRATCH_FIRST: u64 = 256 << 10;
+-/// The most bytes of chunks kept while no list holds them.
+-const SPARE_MOST: u64 = 128 << 20;
++/// The most bytes of chunks kept while no list holds them (the frames use 153 to 191 MB of them:
++/// LucVIa).
++const SPARE_MOST: u64 = 256 << 20;
+ /// The same with [`keep_freed`].
+ const SPARE_KEPT: u64 = 1 << 30;
+ 
+@@ -2452,8 +2451,8 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
+     drop(freed);
+ }
+ 
+-/// Lets go of the scratch chunks kept idle, when the system is short of
+-/// memory (`VICTORY_RESIDENCY=1`, [`crate::residency::pressured`]).
++/// Lets go of the scratch chunks kept idle, when the system is very short of
++/// memory (`VICTORY_RESIDENCY=1`, [`crate::residency::critical_commit`]).
+ fn trim_spare_chunks() {
+     let freed: Vec<(Chunk, u64)> = {
+         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+@@ -2706,6 +2705,15 @@ struct CardPlan {
      /// With [`relay`]: the number of the send to copies in the card's memory
      /// that the submission ran behind ([`QUEUE_ORDER`]).
      sent_as: u64,
@@ -813,7 +869,7 @@ index bddd385..e4c24a6 100644
      /// With [`upcheck`]: the look at what it sent up.
      looks: Option<upcheck::Looks>,
      /// With [`send`]: the memory its sends come from.
-@@ -2714,6 +2719,10 @@ struct CardPlan {
+@@ -2714,6 +2722,10 @@ struct CardPlan {
      up: Option<upq::Slot>,
  }
  
@@ -824,7 +880,7 @@ index bddd385..e4c24a6 100644
  /// One piece of submission-time work, in recorded order.
  enum Step {
      /// A copy into title memory (destination, source, bytes): the title's
-@@ -3071,6 +3080,17 @@ fn relay_copy() -> bool {
+@@ -3071,6 +3083,17 @@ fn relay_copy() -> bool {
      *ON.get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY").is_some_and(|v| v == "1"))
  }
  
@@ -842,7 +898,7 @@ index bddd385..e4c24a6 100644
  /// Told when something joins [`LINE`], for the thread that lands flights
  /// ([`relay`]); [`LINE_MOVED`] stays the word for the thread that looks at
  /// what queues hold.
-@@ -3190,6 +3210,29 @@ fn late_writes() -> bool {
+@@ -3190,6 +3213,29 @@ fn late_writes() -> bool {
  /// (address, end).
  type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
  
@@ -872,7 +928,7 @@ index bddd385..e4c24a6 100644
  /// What [`Host::submit`] hands back for a submission it sent and did not
  /// wait for.
  struct Sent {
-@@ -3383,6 +3426,8 @@ fn acquire_flight_guards(
+@@ -3383,6 +3429,8 @@ fn acquire_flight_guards(
      if !prep::wanted() {
          return Vec::new();
      }
@@ -881,17 +937,33 @@ index bddd385..e4c24a6 100644
      let mut seen: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>> = Default::default();
      let mut guards = Vec::new();
      if let Some(whole) = whole {
-@@ -5008,8 +5053,7 @@ impl Host {
+@@ -4962,13 +5010,11 @@ impl Host {
+     fn make_list(&self) -> windows::core::Result<HostList> {
+         // SAFETY: plain object creation.
+         unsafe {
+-            let allocator: ID3D12CommandAllocator = self
+-                .device
+-                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
++            let place = rec::take(&self.device)?;
+             let list: ID3D12GraphicsCommandList = self.device.CreateCommandList(
+                 0,
+                 D3D12_COMMAND_LIST_TYPE_DIRECT,
+-                &allocator,
++                &place.0.0,
+                 None,
+             )?;
+             let prelude = OnceLock::new();
+@@ -5008,8 +5054,7 @@ impl Host {
                  hudless: std::sync::atomic::AtomicBool::new(false),
                  prepared: std::sync::atomic::AtomicU64::new(0),
                  prep: Mutex::new(None),
 -                allocator,
 -                list: rec::Rec::new(list),
-+                list: rec::Rec::with_allocator(list, allocator),
++                list: rec::Rec::parked(list, place),
                  deferred: Mutex::default(),
                  scratch: Mutex::default(),
                  states: Mutex::default(),
-@@ -5175,10 +5219,14 @@ impl Host {
+@@ -5175,10 +5220,14 @@ impl Host {
          }
          // The ranges this submission's shaders may write, per copy.
          let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
@@ -909,7 +981,7 @@ index bddd385..e4c24a6 100644
          // With the relay: the order of the queue is held from here until
          // what is taken is on the queue, and the taking is numbered.
          let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
-@@ -5197,6 +5245,12 @@ impl Host {
+@@ -5197,6 +5246,12 @@ impl Host {
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
          let work = work.as_mut()?;
@@ -922,7 +994,7 @@ index bddd385..e4c24a6 100644
          // A copy whose shader writes are declared for the first time gets
          // its bytes from before, whole.
          let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
-@@ -5213,33 +5267,32 @@ impl Host {
+@@ -5213,33 +5268,32 @@ impl Host {
              }
          }
          let mut used: Vec<(bool, Prelude)> = Vec::new();
@@ -971,7 +1043,7 @@ index bddd385..e4c24a6 100644
                      }
                      // Every copy first, then one barrier call, then every
                      // pass: a wait between each copy and its pass had the
-@@ -5252,10 +5305,10 @@ impl Host {
+@@ -5252,10 +5306,10 @@ impl Host {
                          // the copy queue; the sends come from there.
                          if looks.is_none() && upq::on() {
                              let (memory, used) = own.source();
@@ -984,7 +1056,7 @@ index bddd385..e4c24a6 100644
                      }
                      // With `upq`: the PC's bytes come into a buffer of ours
                      // on the copy queue, and this list copies them from
-@@ -5273,7 +5326,7 @@ impl Host {
+@@ -5273,7 +5327,7 @@ impl Host {
                                  }
                              }
                          }
@@ -993,7 +1065,7 @@ index bddd385..e4c24a6 100644
                              let (card, offset, _, bytes) = ranges[i];
                              list.CopyBufferRegion(card, card_offsets[i] + offset, bounce, at, bytes);
                          });
-@@ -5310,9 +5363,9 @@ impl Host {
+@@ -5310,9 +5364,9 @@ impl Host {
                      if !sent.is_empty() {
                          list.ResourceBarrier(&sent);
                      }
@@ -1006,7 +1078,7 @@ index bddd385..e4c24a6 100644
                      for (shadow, ranges) in &dirty {
                          let (Some((_, Some(before), _)), size) = (shadow.card_sides(), shadow.card_hash_size()) else {
                              continue;
-@@ -5349,26 +5402,37 @@ impl Host {
+@@ -5349,26 +5403,37 @@ impl Host {
                          }
                      }
                      list.Close()?;
@@ -1054,7 +1126,7 @@ index bddd385..e4c24a6 100644
          };
          // Each byte once, as the copy-back joins the declared ranges. The
          // results go behind those of plans still in the air.
-@@ -5486,13 +5550,14 @@ impl Host {
+@@ -5486,13 +5551,14 @@ impl Host {
      /// when nothing of ours is on the card, so the compare's results start
      /// from the beginning again.
      fn card_done(&self, plan: CardPlan) {
@@ -1072,7 +1144,7 @@ index bddd385..e4c24a6 100644
              upq::give_back(slot);
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
-@@ -6828,6 +6893,8 @@ impl Host {
+@@ -6828,6 +6894,8 @@ impl Host {
              batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
          }
          stage.next("submit: the lists' steps");
@@ -1081,7 +1153,7 @@ index bddd385..e4c24a6 100644
          let valid_fills = turn_prep.as_ref().map(|tp| &tp.valid_fills);
          #[cfg_attr(not(feature = "diagnostics"), allow(clippy::unused_enumerate_index))]
          for (_run, list) in runs.iter().enumerate() {
-@@ -6835,13 +6902,13 @@ impl Host {
+@@ -6835,13 +6903,13 @@ impl Host {
              firsts.push(lists.len());
              #[cfg(feature = "diagnostics")]
              let preluding = std::time::Instant::now();
@@ -1097,7 +1169,16 @@ index bddd385..e4c24a6 100644
              }
              #[cfg(feature = "diagnostics")]
              marks.push((
-@@ -6910,7 +6977,7 @@ impl Host {
+@@ -6851,7 +6919,7 @@ impl Host {
+                     _ => crate::copystat::Timed::Title(_run),
+                 },
+             ));
+-            lists.push(list.list.cast().ok());
++            lists.push(list.list.submitted());
+         }
+         batch.fill();
+         stage.next("submit: the last refreshes");
+@@ -6910,7 +6978,7 @@ impl Host {
              shadow.writing(*at, *len);
          }
          let declared = declared_writes(runs);
@@ -1106,7 +1187,7 @@ index bddd385..e4c24a6 100644
          // The sends are taken: from here on the references hold what the
          // copies in the lists put.
          for (shadow, at, bytes) in batch.placed.drain(..) {
-@@ -6972,9 +7039,12 @@ impl Host {
+@@ -6972,9 +7040,12 @@ impl Host {
                  // declared. Its lists go to the queue, in this order among
                  // the others, on the send stage's thread.
                  send_stage::hand(send_stage::Job {
@@ -1119,6 +1200,16 @@ index bddd385..e4c24a6 100644
                      lists,
                      cuts,
                      value: *submitted,
+@@ -7585,8 +7656,7 @@ impl HostList {
+                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
+             }
+         }
+-        // SAFETY: our list.
+-        if let Err(e) = unsafe { self.list.Close() } {
++        if let Err(e) = self.list.close() {
+             fail(format_args!(
+                 "a host command list did not close ({e}): a command recorded into it was invalid"
+             ));
 @@ -7616,7 +7686,7 @@ impl HostList {
  
      /// Stable identity of this host list across moves into `Detached` (R2).
@@ -1137,7 +1228,7 @@ index bddd385..e4c24a6 100644
          #[cfg(feature = "diagnostics")]
          self.rt_ran();
          self.changed_something();
-@@ -7722,13 +7792,9 @@ impl HostList {
+@@ -7722,15 +7792,8 @@ impl HostList {
                  give_batch_buffers(buffers);
              }
          }
@@ -1148,13 +1239,14 @@ index bddd385..e4c24a6 100644
 -                .and_then(|()| self.list.Reset(&self.allocator, None))
 -        };
 -        if let Err(e) = reset {
-+        // (The list is not executing. With `VICTORY_LIST_PARK` it stays
-+        // closed, without an allocator, until it is used again.)
-+        if let Err(e) = self.list.reset() {
-             fail(format_args!("a host command list did not reset ({e})"));
-         }
+-            fail(format_args!("a host command list did not reset ({e})"));
+-        }
++        // (The list is not executing. It is opened at its next use.)
++        self.list.reset();
          #[cfg(feature = "diagnostics")]
-@@ -8056,8 +8122,16 @@ impl HostList {
+         crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
+     }
+@@ -8056,8 +8119,16 @@ impl HostList {
      /// title-written textures refreshed on this submission (`uploads`), it
      /// records `CopyTextureRegion` right before the list runs.
      /// `submission`: the number of the submission it runs in ([`preludes`]
@@ -1173,7 +1265,7 @@ index bddd385..e4c24a6 100644
          const COPY_DEST: u32 = 0x400;
          const COPY_SOURCE: u32 = 0x800;
          let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
-@@ -8180,6 +8254,8 @@ impl HostList {
+@@ -8180,6 +8251,8 @@ impl HostList {
              self.keep(&old.texture);
          }
          let has_copying = !copying.is_empty();
@@ -1182,7 +1274,7 @@ index bddd385..e4c24a6 100644
          barriers.extend(states.iter().filter_map(|(key, (first, last, copy))| {
              let real = copy.state.swap(*last, Ordering::Relaxed);
              let real = if has_copying {
-@@ -8187,12 +8263,21 @@ impl HostList {
+@@ -8187,12 +8260,21 @@ impl HostList {
              } else {
                  real
              };
@@ -1206,7 +1298,7 @@ index bddd385..e4c24a6 100644
          // From the pool shared by every list (`VICTORY_PRELUDE_POOL`): open
          // already; else the list's own, reset here.
          let pooled = preludes::on().then(|| {
-@@ -8251,7 +8336,7 @@ impl HostList {
+@@ -8251,7 +8333,7 @@ impl HostList {
          if pooled.is_some() {
              preludes::recorded(submission, list.clone());
          }
@@ -1215,7 +1307,7 @@ index bddd385..e4c24a6 100644
      }
  
      /// Notes what the command about to be recorded does, as a marker
-@@ -11189,8 +11274,6 @@ struct Meter {
+@@ -11189,8 +11271,6 @@ struct Meter {
      copy_stats_frames: u64,
      drawn: u64,
      logged: std::time::Instant,
@@ -1224,7 +1316,7 @@ index bddd385..e4c24a6 100644
  }
  
  impl Meter {
-@@ -11204,7 +11287,6 @@ impl Meter {
+@@ -11204,7 +11284,6 @@ impl Meter {
              copy_stats_frames: 0,
              drawn: crate::draw::drawn(),
              logged: now,
@@ -1232,7 +1324,7 @@ index bddd385..e4c24a6 100644
          }
      }
  
-@@ -11531,18 +11613,8 @@ impl Meter {
+@@ -11531,18 +11610,8 @@ impl Meter {
                      }
                  }
          });
@@ -1253,7 +1345,7 @@ index bddd385..e4c24a6 100644
          // Setting the text waits for the window's thread (a title thread,
          // which may not pump for a while), so a thread of ours does it and
          // presenting never waits; it takes the newest text when free.
-@@ -11937,7 +12009,10 @@ impl Host {
+@@ -11937,7 +12006,10 @@ impl Host {
                  let at = boxed.map(|(_, at)| at);
                  let (x, y) = at.unwrap_or((0, 0));
                  let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
@@ -1265,7 +1357,7 @@ index bddd385..e4c24a6 100644
                  fg.before_present(frame, (x, y, w, h), hudless, || settle_now(WHY_SYNC))
              });
              match p.framegen.as_mut() {
-@@ -12869,7 +12944,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+@@ -12869,7 +12941,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
          CreateWindowExW(
              WINDOW_EX_STYLE(0),
              CLASS,
@@ -1639,61 +1731,133 @@ index c5c3d3b..3bd8eaa 100644
          }
          let check = check_on();
 diff --git a/crates/victory-gpu/src/host/rec.rs b/crates/victory-gpu/src/host/rec.rs
-index 20b46e7..8fff259 100644
+index 20b46e7..4f2601e 100644
 --- a/crates/victory-gpu/src/host/rec.rs
 +++ b/crates/victory-gpu/src/host/rec.rs
-@@ -77,6 +77,38 @@ unsafe impl Send for Held {}
+@@ -15,8 +15,12 @@
+ //! With [`more`] (`VICTORY_JOIN_BARRIERS_MORE=1`) more of them are joined:
+ //! see there.
+ 
+-use std::sync::Mutex;
+-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++use std::collections::VecDeque;
++use std::sync::atomic::{
++    AtomicBool,
++    Ordering::{Acquire, Relaxed, Release},
++};
++use std::sync::{Arc, Mutex};
+ 
+ use windows::Win32::Graphics::Direct3D12::*;
+ 
+@@ -77,6 +81,95 @@ unsafe impl Send for Held {}
  /// made of them, and state changes folded into a held one ([`more`]).
  pub(crate) static STATS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
  
-+/// Whether a list gives its allocator back when it is reset and takes one
-+/// again at its next use (`VICTORY_LIST_PARK=1`; off by default: a list
-+/// keeps its own and is opened on it at once, as before).
++/// A command allocator up to [`per`] recordings lie in, one after the other:
++/// one of them open at a time, reset once the card is done with all of them.
++/// The pool holds one reference, each recording another.
 +///
-+/// An allocator keeps the driver's command memory it once grew to, 1 MB at
++/// After lennix1337/butucas-build (GPL-3.0, its `host/allocators.rs`). An
++/// allocator keeps the driver's command memory it once grew to, 1 MB at
 +/// least, through every reset, and that memory is the PC's shared with the
 +/// card. The title holds some 1,250 to 2,050 lists and records about 220 of
 +/// them a frame, and up to 512 more wait to be used again (`crate::list`):
-+/// 1.4 to 2.1 GB of command memory on a PC whose shared memory ends at
-+/// 7.45 GB (16 GB of RAM; play-20261201-195128, play-20261201-192103). Parked,
-+/// only the lists that record or wait to run hold one.
-+pub(crate) fn parks() -> bool {
-+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_PARK").is_some_and(|v| v == "1"))
++/// 1.4 to 2.1 GB with an allocator each, on a PC whose shared memory ends at
++/// 7.45 GB (16 GB of RAM; play-20261201-195128, play-20261201-192103). A probe
++/// on the RX 7600 (1,300 lists): 1,301 MB of shared memory with an allocator
++/// each, 83 MB with one for 16, and recording them took as long (112 to
++/// 114 ms). So a list has a place in one only from its first command to the
++/// end of its run.
++pub(super) struct Shared(pub(super) ID3D12CommandAllocator);
++
++// SAFETY: a free-threaded D3D12 object; the pool gives it to one recording
++// at a time.
++unsafe impl Send for Shared {}
++// SAFETY: as above.
++unsafe impl Sync for Shared {}
++
++/// Allocators no list records into: with room for more recordings (and how
++/// many lie in it), and full ones, oldest first.
++struct Pool {
++    open: Vec<(Arc<Shared>, u32)>,
++    full: VecDeque<Arc<Shared>>,
 +}
 +
-+/// An allocator nothing records on, reset.
-+struct Spare(ID3D12CommandAllocator);
++static POOL: Mutex<Pool> = Mutex::new(Pool { open: Vec::new(), full: VecDeque::new() });
 +
-+// SAFETY: a free-threaded D3D12 object nobody else holds.
-+unsafe impl Send for Spare {}
++/// Allocators made for lists.
++pub(crate) static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +
-+/// Allocators of parked lists, the last given first: the ones in use stay
-+/// the same few hundred, and what a busy moment made more than
-+/// [`SPARE_MOST`] goes back to the system.
-+static SPARE: Mutex<Vec<Spare>> = Mutex::new(Vec::new());
-+const SPARE_MOST: usize = 256;
++/// The most recordings in one allocator (`VICTORY_LISTS_PER_ALLOCATOR`).
++fn per() -> u32 {
++    static PER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *PER.get_or_init(|| std::env::var("VICTORY_LISTS_PER_ALLOCATOR").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(16))
++}
 +
-+/// Since the start: allocators made for a list that had parked its own,
-+/// taken from the spare ones, and let go as too many.
-+pub(crate) static PARKED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
++/// An allocator nothing records into, and the recordings that lie in it.
++pub(super) fn take(device: &ID3D12Device) -> windows::core::Result<(Arc<Shared>, u32)> {
++    let found = {
++        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
++        // The one last recorded into (its memory is warm), else the oldest
++        // full one whose recordings have all run.
++        pool.open.pop().or_else(|| {
++            let at = pool.full.iter().position(|s| Arc::strong_count(s) == 1)?;
++            pool.full.remove(at).map(|s| (s, per()))
++        })
++    };
++    let Some((mut shared, used)) = found else {
++        MADE.fetch_add(1, Relaxed);
++        // SAFETY: plain object creation.
++        return Ok((Arc::new(Shared(unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)? })), 0));
++    };
++    if Arc::get_mut(&mut shared).is_some() {
++        // SAFETY: no recording holds a place in it: none is open, and all
++        // that lay in it have run.
++        unsafe { shared.0.Reset()? };
++        return Ok((shared, 0));
++    }
++    Ok((shared, used))
++}
++
++/// A list's place in an allocator.
++struct Recording {
++    allocator: Arc<Shared>,
++    /// The recordings before it in the allocator, while the list is open
++    /// (and the allocator out of the pool).
++    open: Option<u32>,
++}
++
++impl Recording {
++    /// The list is closed: the next may record.
++    fn closed(&mut self) {
++        if let Some(before) = self.open.take() {
++            let allocator = self.allocator.clone();
++            let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
++            if before + 1 >= per() {
++                pool.full.push_back(allocator);
++            } else {
++                pool.open.push((allocator, before + 1));
++            }
++        }
++    }
++}
 +
  pub(crate) struct Rec {
      list: ID3D12GraphicsCommandList,
      list1: Option<ID3D12GraphicsCommandList1>,
-@@ -84,6 +116,11 @@ pub(crate) struct Rec {
+@@ -84,6 +177,11 @@ pub(crate) struct Rec {
      list7: Option<ID3D12GraphicsCommandList7>,
      any: AtomicBool,
      held: Mutex<Held>,
-+    /// The allocator the list records on; none while it is parked ([`parks`])
-+    /// or was made without one ([`Rec::new`]).
-+    allocator: Mutex<Option<ID3D12CommandAllocator>>,
++    /// Where its commands lie; none while it is parked or if it was made
++    /// without an allocator of the pool ([`Rec::new`]).
++    recording: Mutex<Option<Recording>>,
 +    /// Closed, with no allocator: opened at its next use ([`Rec::open`]).
 +    parked: AtomicBool,
  }
  
  impl Rec {
-@@ -91,7 +128,94 @@ impl Rec {
+@@ -91,7 +189,95 @@ impl Rec {
          let list1 = windows::core::Interface::cast::<ID3D12GraphicsCommandList1>(&list).ok();
          let list6 = windows::core::Interface::cast::<ID3D12GraphicsCommandList6>(&list).ok();
          let list7 = windows::core::Interface::cast::<ID3D12GraphicsCommandList7>(&list).ok();
@@ -1705,16 +1869,22 @@ index 20b46e7..8fff259 100644
 +            list7,
 +            any: AtomicBool::new(false),
 +            held: Mutex::new(Held(Vec::new())),
-+            allocator: Mutex::new(None),
++            recording: Mutex::new(None),
 +            parked: AtomicBool::new(false),
 +        }
 +    }
 +
-+    /// A list open on `allocator`, which is reset with it ([`Rec::reset`]).
-+    pub(crate) fn with_allocator(list: ID3D12GraphicsCommandList, allocator: ID3D12CommandAllocator) -> Self {
++    /// `list`, made open on `allocator` of the pool ([`take`]): parked until
++    /// its first use.
++    pub(super) fn parked(list: ID3D12GraphicsCommandList, (allocator, before): (Arc<Shared>, u32)) -> Self {
 +        let rec = Self::new(list);
-+        *rec.allocator.lock().unwrap_or_else(|e| e.into_inner()) = Some(allocator);
++        *rec.place() = Some(Recording { allocator, open: Some(before) });
++        rec.reset();
 +        rec
++    }
++
++    fn place(&self) -> std::sync::MutexGuard<'_, Option<Recording>> {
++        self.recording.lock().unwrap_or_else(|e| e.into_inner())
 +    }
 +
 +    /// The list's address, without opening a parked list.
@@ -1722,62 +1892,57 @@ index 20b46e7..8fff259 100644
 +        windows::core::Interface::as_raw(&self.list) as usize
 +    }
 +
-+    /// The list has run and is closed: its allocator is reset and the list
-+    /// opened on it again, or with [`parks`] the allocator is given away and
-+    /// the list stays closed until its next use.
-+    pub(crate) fn reset(&self) -> windows::core::Result<()> {
-+        let mut own = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
-+        // (Parked already, and nothing recorded since: nothing to reset.)
-+        let Some(allocator) = own.take() else {
-+            return Ok(());
-+        };
-+        // SAFETY: the list is closed and its submissions have run.
-+        unsafe { allocator.Reset()? };
-+        if !parks() {
-+            // SAFETY: as above.
-+            let opened = unsafe { self.list.Reset(&allocator, None) };
-+            *own = Some(allocator);
-+            return opened;
++    /// Closes the list, with what is held recorded first. A parked one is
++    /// opened first: it may be submitted as it is.
++    pub(crate) fn close(&self) -> windows::core::Result<()> {
++        // SAFETY: an open list of ours (`deref`).
++        let closed = unsafe { (**self).Close() };
++        if let Some(recording) = self.place().as_mut() {
++            recording.closed();
 +        }
-+        self.parked.store(true, std::sync::atomic::Ordering::Release);
-+        drop(own);
-+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-+        if spare.len() < SPARE_MOST {
-+            spare.push(Spare(allocator));
-+        } else {
-+            PARKED[2].fetch_add(1, Relaxed);
-+        }
-+        Ok(())
++        closed
 +    }
 +
-+    /// Opens a parked list on a spare allocator, or a new one.
++    /// The list for the queue: closed. A parked one holds commands whose
++    /// memory may be another list's by now, and goes empty.
++    pub(crate) fn submitted(&self) -> Option<ID3D12CommandList> {
++        if self.parked.load(Acquire)
++            && let Err(e) = self.close()
++        {
++            super::fail(format_args!("a parked host command list did not close ({e})"));
++        }
++        windows::core::Interface::cast(&self.list).ok()
++    }
++
++    /// Only when the card is done with the list: its place in the allocator
++    /// is let go, and the list is opened at its next use.
++    pub(crate) fn reset(&self) {
++        // (One never closed: what went into it goes with it.)
++        if self.place().as_ref().is_some_and(|r| r.open.is_some()) {
++            let _ = self.close();
++        }
++        if self.place().take().is_some() {
++            self.parked.store(true, Release);
++        }
++    }
++
 +    #[cold]
 +    fn open(&self) {
-+        let mut own = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
-+        if !self.parked.load(std::sync::atomic::Ordering::Acquire) {
++        let mut place = self.place();
++        if !self.parked.load(Acquire) {
 +            return;
 +        }
-+        let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
-+        let allocator = match spare {
-+            Some(Spare(allocator)) => {
-+                PARKED[1].fetch_add(1, Relaxed);
-+                Ok(allocator)
-+            }
-+            None => {
-+                PARKED[0].fetch_add(1, Relaxed);
-+                // SAFETY: plain object creation.
-+                super::host().ok_or_else(windows::core::Error::empty).and_then(|h| unsafe {
-+                    h.device.CreateCommandAllocator::<ID3D12CommandAllocator>(D3D12_COMMAND_LIST_TYPE_DIRECT)
-+                })
-+            }
-+        };
-+        // SAFETY: a closed list, and an allocator nothing records on.
-+        let opened = allocator.and_then(|a| unsafe { self.list.Reset(&a, None) }.map(|()| a));
++        let opened = super::host().ok_or_else(windows::core::Error::empty).and_then(|h| take(&h.device)).and_then(|(allocator, before)| {
++            // SAFETY: a closed list whose runs are over, and an allocator
++            // nothing records into.
++            unsafe { self.list.Reset(&allocator.0, None)? };
++            Ok(Recording { allocator, open: Some(before) })
++        });
 +        match opened {
-+            Ok(allocator) => *own = Some(allocator),
++            Ok(recording) => *place = Some(recording),
 +            Err(e) => super::fail(format_args!("a parked host command list did not open ({e})")),
 +        }
-+        self.parked.store(false, std::sync::atomic::Ordering::Release);
++        self.parked.store(false, Release);
 +    }
 +
 +    /// Before any use of the list: a parked one is opened.
@@ -1789,7 +1954,7 @@ index 20b46e7..8fff259 100644
      }
  
      /// Records `barriers` now, or holds them for the next use of the list.
-@@ -102,6 +226,7 @@ impl Rec {
+@@ -102,6 +288,7 @@ impl Rec {
          if barriers.is_empty() {
              return;
          }
@@ -1797,7 +1962,7 @@ index 20b46e7..8fff259 100644
          if !on() {
              // (What was held while it was on goes first.)
              if self.any.load(Relaxed) {
-@@ -180,6 +305,7 @@ impl Rec {
+@@ -180,6 +367,7 @@ impl Rec {
      /// `Deref`). With [`more`] what is held stays held; else as `Deref`.
      pub(crate) fn quiet(&self) -> &ID3D12GraphicsCommandList {
          if more() {
@@ -1805,7 +1970,7 @@ index 20b46e7..8fff259 100644
              return &self.list;
          }
          self
-@@ -188,6 +314,7 @@ impl Rec {
+@@ -188,6 +376,7 @@ impl Rec {
      /// Cached `ID3D12GraphicsCommandList1`, leaving held barriers held when
      /// [`more`] is on (for `OMSetDepthBounds`).
      pub(crate) fn list1_quiet(&self) -> Option<&ID3D12GraphicsCommandList1> {
@@ -1813,7 +1978,7 @@ index 20b46e7..8fff259 100644
          if !more() && self.any.load(Relaxed) {
              self.flush();
          }
-@@ -197,6 +324,7 @@ impl Rec {
+@@ -197,6 +386,7 @@ impl Rec {
      /// Cached `ID3D12GraphicsCommandList6`, with held barriers recorded first
      /// (for `DispatchMesh`).
      pub(crate) fn list6(&self) -> Option<&ID3D12GraphicsCommandList6> {
@@ -1821,7 +1986,7 @@ index 20b46e7..8fff259 100644
          if self.any.load(Relaxed) {
              self.flush();
          }
-@@ -209,6 +337,7 @@ impl Rec {
+@@ -209,6 +399,7 @@ impl Rec {
      /// # Safety
      /// An open list.
      pub(crate) unsafe fn global(&self, barrier: &D3D12_GLOBAL_BARRIER) -> bool {
@@ -1829,7 +1994,7 @@ index 20b46e7..8fff259 100644
          if self.any.load(Relaxed) {
              self.flush();
          }
-@@ -358,6 +487,7 @@ impl std::ops::Deref for Rec {
+@@ -358,6 +549,7 @@ impl std::ops::Deref for Rec {
  
      /// The list, with what is held recorded first.
      fn deref(&self) -> &ID3D12GraphicsCommandList {
@@ -1837,21 +2002,37 @@ index 20b46e7..8fff259 100644
          if self.any.load(Relaxed) {
              self.flush();
          }
-@@ -367,6 +497,14 @@ impl std::ops::Deref for Rec {
+@@ -383,6 +575,30 @@ pub(crate) fn line(frames: f64) {
+ mod tests {
+     use super::*;
  
- /// For the frame-rate line.
- pub(crate) fn line(frames: f64) {
-+    if parks() {
-+        let [made, taken, gone] = [0, 1, 2].map(|i| PARKED[i].load(Relaxed));
-+        let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).len();
-+        tracing::info!(
-+            "host lists' allocators given back at a reset (VICTORY_LIST_PARK=1), since the start: {made} made for a list \
-+             that had none, {taken} taken from the spare ones, {gone} let go as more than {SPARE_MOST} spare; {spare} spare now"
-+        );
++    /// On the card: two lists open at a time never share an allocator, 40
++    /// recorded one after the other share few, and one submitted again after
++    /// its reset runs nothing.
++    #[test]
++    fn lists_share_allocators_once_closed() {
++        let Some(host) = crate::host::host() else { return };
++        let lists: Vec<_> = (0..40).filter_map(|_| host.new_list().ok()).collect();
++        let at = |l: &crate::host::HostList| l.list.place().as_ref().map(|r| Arc::as_ptr(&r.allocator));
++        assert!(lists.iter().all(|l| at(l).is_none()), "none before the first command");
++        let (a, b): (&ID3D12GraphicsCommandList, &ID3D12GraphicsCommandList) = (&lists[0].list, &lists[1].list);
++        // SAFETY: two open lists.
++        unsafe { (a.ClearState(None), b.ClearState(None)) };
++        assert!(at(&lists[0]).is_some() && at(&lists[0]) != at(&lists[1]));
++        lists.iter().for_each(|l| l.close());
++        let held: std::collections::BTreeSet<_> = lists.iter().map(at).collect();
++        assert!(held.len() <= 8, "{} allocators for 40 lists", held.len());
++        let all: Vec<_> = lists.iter().collect();
++        host.execute(&all);
++        lists.iter().for_each(|l| l.reset());
++        assert!(lists.iter().all(|l| at(l).is_none()), "none after the run");
++        host.execute(&all);
++        assert!(lists.iter().all(|l| at(l).is_some()), "closed again, empty");
 +    }
-     let [asked, made, folded] = [0, 1, 2].map(|i| STATS[i].swap(0, Relaxed) as f64 / frames);
-     if asked > 0.0 {
-         tracing::info!(
++
+     /// A buffer of the host device, or `None` without one.
+     fn buffer() -> Option<ID3D12Resource> {
+         Some(crate::host::host()?.shared_buffer(65536)?.0)
 diff --git a/crates/victory-gpu/src/host/send_stage.rs b/crates/victory-gpu/src/host/send_stage.rs
 index 9cd9ca4..41bf438 100644
 --- a/crates/victory-gpu/src/host/send_stage.rs
@@ -1994,84 +2175,24 @@ index f3cb140..1c47e80 100644
  
  /// The most title memory in place at once, in bytes
 diff --git a/crates/victory-gpu/src/list.rs b/crates/victory-gpu/src/list.rs
-index e816660..0056ab2 100644
+index e816660..2a1cb6f 100644
 --- a/crates/victory-gpu/src/list.rs
 +++ b/crates/victory-gpu/src/list.rs
-@@ -231,7 +231,7 @@ struct Idle(crate::host::HostList, u64);
- #[cfg(windows)]
- unsafe impl Send for Idle {}
- 
--/// Host lists that have run, reset and ready to record: the host side of
-+/// Host lists that have run, reset and closed again: the host side of
- /// a list a queue held, or of a part of a list cut at a wait, is taken
- /// from the title's list at its submission, and the title's list needs
- /// another. Each was made new and thrown away after its run: a hundred a
-@@ -258,10 +258,10 @@ fn pools() -> bool {
-     *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_POOL").is_none_or(|v| v != "0"))
- }
- 
--/// A host list open for recording: one that has run, as a title's list is
--/// after its reset, or a new one.
-+/// A host list, `open` for recording or closed: one that has run, as a
-+/// title's list is after its reset, or a new one.
- #[cfg(windows)]
--fn fresh_list() -> Option<crate::host::HostList> {
-+fn fresh_list(open: bool) -> Option<crate::host::HostList> {
-     let idle = {
-         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-         let taken = idle.0.pop();
-@@ -271,8 +271,19 @@ fn fresh_list() -> Option<crate::host::HostList> {
-         taken
-     };
-     match idle {
--        Some(Idle(list, _)) => Some(list),
--        None => crate::host::host().and_then(|h| h.new_list().ok()),
-+        Some(Idle(list, _)) => {
-+            if open {
-+                list.reset();
-+            }
-+            Some(list)
-+        }
-+        None => {
-+            let list = crate::host::host().and_then(|h| h.new_list().ok())?;
-+            if !open {
-+                list.close();
-+            }
-+            Some(list)
-+        }
-     }
- }
- 
-@@ -294,8 +305,12 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
+@@ -294,7 +294,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
              continue;
          }
          // As the title's reset does: what the list kept for its commands
 -        // goes, its allocators stay.
-+        // goes, its allocators stay. Kept closed: it stands in for a
-+        // submitted list, whose next call is a reset, and the thread that
-+        // submits has no time for the close (after oliedevofc/WelcomeToVice,
-+        // VICTORY_IDLE_CLOSED).
++        // goes, its place in an allocator among it (`crate::host::rec`).
          host.reset();
-+        host.close();
          let bytes = host.scratch_kept();
          let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-         if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
-@@ -337,7 +352,7 @@ fn cut(this: This, wait: ValueWait) {
-         list.gate.push(wait);
-         return;
-     }
--    let Some(fresh) = fresh_list() else {
-+    let Some(fresh) = fresh_list(true) else {
-         // shortcut: without a new host list the wait stands before the part
-         // it was recorded in.
-         static ONCE: std::sync::Once = std::sync::Once::new();
-@@ -445,12 +460,10 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
+@@ -445,12 +445,10 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
              }
              continue;
          }
--        let Some(fresh) = fresh_list() else {
-+        // Closed: the title's next call on its list is a reset.
-+        let Some(fresh) = fresh_list(false) else {
++        // Not opened: the title's next call on its list is a reset.
+         let Some(fresh) = fresh_list() else {
              continue;
          };
 -        // A new host list is open; the title's next call on its list is a
@@ -2080,13 +2201,12 @@ index e816660..0056ab2 100644
          // SAFETY: one of our lists, closed and submitted: nothing records
          // into it until the title resets it.
          let list = unsafe { &mut *this.cast_mut().cast::<List>() };
-@@ -517,12 +530,10 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
+@@ -517,12 +515,10 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
              order.push(i);
              continue;
          }
--        let Some(fresh) = fresh_list() else {
-+        // Closed: the title's next call on its list is a reset.
-+        let Some(fresh) = fresh_list(false) else {
++        // Not opened: the title's next call on its list is a reset.
+         let Some(fresh) = fresh_list() else {
              continue;
          };
 -        // A new host list is open; the title's next call on its list is a
@@ -2095,15 +2215,6 @@ index e816660..0056ab2 100644
          let list = this.cast_mut().cast::<List>();
          // SAFETY: one of our lists, closed and submitted: nothing records
          // into it until the title resets it.
-@@ -2561,7 +2572,7 @@ fn value_written(this: This, address: u64, value: u64) {
-         let Some(current) = list.host.as_ref() else {
-             return;
-         };
--        let Some(fresh) = fresh_list() else {
-+        let Some(fresh) = fresh_list(true) else {
-             return;
-         };
-         current.close();
 diff --git a/crates/victory-gpu/src/queue/behind.rs b/crates/victory-gpu/src/queue/behind.rs
 index 866c241..31c4bdd 100644
 --- a/crates/victory-gpu/src/queue/behind.rs
@@ -3215,6 +3326,21 @@ index 9027da0..e34c21c 100644
                      S_OK
                  );
                  let mut res = std::mem::MaybeUninit::<ApuResult>::zeroed();
+diff --git a/crates/victory-hle/src/modules/audio.rs b/crates/victory-hle/src/modules/audio.rs
+index df687d4..569e2e5 100644
+--- a/crates/victory-hle/src/modules/audio.rs
++++ b/crates/victory-hle/src/modules/audio.rs
+@@ -704,6 +704,10 @@ fn wake_decoder() {
+             std::thread::Builder::new()
+                 .name("victory XMA decoder".into())
+                 .spawn(|| {
++                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
++                    // Over the renderer's threads (MiniVI pull request 370, GPL-3.0).
++                    // SAFETY: this thread's own pseudo handle.
++                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+                     loop {
+                         xma().pump();
+                         // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
 diff --git a/crates/victory-hle/src/modules/dsp.rs b/crates/victory-hle/src/modules/dsp.rs
 index 39e1719..bb95c21 100644
 --- a/crates/victory-hle/src/modules/dsp.rs
@@ -4797,10 +4923,10 @@ index 719805d..89eb70b 100644
          let p = build(
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..c7332dc
+index 0000000..0bcca13
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,93 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -4825,9 +4951,6 @@ index 0000000..c7332dc
 +# - Not set, measured to give nothing or less here, each swapped every 15 s in one run:
 +#   VICTORY_ASK_SPREAD and VICTORY_SUBMIT_PREP (median 72-74 ms a frame with or without, the card
 +#   being the limit), VICTORY_JOIN_BARRIERS_MORE (3-5 ms a frame slower).
-+# - Not set, no gain in a run of its own: VICTORY_LIST_PARK=1 (allocators given back at a reset:
-+#   it works, 173 spare for 1,400 lists, and the memory shared with the card stays 5.85 GB;
-+#   play-20261201-212215).
 +# -Build release is the default here: 20.2 fps in the first room in two runs where the diag build had
 +# 19.2 in one (play-20261202-200618, 202338 and 201158). -Build diag has the measuring switches.
 +param(

@@ -960,7 +960,7 @@ A second reader (Claude Fable 5.2) read the whole path of one frame. What it fou
 | Proposal | Expected | Here |
 |---|---|---|
 | Small buffers on the card, now that there is room (`VICTORY_CARD_BUFFERS_MIN_KB=64`) | 0 to 4 ms of the card | To be run |
-| Early preparation that adds to the turn instead of replacing it | 6 to 8 ms of the submit thread in the cell, 10 to 15 in the cutscene | Written as `VICTORY_SUBMIT_PREP=pre`, to be run |
+| Early preparation that adds to the turn instead of replacing it | 6 to 8 ms of the submit thread in the cell, 10 to 15 in the cutscene | Written as `VICTORY_SUBMIT_PREP=pre`, run 220835: nothing in the cell |
 | Blocks that are written every frame left open (`VICTORY_GUARD_HOT=60` or `100`) | Up to 59 ms over all threads | To be run, judged by the faults and not by the frame |
 | New memory made ready ahead of use | Stutter: 15,000 waits, 27.9 s in one run | Not yet |
 | A map of the card's time by pass at two picture sizes | Only knowledge | Not yet |
@@ -983,7 +983,69 @@ over 27,000 steps a frame looks names up in tables and follows no pointers. The 
   reach half of that. At the Series S profile they reach 1,302 MB, so 1,770 MB stay empty for good, and textures
   are made as if the card were full. `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1400` is the switch for it.
 
-Both are to be measured.
+The first is in the patch, measured below. The second is to be measured.
+
+### The night's runs and readings (2026-12-02, 22:00 on)
+
+**Early copies (`VICTORY_SUBMIT_PREP=pre`, run 220835).** Swapped every 8 seconds in the cell: 46 to 47 ms a frame
+with and without. The early part finds 6 copies a frame and 4 of them are held back, so there is nothing left to
+start early: with `VICTORY_INPLACE=2` most copies are gone. Stays off.
+
+**The game's own compute queue.** It is 6 to 9 ms of card time a frame, and here it runs on the one queue everything
+runs on. [Copperframe](https://github.com/XaviFortes/VIctory-RDNA) and
+[butucas-build](https://github.com/lennix1337/butucas-build) both wrote a real compute queue for it. Copperframe
+keeps it off, and butucas-build measured 0.62 ms more a frame on an RTX 4070 SUPER, because the layer's own steps put
+25 to 30 waits between the two queues. Not taken over.
+
+**Where the card's time goes, first look.** In the cell the game's barrier groups give 689 waits a frame, and 147
+small dispatches of ours clamp indirect arguments. ReVIctory's author measured 1,713 dispatches in 7.9 ms on an RX
+9070 XT (`docs/card-time.md`); run 10 here had 3,198 in 31 ms. The card is 93 to 100 % busy but draws 97 of its 165
+watts, and its memory is 12 to 16 % busy.
+
+**RAM in the cell (run 220154).** 18.9 GB private: 6,083 MB are the card's own memory, 6,254 MB the PC's memory that
+the card uses (windows of the game's memory 3,040 MB), and 6,545 MB the rest (our own allocations 1,890 MB, the
+translations 164 MB of it). Of the second, 2,211 MB had no name in the log.
+
+**Command memory.** Each host list had a command allocator of its own, and the driver gives each at least 1 MB
+of that nameless memory and keeps it. A probe on this card, 1,300 lists:
+
+| | Shared memory | Private memory | Recording all lists |
+|---|---|---|---|
+| An allocator each | 1,301 MB | 1,575 MB | 112 to 124 ms |
+| One for 16 lists | 83 MB | 425 MB | 112 to 131 ms |
+
+So the lists now share allocators (after butucas-build's `host/allocators.rs`, GPL-3.0). That also explains run 14
+(212215): `VICTORY_LIST_PARK` gave a list's allocator back at its reset, and the idle list took another one at once,
+only to be closed.
+
+Run 224207, with that and with spare upload memory kept (LucVIa's find), against 220154 of the same evening:
+
+| In the cell | 220154 | 224207 |
+|---|---|---|
+| Frames a second, the middle (lowest, highest) | 21.4 (20.4, 21.9) | 21.8 (21.0, 22.8) |
+| Submit thread a frame | 38 to 43 ms | 34 to 38 ms |
+| Command allocators of the host lists | 1,369 | 172 |
+| The PC's memory of the card with no name | 2,211 MB | 1,053 MB |
+| Named: windows of the game's memory kept | 2,668 MB in 657 | 3,108 MB in 750 |
+| The PC's memory the card uses, in all (most in the run) | 6,240 MB (7,267) | 5,632 MB (6,811) |
+| Private memory of the process | 18,975 MB | 18,349 MB |
+| Waits for new memory, the whole run | 13,000, 26.1 s | 4,000, 12.3 s |
+| Upload chunks made | 9,081 | 178 |
+
+Half of the freed memory went at once to more kept windows, which are let go only when the room is short.
+
+**Also read:** MiniVI pull requests [370](https://github.com/Androtim/MiniVI/pull/370) (the sound decoder's thread
+ahead of the job workers, taken over; assuming that what shaders read is finite turns 0 times infinity into
+not-a-number, a possible source of the dark specks, since the script's `VICTORY_LEGACY_MUL=data` assumes it) and
+[371](https://github.com/Androtim/MiniVI/pull/371) (backing memory of small lists given back).
+[KaynVI](https://github.com/Caionickpi/KaynVI-Fork-GTA6) runs on the same card with a Ryzen 5 5600 and 24 GB: 13.6
+to 13.8 frames a second rendered over 26 and 34 minutes of city at 1664x936.
+[ReVictory-RDNA3](https://github.com/VGLALALA/ReVictory-RDNA3) measured an RX 7900 XTX with a 9800X3D in the city at
+4K: 24.4 in the middle of its longest run, the card 98 % busy, FSR 4 3.8 ms dearer than FSR 3, and a frame's 34 ms
+in a replay as the game's compute 10.9, mesh draws 5.4, draws 3.6, indirect dispatches 3.0, barriers 1.8, the layer's own
+about 4. [RDNA2-proton-cherrypick](https://github.com/zezic/RDNA2-proton-cherrypick) places small buffers of the
+card together, since AMD's driver gives each 256 KB however small; it found 1.7 GB of waste on an RX 7800 XT at
+1440p. The card is not full here, so it waits.
 
 Also read: [Darner](https://codefloe.com/TrustNo1/Darner), [VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM)
 (the key that lets frame generation's threads wait instead of spin came from there), and ReVIctory's own
