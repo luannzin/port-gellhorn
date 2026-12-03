@@ -1163,6 +1163,13 @@ DLLs that came with it (`bin/streamline`) are left out, in the program as well. 
 shader passes that run by default are 63 there (191 here, `DOM_LOADS` is asked for), and small copies are rounded up to
 64 KB, which ReVIctory's own test did not know yet.
 
+It runs, with all of its new switches off and the settings of `play-rx7600.ps1`, both engines in the diag build. In the
+first room, one run after the other: 22.8 frames a second with the new engine (run 090249), 22.6 with the old one
+(091429), 5.7 GB of the card in use with either. That is the same speed. Fifteen minutes without a device error (084152,
+the first run, without any pipeline made before). The pictures are right in the bar, the cell and at the window
+(092414). Neither engine closed within 25 s of being asked, in any of the four runs. The cutscene is not compared: the
+new engine had played it once, the old one for days.
+
 What gave way to ReVIctory's own version of the same thing: the BC7 fix, `VICTORY_SYNC_ASIDE` and
 `VICTORY_PRELUDE_ASIDE` (now its `pre_sync` and `plan_prelude`), and the detail distances, where its file has all but
 `VICTORY_WORLD_DIST_SCALE`. What stays from this patch: everything else in the README's list of changes.
