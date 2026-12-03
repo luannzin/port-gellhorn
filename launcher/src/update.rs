@@ -200,6 +200,10 @@ mod tests {
         let good = pair.sign(TEXT.as_bytes()).to_bytes();
         let update = signed(TEXT.as_bytes(), &good, &key, "0.1.0").unwrap().unwrap();
         assert_eq!((update.version.as_str(), update.notes.as_str()), ("0.2.0", "Faster."));
+        // With the same key, README.md's openssl line makes the same signature.
+        let openssl = "a70d67547a43d55b039134ee461e66e1b1773ab7269b86e8c03c7168394699776db09481adc1ba67663934d88c8590b\
+                       42efc120c6230d8a9c4e5af7dcf5a6d05";
+        assert_eq!(net::hex(&good), openssl);
         // The same and an older one.
         assert_eq!(signed(TEXT.as_bytes(), &good, &key, "0.2.0"), Ok(None));
         assert_eq!(signed(TEXT.as_bytes(), &good, &key, "0.10.0"), Ok(None));

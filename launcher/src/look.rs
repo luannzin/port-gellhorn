@@ -271,7 +271,7 @@ fn press(ui: &mut Ui, kind: Kind, enabled: bool, text: &str) -> Response {
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let r = follow(r);
     r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
-    let over = over(ui, &r) * f32::from(u8::from(enabled));
+    let over = over(ui, &r);
     let down = enabled && r.is_pointer_button_down_on();
     let place = (rect.center() - galley.size() / 2.0).round();
     let mut shapes = Vec::new();
@@ -325,10 +325,11 @@ pub fn of(r: Response, what: &str) -> Response {
     r
 }
 
-/// How far the pointer's light is on, 0 to 1.
+/// How far the pointer's light is on, 0 to 1. Never on what cannot be pressed.
 fn over(ui: &Ui, r: &Response) -> f32 {
     let time = if moves(ui) { 0.1 } else { 0.0 };
-    ui.ctx().animate_bool_with_time_and_easing(r.id.with("over"), r.hovered(), time, cubic_out)
+    let on = r.hovered() && r.sense.senses_click();
+    ui.ctx().animate_bool_with_time_and_easing(r.id.with("over"), on, time, cubic_out)
 }
 
 /// Scrolls to what the keyboard has just come to.
@@ -400,12 +401,12 @@ fn check(ui: &Ui, c: egui::Pos2) {
 }
 
 /// A few choices side by side. Returns the one that was just picked. `name` is what a screen reader says before it.
-pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, name: &str, current: T, all: &[(T, String)]) -> Option<T> {
+pub fn choice(ui: &mut Ui, name: &str, now: &str, all: &[(&'static str, String)]) -> Option<&'static str> {
     let mut picked = None;
     ui.spacing_mut().item_spacing.x = 0.0;
     // The row draws from the right.
     for (value, label) in all.iter().rev() {
-        let on = *value == current;
+        let on = *value == now;
         let galley = caps(ui, label, if on { CREAM } else { MUTED });
         let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 32.0), Sense::click());
         let r = follow(r);

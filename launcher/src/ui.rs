@@ -138,6 +138,7 @@ pub struct App {
     /// Said on the page it happened on.
     note: Option<Result<String, String>>,
     free: pc::Free,
+    /// The game's processes. An engine that runs for a job or a check of ours is not among them.
     running: Vec<u32>,
     /// The player has pressed End the game and is asked whether they mean it.
     ending: bool,
@@ -257,12 +258,6 @@ impl App {
 
     fn set(&mut self, key: &str, value: &str) {
         if let Err(e) = self.own.set(key, value) {
-            self.note = Some(Err(e.to_string()));
-        }
-    }
-
-    fn set_overlay(&mut self, key: &str, value: &str) {
-        if let Err(e) = self.overlay.set(key, value) {
             self.note = Some(Err(e.to_string()));
         }
     }
@@ -396,13 +391,13 @@ impl App {
         if self.looked.elapsed() > Duration::from_secs(2) {
             self.looked = Instant::now();
             self.free = pc::free();
-            let running = win::running("victory.exe");
-            if running.is_empty() && !self.running.is_empty() && self.work.is_none() && !self.checking {
-                self.refresh();
-                self.running.clear();
-                self.check(ctx);
+            if self.work.is_none() && !self.checking {
+                let before = std::mem::replace(&mut self.running, win::running("victory.exe"));
+                if self.running.is_empty() && !before.is_empty() {
+                    self.refresh();
+                    self.check(ctx);
+                }
             }
-            self.running = running;
             self.ending &= self.game_runs();
         }
         // Nothing is drawn behind the game, or in a window that nobody looks at.
@@ -418,12 +413,11 @@ impl App {
 
     /// The game runs, or something of ours that uses the engine.
     fn busy(&self) -> bool {
-        self.work.is_some() || self.checking || !self.running.is_empty()
+        self.work.is_some() || self.checking || self.game_runs()
     }
 
-    /// The game runs: the engine runs and it is not for a job of ours.
     fn game_runs(&self) -> bool {
-        self.work.is_none() && !self.checking && !self.running.is_empty()
+        !self.running.is_empty()
     }
 
     fn play(&mut self, ctx: &Context) {
@@ -522,7 +516,7 @@ impl App {
         ui.add_space(8.0);
     }
 
-    /// What the pages with one hero and no place of their own for it have to say.
+    /// What went wrong with the last job, and the note, on the pages that have no other place for them.
     fn said(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.failed.clone() {
             section(ui, &t("That did not work."), |ui| {
@@ -936,13 +930,7 @@ impl App {
             });
         }
         section(ui, &t("How it starts"), |ui| {
-            row(ui, soft(t("Intro movie")), |ui| {
-                let on = self.own.is("skip_intro", "1");
-                let all = [(false, t("show")), (true, t("skip"))];
-                if let Some(v) = look::choice(ui, &t("Intro movie"), on, &all) {
-                    self.set("skip_intro", if v { "1" } else { "0" });
-                }
-            });
+            self.own_row(ui, l("Intro movie"), "skip_intro", "0", &[("0", l("show")), ("1", l("skip"))]);
             row(ui, soft(t("Picture")), |ui| {
                 ui.label(mono(self.picture_in_words()));
             });
@@ -1094,10 +1082,13 @@ impl App {
         let usual = settings::shared_default(key).unwrap_or_default();
         let now = self.overlay.get(key).unwrap_or(usual).to_owned();
         if let Some(v) = setting(ui, name, &now, live, all) {
-            if win::running("victory.exe").is_empty() {
-                self.set_overlay(key, v);
+            let done = if win::running("victory.exe").is_empty() {
+                self.overlay.set(key, v).map_err(|e| e.to_string())
             } else {
-                self.note = Some(Err(t("Close the game first.")));
+                Err(t("Close the game first."))
+            };
+            if let Err(e) = done {
+                self.note = Some(Err(e));
             }
         }
     }
@@ -1445,10 +1436,9 @@ fn short(path: &std::path::Path) -> String {
 fn setting(ui: &mut Ui, name: &str, now: &str, live: bool, all: &[(&'static str, &str)]) -> Option<&'static str> {
     let name = t(name);
     let all: Vec<(&'static str, String)> = all.iter().map(|(v, s)| (*v, t(s))).collect();
-    let current = all.iter().map(|(v, _)| *v).find(|v| *v == now).unwrap_or("");
     let mut picked = None;
     row(ui, soft(&name), |ui| {
-        picked = look::choice(ui, &name, current, &all);
+        picked = look::choice(ui, &name, now, &all);
         if live {
             ui.add_space(8.0);
             look::key(ui, "F1", &t("also changes while you play"));

@@ -162,7 +162,7 @@ pub fn meaning(code: &str) -> &'static str {
         "0xC0000005" => l("It touched memory that is not its own."),
         "0xC000013A" => l("It was closed from a console."),
         "0x887A0005" => l("The card's driver lost the card."),
-        "0x00000001" => l("It was ended from outside, or stopped with an error."),
+        "0x00000001" | "0xFFFFFFFF" => l("It was ended from outside, or stopped with an error."),
         _ => l("Nobody here knows this code yet."),
     }
 }
@@ -215,6 +215,23 @@ mod tests {
         assert_eq!(counted, "1000");
         assert_eq!(check(&dirs, &own, &pc).unwrap().used_missing, 23);
         fs::remove_dir_all(dirs.local).unwrap();
+    }
+
+    /// The real shaders, with the engine that `a_real_build` left in the folder REAL and the player's own copy of the
+    /// game, the file in GAME: `cargo test -- --ignored --nocapture the_real_shaders`.
+    #[test]
+    #[ignore = "needs a built engine and the game, and takes minutes"]
+    fn the_real_shaders() {
+        let var = |name| PathBuf::from(std::env::var_os(name).unwrap());
+        let dirs = Dirs { local: var("REAL") };
+        let mut own = File::open(dirs.own_file());
+        own.set("game", &var("GAME").to_string_lossy()).unwrap();
+        let pc = crate::pc::look(&dirs);
+        let (work, job) = work::job(|| ());
+        shaders(&dirs, &own, &pc, &job).unwrap();
+        let (state, cache) = (work.state(), check(&dirs, &own, &pc).unwrap());
+        eprintln!("{} of {}, {} s, {cache:?}", state.done, state.total, state.seconds());
+        assert!(cache.shaders_fresh);
     }
 
     #[test]

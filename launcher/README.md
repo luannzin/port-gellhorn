@@ -102,14 +102,21 @@ cargo build --locked --release              # target\release\port-gellhorn.exe
 ```
 
 The tests use folders of their own and a fake engine (`examples\fake_victory.rs`). They never start the game or touch
-real saves. One test runs the real `base\scripts\play-rx7600.ps1` with the fake engine and compares what it sets with
-`..\presets\rx7600.txt`. Without `base\` it is skipped.
+real saves. One test runs the patch's `play-rx7600.ps1` with the fake engine and compares what it sets with
+`..\presets\rx7600.txt`. It needs ReVIctory's own script from `base\` and is skipped without it.
 
-One more test is left out unless you ask for it. It does the whole engine build for real, as a player's PC would:
+Two tests are left out unless you ask for them. They build the engine and translate the shaders for real, as on a
+player's PC, in an empty folder with a short path, and leave it there. The game is only read:
 
 ```powershell
+$env:REAL = 'C:\some\empty\folder'; $env:GAME = 'D:\path\to\game_scarlett_master.exe'
 cargo test --locked a_real_build -- --ignored --nocapture
+cargo test --locked the_real_shaders -- --ignored --nocapture
 ```
+
+When the engine moves to another ReVIctory commit, these change together, and a test fails when one is forgotten:
+`COMMIT` (and `AGILITY`) in `src\engine.rs`, the same in `..\setup.ps1`, `..\patches\rx7600.patch` and
+`..\presets\rx7600.txt`.
 
 To look at the pages without touching anything of yours, give it another folder in the place of `%LOCALAPPDATA%`:
 
@@ -129,14 +136,16 @@ For the owner. Until step 1 is done, the launcher looks for no updates and no re
    Without it, no launcher that is out there accepts an update any more.
 
    ```powershell
+   Set-Alias openssl "$env:ProgramFiles\Git\usr\bin\openssl.exe"    # Git for Windows brings it; once in each window
    openssl genpkey -algorithm ed25519 -out gellhorn-key.pem
    openssl pkey -in gellhorn-key.pem -pubout -outform DER -out gellhorn-public.der
    ([IO.File]::ReadAllBytes("$PWD\gellhorn-public.der")[-32..-1] | % { '0x{0:x2}' -f $_ }) -join ', '
    ```
 
    The last line prints 32 numbers. Put them in the place of the zeros of `KEY` in `src\update.rs`.
-2. Set the version in `Cargo.toml`, commit, and push a tag with the same version (`v0.1.0`). GitHub builds it and makes
-   a **draft** release.
+2. Set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, commit, and push a tag with the
+   same version (`v0.1.0`). GitHub builds it and makes a **draft** release. It refuses a tag while the key is missing:
+   that launcher could never update itself.
 3. Download `update.txt` from the draft. Write what is new into its `notes=` line, in one line. Sign it:
 
    ```powershell
@@ -150,8 +159,9 @@ For the owner. Until step 1 is done, the launcher looks for no updates and no re
    ```powershell
    cd base
    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=."; cargo build --locked --release -p victory
+   Remove-Item Env:RUSTFLAGS
    cd ..
-   .\launcher\package.ps1 -Release .\base\target\release
+   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\package.ps1 -Release base\target\release
    openssl pkeyutl -sign -rawin -inkey gellhorn-key.pem -in launcher\target\package\engine-manifest.txt -out launcher\target\package\engine-manifest.sig
    ```
 

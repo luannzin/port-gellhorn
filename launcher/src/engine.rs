@@ -22,12 +22,10 @@ const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION")
 
 const REPOSITORY: &str = "https://github.com/ReTerryDavis/ReVIctory";
 /// Git names a commit after what is in it, so this is also the check of the source.
-const COMMIT: &str = "925ac0a32f6a05c31373a2843bc555f57afba4f7";
+pub const COMMIT: &str = "925ac0a32f6a05c31373a2843bc555f57afba4f7";
 const PATCH: &str = include_str!("../../patches/rx7600.patch");
 
 const AGILITY: &str = "1.621.0";
-const AGILITY_URL: &str =
-    "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg";
 /// The two files of it that are used, and their SHA-256.
 const AGILITY_FILES: [(&str, &str); 2] = [
     ("D3D12Core.dll", "156098a8827828f378fc62d1a148b44cd062429e7dec14f109540f7b5b2048df"),
@@ -294,7 +292,9 @@ fn sdk(source: &Path, downloads: &Path, job: &Job) -> Result<(), String> {
     let package = downloads.join(format!("agility-{AGILITY}.nupkg"));
     if !package.is_file() {
         let part = package.with_extension("part");
-        net::save(AGILITY_URL, &part, 512 << 20, |done, total| {
+        let name = "microsoft.direct3d.d3d12";
+        let url = format!("https://api.nuget.org/v3-flatcontainer/{name}/{AGILITY}/{name}.{AGILITY}.nupkg");
+        net::save(&url, &part, 512 << 20, |done, total| {
             job.progress(done, total);
             job.stopped()
         })?;
@@ -455,7 +455,8 @@ mod tests {
         let program = fake();
         // What the source would bring. (No DLLs, so that no signatures are needed.)
         let src = dirs.source();
-        files(&src, &[(r"bin\fidelityfx-2.4.0\LICENSE.txt", ""), (r"target\release\D3D12\LICENSE.txt", "")]);
+        files(&src.join(FIDELITYFX), &[("LICENSE.txt", "")]);
+        files(&src, &[(r"target\release\D3D12\LICENSE.txt", "")]);
         fs::create_dir_all(dirs.own()).unwrap();
 
         // git fails: its own words come out, and nothing counts as done.
@@ -465,7 +466,7 @@ mod tests {
         assert!(!dirs.own().join("source.txt").exists());
 
         // The source is there, the compiler fails.
-        files(&src, &[("fake.txt", "cargo-fails=1\n"), ("Cargo.lock", "")]);
+        files(&src, &[("fake.txt", &format!("cargo-fails=1\nhead={COMMIT}\n")), ("Cargo.lock", "")]);
         source(&dirs, &program, None, &job).unwrap();
         let error = compile(&dirs, &program, &job).unwrap_err();
         assert!(error.contains("error[E0001]: the first one"), "{error}");
@@ -635,11 +636,13 @@ mod tests {
         fs::remove_dir_all(dirs.local).unwrap();
     }
 
-    /// The whole way for real, as on a player's PC: `cargo test -- --ignored --nocapture a_real_build`.
+    /// The whole way for real, as on a player's PC: `cargo test -- --ignored --nocapture a_real_build`. An empty folder
+    /// in REAL is used in the place of a temporary one, and kept for `port-gellhorn.exe --home`.
     #[test]
     #[ignore = "downloads from github.com and nuget.org, builds for minutes, needs 2 GB of disk"]
     fn a_real_build() {
-        let dirs = Dirs { local: folder("real") };
+        let kept = std::env::var_os("REAL").map(PathBuf::from);
+        let dirs = Dirs { local: kept.clone().unwrap_or_else(|| folder("real")) };
         // The PC is in use while this runs.
         files(&dirs.own(), &[(r".cargo\config.toml", "[build]\njobs = 8\n")]);
         let [git, cargo, _] = tools().map(|t| t.path.unwrap());
@@ -658,12 +661,17 @@ mod tests {
         build(&dirs, &git, &cargo, None, &job).unwrap();
         said("again");
         assert!(has_previous(&dirs));
-        fs::remove_dir_all(dirs.local).unwrap();
+        if kept.is_none() {
+            fs::remove_dir_all(dirs.local).unwrap();
+        }
     }
 
     #[test]
-    fn the_patch_is_the_repositorys_and_ready_for_git() {
+    fn the_engine_is_the_one_of_setup_ps1() {
         assert!(patch().starts_with("diff --git ") && !patch().contains('\r'));
-        assert!(recipe().contains(COMMIT));
+        let setup = include_str!("../../setup.ps1");
+        for (name, value) in [("commit", COMMIT), ("agility", AGILITY)] {
+            assert!(setup.contains(&format!("${name} = '{value}'")), "setup.ps1 has another {name}");
+        }
     }
 }

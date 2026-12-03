@@ -48,7 +48,7 @@ fn main() {
             fail("hint: some words first\nfatal: the repository is gone\nerror: more words", 128);
         }
         if command == "rev-parse" {
-            println!("925ac0a32f6a05c31373a2843bc555f57afba4f7");
+            println!("{}", told("head").unwrap_or_default());
         }
     } else if has("build") {
         println!("   Compiling fake v0.0.0");
@@ -61,6 +61,7 @@ fn main() {
     } else if has("--check") {
         let total = number("pipelines", 83602);
         let missing = number("missing", 23);
+        std::thread::sleep(Duration::from_millis(number("check-ms", 0)));
         println!(
             "CACHE_STATUS shaders_fresh={} shaders_any=1 shaders_count=25985 used_total={total} used_missing={missing} \
              known_total={total} known_missing={missing} fp=0",
