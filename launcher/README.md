@@ -157,11 +157,13 @@ For the owner. Until step 1 is done, the launcher looks for no updates and no re
 5. Build the engine from the same commit, without your Windows account's name in it, and pack it:
 
    ```powershell
-   cd base
+   subst P: "$PWD\base"    # a drive letter for the folder, until the last line: the program keeps the path of its source
+   Push-Location P:\
    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=."; cargo build --locked --release -p victory
    Remove-Item Env:RUSTFLAGS
-   cd ..
+   Pop-Location
    powershell -NoProfile -ExecutionPolicy Bypass -File launcher\package.ps1 -Release base\target\release
+   subst P: /D
    openssl pkeyutl -sign -rawin -inkey gellhorn-key.pem -in launcher\target\package\engine-manifest.txt -out launcher\target\package\engine-manifest.sig
    ```
 
