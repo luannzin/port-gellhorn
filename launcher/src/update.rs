@@ -16,9 +16,13 @@ use crate::net;
 use crate::settings::{Dirs, get};
 use crate::work::first_line;
 
-/// THE OWNER'S PUBLIC KEY GOES HERE, 32 bytes. With zeros this build looks for no updates and for no ready-made engine.
+/// The owner's public key, 32 bytes. With zeros a build looks for no updates and for no ready-made engine.
 /// The private half is never in the repository: launcher\README.md says how to make the pair and how to sign.
-pub const KEY: [u8; 32] = [0; 32];
+#[rustfmt::skip]
+pub const KEY: [u8; 32] = [
+    0xe9, 0xf4, 0x50, 0x5a, 0x71, 0xfd, 0x9e, 0xf6, 0xec, 0xd9, 0x8b, 0x5d, 0x59, 0xc8, 0x4a, 0x57,
+    0xe8, 0xae, 0xf4, 0x81, 0x51, 0xd9, 0xe5, 0x74, 0xfb, 0xb4, 0xd5, 0x32, 0x79, 0xcd, 0x4c, 0x92,
+];
 
 const LATEST: &str = "https://github.com/luannzin/port-gellhorn/releases/latest/download";
 pub const RELEASES: &str = "https://github.com/luannzin/port-gellhorn/releases/download";
