@@ -12,6 +12,7 @@ mod pc;
 mod play;
 mod report;
 mod saves;
+mod scene;
 mod settings;
 mod ui;
 mod update;
@@ -56,12 +57,14 @@ fn main() -> eframe::Result {
         std::thread::sleep(Duration::from_millis(100));
     }
     update::clean_up(&dirs);
-    let height = if has("--shots") { 1000.0 } else { 660.0 };
+    // For pictures of whole pages, and of the smallest window.
+    let height = if has("--shots") { 1000.0 } else { 700.0 };
+    let width = if has("--narrow") { 620.0 } else { 960.0 };
     let icon = egui::IconData { rgba: mark::mark(), width: 32, height: 32 };
     let viewport = egui::ViewportBuilder::default()
         .with_title(ui::TITLE)
         .with_app_id("port-gellhorn")
-        .with_inner_size([760.0, height])
+        .with_inner_size([width, height])
         .with_min_inner_size([620.0, 420.0])
         .with_icon(icon);
     let options = eframe::NativeOptions { viewport, ..Default::default() };

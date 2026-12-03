@@ -4,14 +4,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, Align, Color32, Context, Layout, RichText, Ui, ViewportCommand};
+use eframe::egui::{self, Align, Context, Layout, Ui, ViewportCommand};
 
 use crate::engine::{self, Engine, Status, Tool};
 use crate::i18n::{self, l, num, span, t, tenth, tf};
-use crate::look::{self, GOLD, GREEN, MUTED, RED, mono, muted, prose, row, soft, strong};
-use crate::pc::{self, Pc};
+use crate::look::{self, Picture, fault, mono, muted, prose, row, section, soft, strong};
+use crate::pc::{self, Pc, State};
 use crate::play::{self, Cache};
 use crate::saves::{self, Backup, Kind};
+use crate::scene::{LAMPS, Shore, View};
 use crate::settings::{self, Dirs, File, get};
 use crate::update::{self, Update};
 use crate::work::{self, Work};
@@ -60,7 +61,7 @@ enum Step {
     Ready,
 }
 
-const STEPS: [(Step, &str); 6] = [
+const STEPS: [(Step, &str); LAMPS] = [
     (Step::Pc, l("Your PC")),
     (Step::Game, l("Game")),
     (Step::Engine, l("Build")),
@@ -127,6 +128,8 @@ pub struct App {
     note: Option<Result<String, String>>,
     free: pc::Free,
     running: Vec<u32>,
+    /// The player has pressed End the game and is asked whether they mean it.
+    ending: bool,
     looked: Instant,
     backups: Vec<Backup>,
     saved: Option<(u64, SystemTime)>,
@@ -140,6 +143,8 @@ pub struct App {
     tx: Sender<Event>,
     rx: Receiver<Event>,
     mark: egui::TextureHandle,
+    /// Taken out while a page is drawn on it.
+    picture: Option<Picture>,
     #[cfg(debug_assertions)]
     shots: Option<shots::Shots>,
 }
@@ -169,6 +174,7 @@ impl App {
             note: None,
             free: pc::free(),
             running: Vec::new(),
+            ending: false,
             looked: Instant::now(),
             backups: Vec::new(),
             saved: None,
@@ -180,6 +186,7 @@ impl App {
             tx,
             rx,
             mark,
+            picture: Some(Picture::new(ctx)),
             #[cfg(debug_assertions)]
             shots: shots::Shots::asked(),
             dirs,
@@ -274,22 +281,20 @@ impl App {
         });
     }
 
-    fn start(&mut self, what: What, ctx: &Context) {
-        self.start_from(what, None, ctx);
-    }
-
-    fn start_from(&mut self, what: What, copy: Option<PathBuf>, ctx: &Context) {
+    /// `copy`: a copy of the source that the player has.
+    fn start(&mut self, what: What, copy: Option<PathBuf>, ctx: &Context) {
         if self.work.is_some() {
             return;
         }
         self.failed = None;
+        self.note = None;
         let (dirs, own, pc, repaint) =
             (self.dirs.clone(), File::open(self.dirs.own_file()), self.pc.clone(), ctx.clone());
         let tools = self.tools.clone();
         // Those that this PC used; all that are known when none were.
         let used = self.cache.as_ref().is_some_and(|c| c.used_total > 0);
         let work = work::start(
-            move || repaint.request_repaint(),
+            move || repaint.request_repaint_after(Duration::from_millis(100)),
             move |job| match (what, engine::ENGINE) {
                 (What::Build, Engine::Local) => {
                     let path = |i: usize| tools.as_ref().and_then(|t| t[i].path.clone());
@@ -317,7 +322,7 @@ impl App {
                     }
                     self.refresh();
                     if self.cache.as_ref().is_some_and(|c| c.shaders_fresh && c.used_missing > 0) && self.warm_next {
-                        self.start(What::Warm, ctx);
+                        self.start(What::Warm, None, ctx);
                     }
                     self.warm_next = false;
                 }
@@ -331,7 +336,7 @@ impl App {
                     Some(problem) => self.note = Some(Err(problem)),
                 },
                 Event::Picked(For::Source, path) => {
-                    self.start_from(What::Build, path.parent().map(PathBuf::from), ctx);
+                    self.start(What::Build, path.parent().map(PathBuf::from), ctx);
                 }
                 Event::Picked(For::Import, path) => {
                     let done = saves::import(&self.dirs, &path);
@@ -362,7 +367,7 @@ impl App {
                     self.refresh();
                     // Nothing to ask between the two.
                     if what == What::Build && self.step == Step::Shaders {
-                        self.start(What::Shaders, ctx);
+                        self.start(What::Shaders, None, ctx);
                     } else {
                         self.check(ctx);
                     }
@@ -385,8 +390,12 @@ impl App {
                 self.check(ctx);
             }
             self.running = running;
+            self.ending &= self.game_runs();
         }
-        ctx.request_repaint_after(Duration::from_secs(2));
+        // Nothing is drawn behind the game, or in a window that nobody looks at.
+        if ctx.input(|i| i.focused) {
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
     }
 
     fn say(&mut self, what: Result<String, String>) {
@@ -411,114 +420,153 @@ impl App {
         }
     }
 
-    // --- The bar at the top -----------------------------------------------------------------------------------------
+    // --- The bar and the picture ------------------------------------------------------------------------------------
 
     fn bar(&mut self, ui: &mut Ui) {
-        let frame = egui::Frame::new().fill(look::GROUND).inner_margin(egui::Margin::symmetric(16, 10));
-        egui::Panel::top("bar").frame(frame).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                look::mark(ui, &self.mark, 32.0);
-                ui.add_space(4.0);
-                if self.step < Step::Ready {
-                    ui.label(strong("Port Gellhorn"));
-                } else {
-                    for (page, name) in PAGES {
-                        // A dot on Updates: something new is there.
-                        let new = page == Page::Updates && (self.update.is_some() || self.engine == Status::Older);
-                        if look::tab(ui, self.page == page, &t(name)) && self.page != page {
-                            self.page = page;
-                            self.note = None;
+        let frame = egui::Frame::new().fill(look::DEEP).inner_margin(egui::Margin::symmetric(0, 8));
+        egui::Panel::top("bar").frame(frame).show_separator_line(false).show(ui, |ui| {
+            look::shell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    look::mark(ui, &self.mark, 32.0);
+                    ui.add_space(8.0);
+                    let size = egui::vec2(ui.available_width() - 72.0, 32.0);
+                    let layout = Layout::left_to_right(Align::Center).with_main_wrap(true);
+                    ui.allocate_ui_with_layout(size, layout, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(22.0, 0.0);
+                        if self.step < Step::Ready { self.steps(ui) } else { self.tabs(ui) }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (lang, name, means) in [("pt", "PT", "Português"), ("en", "EN", "English")] {
+                            if look::tab(ui, i18n::portuguese() == (lang == "pt"), name, means, false) {
+                                i18n::set(Some(lang));
+                                self.set("lang", lang);
+                            }
                         }
-                        if new {
-                            look::dot(ui, GOLD, &t("Something new"));
-                        }
-                        ui.add_space(6.0);
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (lang, name) in [("pt", "PT"), ("en", "EN")] {
-                        if look::tab(ui, i18n::portuguese() == (lang == "pt"), name) {
-                            i18n::set(Some(lang));
-                            self.set("lang", lang);
-                        }
-                        ui.add_space(4.0);
-                    }
+                    });
                 });
             });
         });
     }
 
-    fn note(&mut self, ui: &mut Ui) {
+    fn tabs(&mut self, ui: &mut Ui) {
+        for (page, name) in PAGES {
+            let new = page == Page::Updates && (self.update.is_some() || self.engine == Status::Older);
+            let name = t(name);
+            let means = if new { format!("{name}, {}", t("something new")) } else { name.clone() };
+            if look::tab(ui, self.page == page, &name, &means, new) && self.page != page {
+                self.page = page;
+                self.note = None;
+            }
+        }
+    }
+
+    fn steps(&self, ui: &mut Ui) {
+        if self.step == Step::Welcome {
+            return look::step(ui, "Port Gellhorn", false, false, "Port Gellhorn");
+        }
+        for (step, name) in STEPS {
+            let state = match step {
+                s if s < self.step => t("done"),
+                s if s == self.step => t("now"),
+                _ => t("later"),
+            };
+            let name = t(name);
+            look::step(ui, &name, step < self.step, step == self.step, &format!("{name}: {state}"));
+        }
+    }
+
+    /// The picture of the page. While it gets ready, the sun goes down step by step and the lamps go on.
+    fn view(&self) -> View {
+        let view = |across, up, lamps, shore| View { across, up, lamps, shore };
+        if self.step < Step::Ready {
+            let done = (self.step as usize).saturating_sub(1);
+            return view(0.78, 1.7 - 0.24 * done as f32, Some(done), Shore::Palms);
+        }
+        match self.page {
+            Page::Play => view(0.78, if self.game_runs() { -1.2 } else { 0.26 }, Some(LAMPS), Shore::Palms),
+            Page::Video => view(0.76, 0.9, None, Shore::Poles),
+            Page::Controls => view(0.80, 0.5, None, Shore::Cranes),
+            Page::Saves => view(0.80, 0.1, Some(LAMPS), Shore::Palms),
+            Page::Logs => view(0.74, -0.35, None, Shore::Poles),
+            Page::Updates => view(0.78, 1.3, None, Shore::Cranes),
+        }
+    }
+
+    /// The picture with the title of the page, a line under it, and what can be done.
+    fn hero(&mut self, ui: &mut Ui, title: &str, lede: &str, add: impl FnOnce(&mut App, &mut Ui)) {
+        let Some(mut picture) = self.picture.take() else { return };
+        let tall = self.step < Step::Ready || self.page == Page::Play || self.work.is_some();
+        look::hero(ui, &mut picture, self.view(), tall, (title, lede), |ui| add(self, ui));
+        self.picture = Some(picture);
+    }
+
+    fn note(&self, ui: &mut Ui) {
         match &self.note {
-            Some(Ok(text)) => {
-                ui.add_space(8.0);
-                ui.label(soft(text));
-            }
-            Some(Err(text)) => {
-                ui.add_space(8.0);
-                ui.label(RichText::new(text).color(RED));
-            }
-            None => {}
+            Some(Ok(text)) => ui.label(strong(text)),
+            Some(Err(text)) => ui.label(fault(text)),
+            None => return,
+        };
+        ui.add_space(8.0);
+    }
+
+    /// What the pages with one hero and no place of their own for it have to say.
+    fn said(&mut self, ui: &mut Ui) {
+        if let Some(failed) = self.failed.clone() {
+            section(ui, &t("That did not work."), |ui| {
+                ui.add(egui::Label::new(mono(failed)).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    if look::button(ui, true, t("Open the whole log")).clicked() {
+                        win::open(engine::log(&self.dirs));
+                    }
+                    self.report_button(ui);
+                });
+            });
+        }
+        if self.note.is_some() {
+            section(ui, "", |ui| self.note(ui));
         }
     }
 
     // --- A running job ----------------------------------------------------------------------------------------------
 
-    /// The job that runs, if one does, or why the last one ended. True while one runs.
+    /// The job that runs, if one does. True while one runs.
     fn job(&mut self, ui: &mut Ui) -> bool {
-        if let Some((what, work)) = &self.work {
-            let state = work.state();
-            ui.label(strong(t(state.title)));
-            ui.label(prose(t(match state.title {
-                "Translate shaders" => SHADERS,
-                "Warm up the card" => WARM,
-                "Build" => l("The engine is made from its source code. The processor is busy with it for a while."),
-                _ => l("This is done once."),
-            })));
-            ui.add_space(8.0);
-            let part = (state.total > 0).then(|| state.done as f32 / state.total as f32);
-            look::meter(ui, part);
-            ui.horizontal(|ui| {
-                ui.label(muted(tf("{} so far", &[&span(state.seconds())])));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if state.total > 0 {
-                        let size =
-                            |n: u64| if state.title.contains("SDK") { format!("{} MB", n >> 20) } else { num(n) };
-                        ui.label(mono(tf("{} of {}", &[&size(state.done), &size(state.total)])));
-                    }
-                    if let Some(left) = state.left() {
-                        ui.label(muted(tf("about {} left", &[&span(left)])));
-                    }
-                });
+        let Some((what, work)) = &self.work else { return false };
+        let (what, state) = (*what, work.state());
+        let about = t(match state.title {
+            "Translate shaders" => SHADERS,
+            "Warm up the card" => WARM,
+            "Build" => l("The engine is made from its source code. The processor is busy with it for a while."),
+            _ => l("This is done once."),
+        });
+        self.hero(ui, &t(state.title), &about, |app, ui| {
+            if look::button(ui, true, t("Stop")).clicked()
+                && let Some((_, work)) = &app.work
+            {
+                work.stop();
+            }
+        });
+        section(ui, "", |ui| {
+            look::meter(ui, (state.total > 0).then(|| state.done as f32 / state.total as f32));
+            look::line(ui, muted(tf("{} so far", &[&span(state.seconds())])), |ui| {
+                if state.total > 0 {
+                    let size = |n: u64| if state.title.contains("SDK") { format!("{} MB", n >> 20) } else { num(n) };
+                    ui.label(mono(tf("{} of {}", &[&size(state.done), &size(state.total)])));
+                }
+                if let Some(left) = state.left() {
+                    ui.label(muted(tf("about {} left", &[&span(left)])));
+                }
             });
             if !state.line.is_empty() {
                 ui.add(egui::Label::new(mono(&state.line)).truncate());
+                ui.add_space(8.0);
             }
-            ui.add_space(8.0);
-            let goes_on = match what {
+            ui.label(muted(match what {
                 What::Build => t("You can close this. What is done stays done."),
                 _ => t("You can close this. It goes on where it stopped."),
-            };
-            ui.label(muted(goes_on));
-            ui.add_space(8.0);
-            if look::button(ui, true, t("Stop")).clicked() {
-                work.stop();
-            }
-            return true;
-        }
-        if let Some(failed) = self.failed.clone() {
-            ui.label(RichText::new(t("That did not work.")).color(RED));
-            ui.add(egui::Label::new(mono(failed)).wrap());
-            ui.horizontal(|ui| {
-                if look::button(ui, true, t("Open the whole log")).clicked() {
-                    win::open(engine::log(&self.dirs));
-                }
-                self.report_button(ui);
-            });
-            self.note(ui);
-            ui.add_space(16.0);
-        }
-        false
+            }));
+        });
+        true
     }
 
     fn report_button(&mut self, ui: &mut Ui) {
@@ -534,19 +582,8 @@ impl App {
     // --- Getting ready ----------------------------------------------------------------------------------------------
 
     fn ready(&mut self, ui: &mut Ui) {
-        if self.step > Step::Welcome {
-            ui.columns(STEPS.len(), |columns| {
-                for (ui, (step, name)) in columns.iter_mut().zip(STEPS) {
-                    let (text, state) = match step {
-                        s if s < self.step => (soft(t(name)), t("done")),
-                        s if s == self.step => (strong(t(name)), t("now")),
-                        _ => (muted(t(name)), t("later")),
-                    };
-                    ui.label(text);
-                    ui.label(muted(state));
-                }
-            });
-            ui.add_space(24.0);
+        if self.job(ui) {
+            return;
         }
         match self.step {
             Step::Welcome => self.welcome(ui),
@@ -561,295 +598,318 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
-        ui.label(strong(t("Welcome")));
-        ui.label(prose(t("This gets your PC ready to run your own copy of the game, then starts it. The first time takes about an hour, most of it waiting.")));
-        ui.add_space(16.0);
-        for text in [
-            l(
-                "There are no game files here, and nothing here gets them for you. You show it the folder you have. It only reads that folder.",
-            ),
-            l(
-                "The engine, the program that runs the game, is made on this PC from public source code. Every download is checked before it is used.",
-            ),
-            l("Nothing is sent anywhere. There is no account and nobody counts anything."),
-            l("You can close this at any time. It goes on where it stopped."),
-        ] {
-            ui.label(prose(t(text)));
-            ui.add_space(4.0);
-        }
-        ui.add_space(16.0);
-        for (name, path) in
-            [(l("Saves, logs and caches"), self.dirs.revictory()), (l("The engine and backups"), self.dirs.own())]
-        {
-            row(ui, soft(t(name)), |ui| {
-                ui.add(egui::Label::new(mono(short(&path))).truncate());
-            });
-        }
-        ui.add_space(16.0);
-        if look::primary(ui, true, t("Start")).clicked() {
-            self.done("welcome");
-        }
+        let lede = t(
+            "This gets your PC ready to run your own copy of the game, then starts it. The first time takes about an hour, most of it waiting.",
+        );
+        self.hero(ui, &t("Greetings from Port Gellhorn"), &lede, |app, ui| {
+            if look::primary(ui, true, t("Start")).clicked() {
+                app.done("welcome");
+            }
+        });
+        section(ui, &t("Before you start"), |ui| {
+            for text in [
+                l(
+                    "There are no game files here, and nothing here gets them for you. You show it the folder you have. It only reads that folder.",
+                ),
+                l(
+                    "The engine, the program that runs the game, is made on this PC from public source code. Every download is checked before it is used.",
+                ),
+                l("Nothing is sent anywhere. There is no account and nobody counts anything."),
+                l("You can close this at any time. It goes on where it stopped."),
+            ] {
+                ui.label(prose(t(text)));
+                ui.add_space(8.0);
+                look::hairline(ui);
+                ui.add_space(8.0);
+            }
+        });
+        section(ui, &t("What it keeps"), |ui| {
+            for (name, path) in
+                [(l("Saves, logs and caches"), self.dirs.revictory()), (l("The engine and backups"), self.dirs.own())]
+            {
+                row(ui, soft(t(name)), |ui| {
+                    ui.add(egui::Label::new(mono(short(&path))).truncate());
+                });
+            }
+        });
     }
 
     fn your_pc(&mut self, ui: &mut Ui) {
-        ui.label(strong(t("Your PC")));
-        ui.label(prose(t("What the game needs, and what is here. This changes nothing.")));
-        ui.add_space(16.0);
-        for r in self.pc.rows() {
-            let (color, means) = match r.state {
-                pc::State::Good => (GREEN, t("good")),
-                pc::State::Doubt => (GOLD, t("may not be enough")),
-                pc::State::Bad => (RED, t("stops the game")),
-            };
-            look::line(ui, soft(t(r.name)), |ui| {
-                look::dot(ui, color, &means);
-                ui.add(egui::Label::new(mono(&r.value)).truncate());
-            });
-            if !r.note.is_empty() {
-                ui.label(muted(r.note));
-            }
-            look::hairline(ui);
-        }
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            if look::primary(ui, self.pc.able(), t("Continue")).clicked() {
-                self.done("pc");
+        let lede = t("What the game needs, and what is here. This changes nothing.");
+        self.hero(ui, &t("Your PC"), &lede, |app, ui| {
+            if look::primary(ui, app.pc.able(), t("Continue")).clicked() {
+                app.done("pc");
             }
             if look::button(ui, true, t("Check again")).clicked() {
-                self.pc = pc::look(&self.dirs);
+                app.pc = pc::look(&app.dirs);
             }
-            if look::button(ui, true, t("Open Windows' settings")).clicked() {
+        });
+        section(ui, "", |ui| {
+            for r in self.pc.rows() {
+                let means = match r.state {
+                    State::Good => t("good"),
+                    State::Doubt => t("may not be enough"),
+                    State::Bad => t("stops the game"),
+                };
+                look::line(ui, soft(t(r.name)), |ui| {
+                    look::sign(ui, r.state, &means);
+                    ui.add(egui::Label::new(mono(&r.value)).truncate());
+                });
+                if !r.note.is_empty() {
+                    ui.label(muted(r.note));
+                    ui.add_space(8.0);
+                }
+                look::hairline(ui);
+            }
+            ui.add_space(16.0);
+            if look::quiet(ui, true, t("Open Windows' settings")).clicked() {
                 win::open("ms-settings:about");
             }
         });
     }
 
     fn game(&mut self, ui: &mut Ui) {
-        ui.label(strong(t("Your game")));
-        ui.label(prose(t("Show where your copy is: the file game_scarlett_master.exe in its folder. It must be version 1.0.2.1. Nothing in that folder is changed.")));
-        if let (Some(game), Some(problem)) = (self.own.get("game"), &self.game_problem) {
-            ui.add_space(16.0);
-            ui.add(egui::Label::new(mono(short(game.as_ref()))).truncate());
-            ui.label(RichText::new(problem).color(RED));
-        }
-        ui.add_space(16.0);
-        if look::primary(ui, true, t("Pick the file")).clicked() {
-            self.pick(For::Game, ui.ctx());
-        }
-        self.note(ui);
+        let lede = t(
+            "Show where your copy is: the file game_scarlett_master.exe in its folder. It must be version 1.0.2.1. Nothing in that folder is changed.",
+        );
+        self.hero(ui, &t("Your game"), &lede, |app, ui| {
+            if look::primary(ui, true, t("Pick the file")).clicked() {
+                app.pick(For::Game, ui.ctx());
+            }
+        });
+        section(ui, "", |ui| {
+            if let (Some(game), Some(problem)) = (self.own.get("game"), &self.game_problem) {
+                ui.add(egui::Label::new(mono(short(game.as_ref()))).truncate());
+                ui.label(fault(problem));
+                ui.add_space(8.0);
+            }
+            self.note(ui);
+        });
     }
 
     fn get_engine(&mut self, ui: &mut Ui) {
-        if self.job(ui) {
-            return;
-        }
-        ui.label(strong(t("Make the engine")));
-        ui.label(prose(t("The engine is the program that runs the game on Windows. It is made on this PC from source code at one fixed version, with this project's changes. Three free tools are needed for that.")));
-        ui.add_space(16.0);
-        let mut have_all = false;
-        match self.tools.clone() {
-            None => {
-                ui.label(muted(t("Looking for the tools…")));
-            }
-            Some(tools) => {
-                have_all = tools.iter().all(|t| t.path.is_some());
-                for tool in &tools {
-                    look::line(ui, soft(tool.name), |ui| match &tool.path {
-                        Some(_) => {
-                            look::dot(ui, GREEN, &t("good"));
-                            ui.label(muted(t("there")));
-                        }
-                        None => {
-                            if look::button(ui, true, t("Install")).clicked()
-                                && let Err(e) = engine::install_tool(tool)
-                            {
-                                self.note = Some(Err(e.to_string()));
-                            }
-                            ui.label(muted(t(tool.what)));
-                        }
-                    });
-                    if tool.path.is_none() {
-                        ui.add(egui::Label::new(mono(tool.winget)).wrap());
-                    }
-                    look::hairline(ui);
-                }
-                if !have_all {
-                    ui.label(prose(t("Install opens a window with Microsoft's own installer (winget) and the line above. It asks you before it changes anything. It takes 5 to 30 minutes, depending on your connection.")));
-                }
-            }
-        }
+        let tools = self.tools.clone();
+        let have_all = tools.as_ref().is_some_and(|all| all.iter().all(|t| t.path.is_some()));
         let disk = pc::gb(self.pc.disk_free) >= pc::DISK_GB;
-        if !disk {
-            let (has, needs) = (tenth(pc::gb(self.pc.disk_free)), format!("{:.0}", pc::DISK_GB));
-            ui.label(
-                RichText::new(tf("Only {} GB are free on this disk. {} GB are needed.", &[&has, &needs])).color(RED),
-            );
-        }
-        ui.add_space(16.0);
-        ui.label(prose(t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.")));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        let lede = t(
+            "The engine is the program that runs the game on Windows. It is made on this PC from source code at one fixed version, with this project's changes. Three free tools are needed for that.",
+        );
+        self.hero(ui, &t("Make the engine"), &lede, |app, ui| {
             if look::primary(ui, have_all && disk, t("Make the engine")).clicked() {
-                self.start(What::Build, ui.ctx());
+                app.start(What::Build, None, ui.ctx());
             }
-            if !have_all && look::button(ui, !self.checking, t("Check again")).clicked() {
-                self.check(ui.ctx());
+            if !have_all && look::button(ui, !app.checking, t("Check again")).clicked() {
+                app.check(ui.ctx());
             }
         });
-        ui.add_space(8.0);
-        if have_all && look::button(ui, disk, t("Use a copy of the source on this PC")).clicked() {
-            self.pick(For::Source, ui.ctx());
+        if !disk {
+            let (has, needs) = (tenth(pc::gb(self.pc.disk_free)), format!("{:.0}", pc::DISK_GB));
+            let text = tf("Only {} GB are free on this disk. {} GB are needed.", &[&has, &needs]);
+            section(ui, "", |ui| {
+                ui.label(fault(text));
+            });
         }
-        if have_all {
-            ui.label(muted(t(
-                "For when the source code is no longer online. The copy must hold the same fixed version.",
-            )));
-        }
-        self.note(ui);
+        self.said(ui);
+        section(ui, &t("Tools"), |ui| {
+            let Some(tools) = tools else {
+                ui.label(muted(t("Looking for the tools…")));
+                return;
+            };
+            for tool in &tools {
+                look::line(ui, soft(tool.name), |ui| match &tool.path {
+                    Some(_) => {
+                        look::sign(ui, State::Good, &t("good"));
+                        ui.label(mono(t("there")));
+                    }
+                    None => {
+                        if look::button(ui, true, t("Install")).clicked()
+                            && let Err(e) = engine::install_tool(tool)
+                        {
+                            self.note = Some(Err(e.to_string()));
+                        }
+                        ui.label(muted(t(tool.what)));
+                    }
+                });
+                if tool.path.is_none() {
+                    ui.add(egui::Label::new(mono(tool.winget)).wrap());
+                }
+                look::hairline(ui);
+            }
+            if !have_all {
+                ui.label(prose(t("Install opens a window with Microsoft's own installer (winget) and the line above. It asks you before it changes anything. It takes 5 to 30 minutes, depending on your connection.")));
+            }
+        });
+        section(ui, &t("What happens"), |ui| {
+            ui.label(prose(t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.")));
+            if have_all {
+                ui.add_space(8.0);
+                ui.label(muted(t(
+                    "For when the source code is no longer online. The copy must hold the same fixed version.",
+                )));
+                if look::quiet(ui, disk, t("Use a copy of the source on this PC")).clicked() {
+                    self.pick(For::Source, ui.ctx());
+                }
+            }
+        });
     }
 
     fn get_shaders(&mut self, ui: &mut Ui) {
-        if self.job(ui) {
-            return;
-        }
-        ui.label(strong(t("Translate shaders")));
-        ui.label(prose(t(SHADERS)));
-        ui.label(muted(tf(
-            "This took {} on the PC it was tested on. A smaller processor needs longer.",
-            &[&span(SHADERS_SECONDS)],
-        )));
-        ui.add_space(16.0);
-        if look::primary(ui, true, t("Translate")).clicked() {
-            self.start(What::Shaders, ui.ctx());
-        }
+        self.hero(ui, &t("Translate shaders"), &t(SHADERS), |app, ui| {
+            if look::primary(ui, true, t("Translate")).clicked() {
+                app.start(What::Shaders, None, ui.ctx());
+            }
+        });
+        self.said(ui);
+        section(ui, "", |ui| {
+            ui.label(muted(tf(
+                "This took {} on the PC it was tested on. A smaller processor needs longer.",
+                &[&span(SHADERS_SECONDS)],
+            )));
+        });
     }
 
     fn first_play(&mut self, ui: &mut Ui) {
-        ui.label(strong(t("Play for the first time")));
-        ui.label(prose(t("The first play is slow, and that is normal. The card's driver prepares each thing when it is first needed, so the screen can stay black for minutes and the game stutters after that. Play for 5 to 10 minutes, then close the game.")));
-        ui.add_space(8.0);
-        ui.label(prose(t("This window closes while you play, as the game needs the memory. When the game ends it comes back and prepares what was used, so that the next play is smooth.")));
-        ui.add_space(16.0);
-        self.memory(ui);
-        ui.add_space(16.0);
-        if look::primary(ui, !self.busy(), t("Play")).clicked() {
-            self.play(ui.ctx());
-        }
-        self.running_row(ui);
-        self.note(ui);
+        let lede = t("The first play is slow, and that is normal. Play for 5 to 10 minutes, then close the game.");
+        self.hero(ui, &t("Play for the first time"), &lede, |app, ui| app.play_button(ui));
+        self.said(ui);
         self.last_run(ui);
+        section(ui, &t("Good to know"), |ui| {
+            ui.label(prose(t("The card's driver prepares each thing when it is first needed, so the screen can stay black for minutes and the game stutters after that.")));
+            ui.add_space(8.0);
+            ui.label(prose(t("This window closes while you play, as the game needs the memory. When the game ends it comes back and prepares what was used, so that the next play is smooth.")));
+            ui.add_space(8.0);
+            self.memory(ui);
+        });
     }
 
     fn get_warm(&mut self, ui: &mut Ui) {
-        if self.job(ui) {
-            return;
-        }
-        ui.label(strong(t("Warm up the card")));
-        ui.label(prose(t(WARM)));
-        self.warm_time(ui);
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            if look::primary(ui, !self.busy(), t("Warm up")).clicked() {
-                self.start(What::Warm, ui.ctx());
+        self.hero(ui, &t("Warm up the card"), &t(WARM), |app, ui| {
+            if look::primary(ui, !app.busy(), t("Warm up")).clicked() {
+                app.start(What::Warm, None, ui.ctx());
             }
-            if look::button(ui, true, t("Later")).clicked() {
-                self.done("warmed");
+            if look::button(ui, true, t("Do it later")).clicked() {
+                app.done("warmed");
             }
         });
+        self.said(ui);
         self.last_run(ui);
-    }
-
-    fn warm_time(&self, ui: &mut Ui) {
         if let Some(cache) = &self.cache {
             let time = span((cache.used_missing / PIPELINES_A_SECOND).max(1));
-            ui.label(muted(tf(
-                "{} parts are left, about {} on the PC it was tested on.",
-                &[&num(cache.used_missing), &time],
-            )));
+            let text =
+                tf("{} parts are left, about {} on the PC it was tested on.", &[&num(cache.used_missing), &time]);
+            section(ui, "", |ui| {
+                ui.label(muted(text));
+            });
         }
     }
 
     // --- Play -------------------------------------------------------------------------------------------------------
+
+    /// Play, or the end of the game that runs.
+    fn play_button(&mut self, ui: &mut Ui) {
+        if !self.game_runs() {
+            if look::primary(ui, !self.busy(), t("Play")).clicked() {
+                self.play(ui.ctx());
+            }
+        } else if !self.ending {
+            if look::button(ui, true, t("End the game")).clicked() {
+                self.ending = true;
+            }
+        } else {
+            if look::primary(ui, true, t("Keep playing")).clicked() {
+                self.ending = false;
+            }
+            if look::button(ui, true, t("End the game now")).clicked() {
+                self.ending = false;
+                if !self.running.iter().all(|id| win::end(*id)) {
+                    self.note = Some(Err(t("Windows did not let it be ended.")));
+                }
+            }
+        }
+    }
 
     fn play_page(&mut self, ui: &mut Ui) {
         if self.job(ui) {
             return;
         }
         let stale = self.cache.as_ref().is_some_and(|c| !c.shaders_fresh);
-        let title = match () {
-            () if self.game_runs() => t("The game is running"),
-            () if stale => t("The shaders are out of date"),
-            () if self.checking => t("Checking…"),
-            () => t("Ready"),
+        let progress = match self.saved {
+            Some((_, when)) => tf("Your progress was saved {} ago.", &[&ago(when)]),
+            None => t("There is no save yet. The game makes one as you play."),
         };
-        ui.label(strong(title));
-        ui.add_space(8.0);
+        let (title, lede) = match () {
+            () if self.game_runs() && self.ending => (t("End the game?"), t("What was not saved in the game is lost.")),
+            () if self.game_runs() => {
+                let ago = self.running.iter().filter_map(|id| win::age(*id)).max().unwrap_or(0);
+                (t("The game is running"), tf("victory.exe has been running for {}.", &[&span(ago)]))
+            }
+            () if stale => {
+                let time = span(SHADERS_SECONDS);
+                (
+                    t("The shaders are out of date"),
+                    tf("Translate them before you play. It took {} on the PC it was tested on.", &[&time]),
+                )
+            }
+            () if self.checking => (t("Checking…"), progress),
+            () => (t("Ready to play"), progress),
+        };
+        self.hero(ui, &title, &lede, |app, ui| {
+            if !stale || app.game_runs() {
+                app.play_button(ui);
+            } else if look::primary(ui, !app.busy(), t("Translate shaders")).clicked() {
+                app.start(What::Shaders, None, ui.ctx());
+            }
+        });
+        self.said(ui);
+        self.last_run(ui);
         if let Some(cache) = self.cache.clone() {
-            row(ui, soft(t("Shaders")), |ui| {
-                if stale {
-                    if look::button(ui, !self.busy(), t("Translate")).clicked() {
-                        self.start(What::Shaders, ui.ctx());
+            section(ui, &t("Prepared"), |ui| {
+                row(ui, soft(t("Shaders")), |ui| {
+                    let (sign, text) =
+                        if stale { (State::Doubt, t("out of date")) } else { (State::Good, t("up to date")) };
+                    look::sign(ui, sign, &text);
+                    ui.label(mono(text));
+                });
+                row(ui, soft(t("Warm-up")), |ui| {
+                    if cache.used_missing > 0 && look::button(ui, !self.busy(), t("Warm up")).clicked() {
+                        self.start(What::Warm, None, ui.ctx());
                     }
-                    ui.label(muted(tf("out of date, about {}", &[&span(SHADERS_SECONDS)])));
-                } else {
-                    ui.label(mono(t("up to date")));
-                }
-            });
-            row(ui, soft(t("Warm-up")), |ui| {
-                if cache.used_missing > 0 && look::button(ui, !self.busy(), t("Warm up")).clicked() {
-                    self.start(What::Warm, ui.ctx());
-                }
-                let ready = num(cache.used_total - cache.used_missing.min(cache.used_total));
-                ui.label(mono(tf("{} of {} parts ready", &[&ready, &num(cache.used_total)])));
+                    let ready = num(cache.used_total - cache.used_missing.min(cache.used_total));
+                    ui.label(mono(tf("{} of {} parts ready", &[&ready, &num(cache.used_total)])));
+                });
             });
         }
-        row(ui, soft(t("Your progress")), |ui| {
-            let text = match self.saved.and_then(|(_, when)| when.elapsed().ok()) {
-                Some(ago) => tf("saved {} ago", &[&span(ago.as_secs())]),
-                None => t("no save yet"),
-            };
-            ui.label(mono(text));
-        });
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            if look::primary(ui, !self.busy() && !stale, t("Play")).clicked() {
-                self.play(ui.ctx());
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        section(ui, &t("Start"), |ui| {
+            row(ui, soft(t("Intro movie")), |ui| {
                 let on = self.own.is("skip_intro", "1");
-                let name = t("Intro movie");
                 let all = [(false, t("show")), (true, t("skip"))];
-                if let Some(v) = look::choice(ui, &name, on, &all) {
+                if let Some(v) = look::choice(ui, &t("Intro movie"), on, &all) {
                     self.set("skip_intro", if v { "1" } else { "0" });
                 }
-                ui.label(muted(name));
+            });
+            row(ui, soft(t("Picture")), |ui| {
+                ui.label(mono(self.picture_in_words()));
             });
         });
-        self.running_row(ui);
-        self.note(ui);
-        self.last_run(ui);
-        ui.add_space(24.0);
-        let measured = self.pc.measured();
-        row(ui, soft(t("Settings")), |ui| {
-            ui.label(mono(if measured {
-                t("tested on this card")
-            } else {
-                t("the safe ones, nobody tested this card")
-            }));
-        });
-        row(ui, soft(t("Picture")), |ui| {
-            ui.label(mono(self.picture()));
-        });
-        if measured {
-            row(ui, soft(t("Expect")), |ui| {
-                ui.label(mono(t("about 20 frames a second drawn, up to 40 shown")));
+        section(ui, &t("Your PC"), |ui| {
+            let measured = self.pc.measured();
+            row(ui, soft(t("Settings")), |ui| {
+                ui.label(mono(if measured {
+                    t("tested on this card")
+                } else {
+                    t("the safe ones, nobody tested this card")
+                }));
             });
-        }
-        self.memory(ui);
+            if measured {
+                row(ui, soft(t("Expect")), |ui| {
+                    ui.label(mono(t("about 20 frames a second drawn, up to 40 shown")));
+                });
+            }
+            self.memory(ui);
+        });
     }
 
-    /// The picture in a few words.
-    fn picture(&self) -> String {
+    fn picture_in_words(&self) -> String {
         let value = |key| self.overlay.get(key).or_else(|| settings::shared_default(key)).unwrap_or_default();
         let screen = if self.own.is("full_screen", "1") { t("full screen") } else { t("window") };
         let upscaler = if value("fsr_profile") == "off" {
@@ -867,7 +927,8 @@ impl App {
     fn memory(&self, ui: &mut Ui) {
         let enough = self.free.gb >= pc::FREE_RAM_GB;
         row(ui, soft(t("Free memory")), |ui| {
-            look::dot(ui, if enough { GREEN } else { GOLD }, &if enough { t("good") } else { t("may not be enough") });
+            let (sign, means) = if enough { (State::Good, t("good")) } else { (State::Doubt, t("may not be enough")) };
+            look::sign(ui, sign, &means);
             let (has, uses) = (tenth(self.free.gb), tenth(pc::FREE_RAM_GB));
             ui.label(mono(tf("{} GB, the game uses {}", &[&has, &uses])));
         });
@@ -882,38 +943,25 @@ impl App {
         }
     }
 
-    fn running_row(&mut self, ui: &mut Ui) {
-        if !self.game_runs() {
-            return;
-        }
-        ui.add_space(8.0);
-        let ago = self.running.iter().filter_map(|id| win::age(*id)).max().unwrap_or(0);
-        ui.horizontal(|ui| {
-            ui.label(soft(tf("victory.exe has been running for {}.", &[&span(ago)])));
-            if look::button(ui, true, t("End it")).on_hover_text(t("What was not saved in the game is lost.")).clicked()
-            {
-                let ended = self.running.iter().all(|id| win::end(*id));
-                if !ended {
-                    self.note = Some(Err(t("Windows did not let it be ended.")));
-                }
-            }
-        });
-    }
-
     /// How the last run ended, when that was not the normal way.
     fn last_run(&mut self, ui: &mut Ui) {
-        if let Some(problem) = self.own.get("last_backup").filter(|p| !p.is_empty()) {
-            ui.add_space(8.0);
-            ui.label(RichText::new(tf("The saves were not backed up: {}", &[problem])).color(RED));
+        let backup = self.own.get("last_backup").filter(|p| !p.is_empty()).map(str::to_owned);
+        let code = self.own.get("last_exit").filter(|c| *c != "0x00000000").map(str::to_owned);
+        if backup.is_none() && code.is_none() {
+            return;
         }
-        let Some(code) = self.own.get("last_exit").filter(|c| *c != "0x00000000").map(str::to_owned) else { return };
-        ui.add_space(8.0);
-        ui.label(soft(tf("The last run ended with {}. {}", &[&code, &t(play::meaning(&code))])));
-        ui.horizontal(|ui| {
-            self.report_button(ui);
-            if look::button(ui, true, t("Hide")).clicked() {
-                self.set("last_exit", "0x00000000");
+        section(ui, &t("The last run"), |ui| {
+            if let Some(problem) = backup {
+                ui.label(fault(tf("The saves were not backed up: {}", &[&problem])));
             }
+            let Some(code) = code else { return };
+            ui.label(prose(tf("The last run ended with {}. {}", &[&code, &t(play::meaning(&code))])));
+            ui.horizontal_wrapped(|ui| {
+                self.report_button(ui);
+                if look::quiet(ui, true, t("Hide this")).clicked() {
+                    self.set("last_exit", "0x00000000");
+                }
+            });
         });
     }
 
@@ -921,42 +969,60 @@ impl App {
 
     fn video_page(&mut self, ui: &mut Ui) {
         let locked = self.game_runs();
-        if locked {
-            ui.label(muted(t("The game is running. Change these in its own menu (F1), or close it first.")));
-            ui.add_space(8.0);
-        }
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.label(strong(t("Picture")));
-            self.own_row(ui, l("Screen"), "full_screen", "0", &[("1", l("Full screen")), ("0", l("Window"))]);
-            self.own_row(ui, l("Console the game sees"), "console", "series-s", &[("series-s", "Series S"), ("series-x", "Series X")]);
-            self.own_row(ui, l("Detail"), "quality", "lower", &[("lower", l("Lower")), ("console", l("Like the console"))]);
-            ui.label(muted(t("Full screen covers the main monitor. Lower detail is one step under the console's. Series X and more detail were too slow on the tested card.")));
-            ui.add_space(32.0);
-            ui.label(strong(t("Frames")));
-            self.shared_row(ui, l("Upscaler"), "fsr_profile", false, &[("off", l("Off")), ("performance", l("Fast")), ("balanced", l("Middle")), ("quality", l("Sharp"))]);
-            self.shared_row(ui, l("FSR version"), "fsr_version", true, &[("3", "3.1"), ("4", "4")]);
-            self.shared_row(ui, l("Frame generation"), "fsr_framegen", true, &[("0", l("Off")), ("1", l("On"))]);
-            self.shared_row(ui, l("Frame limit"), "frame_interval_ms", true, &[("33.333", "30"), ("25.000", "40"), ("16.667", "60"), ("0.000", l("None"))]);
-            ui.label(muted(t("The upscaler draws a smaller picture and makes it big, which is faster. Frame generation adds a computed picture between every two drawn ones. It needs the upscaler.")));
-        });
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            look::dot(ui, GOLD, "");
-            ui.label(muted(t("changes while you play, with F1")));
-            ui.add_space(8.0);
-            look::dot(ui, MUTED, "");
-            ui.label(muted(t("changes at the next start")));
-        });
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
+        let lede = if locked {
+            t("The game is running. Change these in its own menu (F1), or close it first.")
+        } else {
+            String::new()
+        };
+        self.hero(ui, &t("Video"), &lede, |app, ui| {
             if look::button(ui, !locked, t("Use the recommended settings")).clicked() {
-                self.reset();
+                app.reset();
             }
-            if self.before_reset.is_some() && look::button(ui, !locked, t("Undo")).clicked() {
-                self.undo_reset();
+            if app.before_reset.is_some() && look::button(ui, !locked, t("Undo")).clicked() {
+                app.undo_reset();
             }
         });
-        self.note(ui);
+        self.said(ui);
+        ui.add_enabled_ui(!locked, |ui| {
+            section(ui, &t("Picture"), |ui| {
+                self.own_row(ui, l("Screen"), "full_screen", "0", &[("1", l("Full screen")), ("0", l("Window"))]);
+                self.own_row(
+                    ui,
+                    l("Console the game sees"),
+                    "console",
+                    "series-s",
+                    &[("series-s", "Series S"), ("series-x", "Series X")],
+                );
+                self.own_row(
+                    ui,
+                    l("Detail"),
+                    "quality",
+                    "lower",
+                    &[("lower", l("Lower")), ("console", l("Like the console"))],
+                );
+                ui.label(muted(t("Full screen covers the main monitor. Lower detail is one step under the console's. Series X and more detail were too slow on the tested card.")));
+            });
+            section(ui, &t("Frames"), |ui| {
+                self.shared_row(
+                    ui,
+                    l("Upscaler"),
+                    "fsr_profile",
+                    false,
+                    &[("off", l("Off")), ("performance", l("Fast")), ("balanced", l("Middle")), ("quality", l("Sharp"))],
+                );
+                self.shared_row(ui, l("FSR version"), "fsr_version", true, &[("3", "3.1"), ("4", "4")]);
+                self.shared_row(ui, l("Frame generation"), "fsr_framegen", true, &[("0", l("Off")), ("1", l("On"))]);
+                self.shared_row(
+                    ui,
+                    l("Frame limit"),
+                    "frame_interval_ms",
+                    true,
+                    &[("33.333", "30"), ("25.000", "40"), ("16.667", "60"), ("0.000", l("None"))],
+                );
+                ui.label(muted(t("The upscaler draws a smaller picture and makes it big, which is faster. Frame generation adds a computed picture between every two drawn ones. It needs the upscaler.")));
+                ui.label(muted(t("Those with F1 also change while you play, in the menu that F1 opens. The others change at the next start.")));
+            });
+        });
     }
 
     /// A setting in the launcher's own file.
@@ -1008,178 +1074,170 @@ impl App {
     // --- Controls ---------------------------------------------------------------------------------------------------
 
     fn controls_page(&mut self, ui: &mut Ui) {
-        self.own_row(
-            ui,
-            l("Keyboard and mouse"),
-            "keyboard_mouse",
-            "1",
-            &[("0", l("Keyboard only")), ("1", l("Both"))],
+        let lede = t(
+            "A gamepad works at the same time. The keys cannot be changed yet. The game shows the pictures of a gamepad.",
         );
+        self.hero(ui, &t("Controls"), &lede, |_, _| {});
+        self.said(ui);
         let mouse = !self.own.is("keyboard_mouse", "0");
-        ui.label(muted(t("A gamepad works at the same time. The keys cannot be changed yet. The game shows the pictures of a gamepad.")));
-        ui.add_space(16.0);
-        if mouse {
-            ui.label(prose(t("F2, or the key left of 1, gives the mouse to the game. Esc and P give it back to Windows. The wheel does nothing.")));
-            ui.add_space(8.0);
-        }
-        let width = (ui.available_width() - 2.0 * 16.0) / 3.0;
-        let grid = egui::Grid::new("keys").num_columns(3).spacing([16.0, 6.0]);
-        grid.min_row_height(22.0).min_col_width(width).max_col_width(width).show(ui, |ui| {
-            for name in [l("Gamepad"), l("Keys"), l("What it does")] {
-                ui.label(strong(t(name)));
+        section(ui, &t("Keyboard and mouse"), |ui| {
+            self.own_row(ui, l("Play with"), "keyboard_mouse", "1", &[("0", l("Keyboard only")), ("1", l("Both"))]);
+            if mouse {
+                ui.label(muted(t("F2, or the key left of 1, gives the mouse to the game. Esc and P give it back to Windows. The wheel does nothing.")));
             }
-            ui.end_row();
-            for (pad, keyboard, both, what) in KEYS {
-                ui.label(soft(t(pad)));
-                ui.label(soft(t(if mouse { both } else { keyboard })));
-                ui.label(muted(t(what)));
-                ui.end_row();
-            }
+            ui.label(muted(t("F1 opens the menu in the game. That menu also uses F2, F3, F6 to F9 and F11. What each button does in this game was not checked one by one.")));
         });
-        ui.add_space(16.0);
-        ui.label(muted(t("F1 opens the menu in the game. That menu also uses F2, F3, F6 to F9 and F11. What each button does in this game was not checked one by one.")));
-        self.note(ui);
+        section(ui, &t("Keys"), |ui| {
+            let width = (ui.available_width() - 2.0 * 16.0) / 3.0;
+            let grid = egui::Grid::new("keys").num_columns(3).spacing([16.0, 10.0]);
+            grid.min_row_height(22.0).min_col_width(width).max_col_width(width).show(ui, |ui| {
+                for name in [l("What it does"), l("On the keyboard"), l("Gamepad")] {
+                    ui.label(muted(t(name)));
+                }
+                ui.end_row();
+                for (pad, keyboard, both, what) in KEYS {
+                    ui.label(strong(t(what)));
+                    ui.label(mono(t(if mouse { both } else { keyboard })));
+                    ui.label(soft(t(pad)));
+                    ui.end_row();
+                }
+            });
+        });
     }
 
     // --- Saves ------------------------------------------------------------------------------------------------------
 
     fn saves_page(&mut self, ui: &mut Ui) {
         let locked = self.busy();
-        ui.label(strong(t("Now")));
-        row(ui, soft(t("Your progress")), |ui| {
-            let text = match &self.saved {
-                Some((bytes, when)) => {
-                    let ago = span(when.elapsed().unwrap_or_default().as_secs());
-                    tf("{} KB, saved {} ago", &[&num(bytes.div_ceil(1024)), &ago])
-                }
-                None => t("no save yet"),
-            };
-            ui.label(mono(text));
-        });
-        if locked {
-            ui.label(muted(t("The game is running or something is being prepared. Saves wait until that ends.")));
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let label = ui.label(soft(t("Name")));
-            let field = egui::TextEdit::singleline(&mut self.name).desired_width(200.0).char_limit(60);
-            look::follow(ui.add(field.min_size(egui::vec2(0.0, 32.0)))).labelled_by(label.id);
-            if look::primary(ui, !locked && self.saved.is_some(), t("Back up now")).clicked() {
-                let name = std::mem::take(&mut self.name);
-                let made = saves::back_up(&self.dirs, Kind::Named, name.trim());
-                self.say(made.map(|_| t("The backup is made and checked.")));
+        let now = match &self.saved {
+            Some((bytes, when)) => tf("{} KB, saved {} ago", &[&num(bytes.div_ceil(1024)), &ago(*when)]),
+            None => t("There is no save yet. The game makes one as you play."),
+        };
+        self.hero(ui, &t("Saves"), &now, |_, _| {});
+        section(ui, &t("New backup"), |ui| {
+            if locked {
+                ui.label(muted(t("The game is running or something is being prepared. Saves wait until that ends.")));
             }
-        });
-        self.note(ui);
-        if let Some(gone) = self.deleted.clone() {
-            ui.horizontal(|ui| {
-                ui.label(soft(t("The backup is deleted.")));
-                if look::button(ui, true, t("Undo")).clicked() {
-                    let back = saves::bring_back(&self.dirs, &gone);
-                    self.deleted = None;
-                    self.say(back.map(|()| t("It is back.")));
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label(soft(t("Name")));
+                let field = egui::TextEdit::singleline(&mut self.name).desired_width(220.0).char_limit(60);
+                let field = field.min_size(egui::vec2(0.0, 40.0)).align(egui::Align2::LEFT_CENTER);
+                look::follow(ui.add(field)).labelled_by(label.id);
+                if look::primary(ui, !locked && self.saved.is_some(), t("Back up now")).clicked() {
+                    let name = std::mem::take(&mut self.name);
+                    let made = saves::back_up(&self.dirs, Kind::Named, name.trim());
+                    self.say(made.map(|_| t("The backup is made and checked.")));
                 }
             });
-        }
-        ui.add_space(24.0);
-        ui.label(strong(t("Backups")));
-        if self.backups.is_empty() {
-            ui.label(muted(t("None yet. One is made before and after each play.")));
-        }
-        for backup in self.backups.clone() {
-            let kind = match backup.kind {
-                Kind::Automatic => t("automatic"),
-                Kind::Named => t("by hand"),
-                Kind::BeforeRestore => t("before a restore"),
-                Kind::Imported => t("from a zip"),
-            };
-            let name = if backup.name.is_empty() { soft(kind) } else { strong(&backup.name) };
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    // The buttons take the rest.
-                    ui.set_width(ui.available_width() - 240.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(egui::Label::new(name).truncate());
-                    let size = num(backup.bytes.div_ceil(1024));
-                    ui.label(mono(format!("{}  {size} KB", i18n::date(&backup.stamp))));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if look::button(ui, !locked, t("Delete")).clicked() {
-                        match saves::delete(&self.dirs, &backup) {
-                            Ok(gone) => {
-                                self.deleted = Some(gone);
-                                self.note = None;
-                                self.refresh();
-                            }
-                            Err(e) => self.note = Some(Err(e)),
-                        }
-                    }
-                    if look::button(ui, true, "Zip").clicked() {
-                        self.pick(For::Export(backup.clone()), ui.ctx());
-                    }
-                    if look::button(ui, !locked, t("Restore")).clicked() {
-                        let done = saves::restore(&self.dirs, &backup);
-                        self.say(done.map(|()| t("Restored. What was there before is kept as a backup.")));
+            self.note(ui);
+            if let Some(gone) = self.deleted.clone() {
+                look::line(ui, strong(t("The backup is deleted.")), |ui| {
+                    if look::button(ui, true, t("Undo")).clicked() {
+                        let back = saves::bring_back(&self.dirs, &gone);
+                        self.deleted = None;
+                        self.say(back.map(|()| t("It is back.")));
                     }
                 });
-            });
-            look::hairline(ui);
-        }
-        ui.add_space(16.0);
-        ui.horizontal_wrapped(|ui| {
-            if let Some(undo) = saves::undo(&self.dirs)
-                && look::button(ui, !locked, t("Undo the last restore")).clicked()
-            {
-                let done = saves::restore(&self.dirs, &undo);
-                self.say(done.map(|()| t("The last restore is undone.")));
-            }
-            if look::button(ui, true, t("Import a zip")).clicked() {
-                self.pick(For::Import, ui.ctx());
-            }
-            if look::button(ui, true, t("Open the folder")).clicked() {
-                let dir = self.dirs.own().join("backups");
-                let _ = std::fs::create_dir_all(&dir);
-                win::open(dir);
             }
         });
-        ui.add_space(16.0);
-        ui.label(muted(t("A restore first keeps a copy of what is there. The last 20 automatic backups stay, and all others. Zips leave out your own settings.")));
-        ui.label(muted(t("Save states as in an emulator are not possible: the game runs directly on Windows, and Windows cannot store and rebuild a running program.")));
+        section(ui, &t("Backups"), |ui| {
+            if self.backups.is_empty() {
+                ui.label(muted(t("None yet. One is made before and after each play.")));
+            }
+            for backup in self.backups.clone() {
+                self.backup_row(ui, &backup, locked);
+                look::hairline(ui);
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(undo) = saves::undo(&self.dirs)
+                    && look::button(ui, !locked, t("Undo the last restore")).clicked()
+                {
+                    let done = saves::restore(&self.dirs, &undo);
+                    self.say(done.map(|()| t("The last restore is undone.")));
+                }
+                if look::button(ui, true, t("Import a zip")).clicked() {
+                    self.pick(For::Import, ui.ctx());
+                }
+                if look::quiet(ui, true, t("Open the folder")).clicked() {
+                    let dir = self.dirs.own().join("backups");
+                    let _ = std::fs::create_dir_all(&dir);
+                    win::open(dir);
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(muted(t("A restore first keeps a copy of what is there. The last 20 automatic backups stay, and all others. Zips leave out your own settings.")));
+            ui.label(muted(t("Save states as in an emulator are not possible: the game runs directly on Windows, and Windows cannot store and rebuild a running program.")));
+        });
+    }
+
+    fn backup_row(&mut self, ui: &mut Ui, backup: &Backup, locked: bool) {
+        let kind = match backup.kind {
+            Kind::Automatic => t("automatic"),
+            Kind::Named => t("by hand"),
+            Kind::BeforeRestore => t("before a restore"),
+            Kind::Imported => t("from a zip"),
+        };
+        let name = if backup.name.is_empty() { soft(kind) } else { strong(&backup.name) };
+        let size = num(backup.bytes.div_ceil(1024));
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(name).truncate());
+        look::line(ui, mono(format!("{}  {size} KB", i18n::date(&backup.stamp))), |ui| {
+            if look::quiet(ui, !locked, t("Delete")).clicked() {
+                match saves::delete(&self.dirs, backup) {
+                    Ok(gone) => {
+                        self.deleted = Some(gone);
+                        self.note = None;
+                        self.refresh();
+                    }
+                    Err(e) => self.note = Some(Err(e)),
+                }
+            }
+            if look::quiet(ui, true, t("Save as zip")).clicked() {
+                self.pick(For::Export(backup.clone()), ui.ctx());
+            }
+            if look::quiet(ui, !locked, t("Restore")).clicked() {
+                let done = saves::restore(&self.dirs, backup);
+                self.say(done.map(|()| t("Restored. What was there before is kept as a backup.")));
+            }
+        });
     }
 
     // --- Logs -------------------------------------------------------------------------------------------------------
 
     fn logs_page(&mut self, ui: &mut Ui) {
-        ui.label(strong(t("Report a problem")));
-        ui.label(prose(t("Makes one zip that helps to find a fault: your PC's parts, the settings and the end of the newest logs. Names and folders are taken out, and copies of memory are never in it. It stays on your disk until you send it yourself.")));
-        ui.add_space(8.0);
-        self.report_button(ui);
-        self.note(ui);
+        self.hero(ui, &t("Logs"), "", |_, _| {});
+        section(ui, &t("Report a problem"), |ui| {
+            ui.label(prose(t("Makes one zip that helps to find a fault: your PC's parts, the settings and the end of the newest logs. Names and folders are taken out, and copies of memory are never in it. It stays on your disk until you send it yourself.")));
+            ui.add_space(8.0);
+            self.report_button(ui);
+            self.note(ui);
+        });
         self.last_run(ui);
-        ui.add_space(24.0);
-        ui.label(strong(t("Logs")));
-        for log in play::logs(&self.dirs) {
-            let name = log.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let when = i18n::date(name.trim_start_matches("gellhorn-").trim_end_matches(".log"));
-            row(ui, soft(tf("Play of {}", &[&when])), |ui| {
-                if look::button(ui, true, t("Open")).clicked() {
-                    win::open(&log);
-                }
-            });
-        }
-        if engine::log(&self.dirs).is_file() {
-            row(ui, soft(t("Build, shaders and warm-up")), |ui| {
-                if look::button(ui, true, t("Open")).clicked() {
-                    win::open(engine::log(&self.dirs));
-                }
-            });
-        }
-        ui.add_space(16.0);
-        if look::button(ui, true, t("Open the folder")).clicked() {
-            let _ = std::fs::create_dir_all(self.dirs.logs());
-            win::open(self.dirs.logs());
-        }
-        ui.label(muted(t("The last 10 logs of the game stay.")));
+        section(ui, &t("On this PC"), |ui| {
+            for log in play::logs(&self.dirs) {
+                let name = log.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let when = i18n::date(name.trim_start_matches("gellhorn-").trim_end_matches(".log"));
+                row(ui, soft(tf("Play of {}", &[&when])), |ui| {
+                    if look::quiet(ui, true, t("Open")).clicked() {
+                        win::open(&log);
+                    }
+                });
+            }
+            if engine::log(&self.dirs).is_file() {
+                row(ui, soft(t("Build, shaders and warm-up")), |ui| {
+                    if look::quiet(ui, true, t("Open")).clicked() {
+                        win::open(engine::log(&self.dirs));
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            if look::button(ui, true, t("Open the folder")).clicked() {
+                let _ = std::fs::create_dir_all(self.dirs.logs());
+                win::open(self.dirs.logs());
+            }
+            ui.label(muted(t("The last 10 logs of the game stay.")));
+        });
     }
 
     // --- Updates ----------------------------------------------------------------------------------------------------
@@ -1188,77 +1246,79 @@ impl App {
         if self.job(ui) {
             return;
         }
-        ui.label(strong(t("Launcher")));
-        row(ui, soft(t("This version")), |ui| {
-            ui.label(mono(env!("CARGO_PKG_VERSION")));
-        });
-        match self.update.clone() {
-            Some(new) => {
-                ui.label(soft(tf("Version {} is here and checked.", &[&new.version])));
-                ui.label(prose(&new.notes));
-                ui.add_space(8.0);
-                if look::primary(ui, !self.busy(), t("Restart to update")).clicked() {
-                    match update::install(&self.dirs, &new) {
-                        Ok(()) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-                        Err(e) => self.note = Some(Err(e)),
+        self.hero(ui, &t("Updates"), "", |_, _| {});
+        self.said(ui);
+        section(ui, &t("Launcher"), |ui| {
+            row(ui, soft(t("This version")), |ui| {
+                ui.label(mono(env!("CARGO_PKG_VERSION")));
+            });
+            match self.update.clone() {
+                Some(new) => {
+                    ui.label(strong(tf("Version {} is here and checked.", &[&new.version])));
+                    ui.label(prose(&new.notes));
+                    ui.add_space(8.0);
+                    if look::primary(ui, !self.busy(), t("Restart to update")).clicked() {
+                        match update::install(&self.dirs, &new) {
+                            Ok(()) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                            Err(e) => self.note = Some(Err(e)),
+                        }
                     }
                 }
-            }
-            None if !update::on() => {
-                ui.label(muted(t("This build does not look for updates: the owner's key is not in it yet.")));
-            }
-            None => {
-                ui.label(muted(t(
-                    "It looks now and every 6 hours. A new version is taken only when the owner signed it.",
-                )));
-            }
-        }
-        if let Some(problem) = &self.update_problem {
-            ui.label(RichText::new(problem).color(RED));
-        }
-        ui.add_space(24.0);
-        ui.label(strong(t("Engine")));
-        row(ui, soft(t("Made")), |ui| {
-            ui.label(mono(i18n::date(&engine::made(&self.dirs).unwrap_or_default())));
-        });
-        ui.label(muted(t(match self.engine {
-            Status::Older => l("This launcher has newer changes for it. Make it again to get them."),
-            _ => l("It has all the changes of this launcher."),
-        })));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let enabled = !self.busy() && self.tools.is_some();
-            let pressed = match self.engine {
-                Status::Older => look::primary(ui, enabled, t("Make the engine again")),
-                _ => look::button(ui, enabled, t("Make the engine again")),
-            };
-            if pressed.clicked() {
-                self.start(What::Build, ui.ctx());
-            }
-            if engine::has_previous(&self.dirs)
-                && look::button(ui, !self.busy(), t("Go back to the one before")).clicked()
-            {
-                let done = engine::go_back(&self.dirs);
-                self.say(done.map(|()| t("Done.")));
-                self.check(ui.ctx());
-            }
-        });
-        self.note(ui);
-        ui.add_space(24.0);
-        ui.label(strong(t("About")));
-        ui.label(prose(t("The only official download is github.com/luannzin/port-gellhorn/releases. Port Gellhorn never gives you the game. Any site, video or chat that offers it under this name is fake.")));
-        ui.add_space(8.0);
-        ui.label(prose(t("Free software under the GPL, version 3 or later. The engine is ReVIctory by its authors. Typefaces: Inter and Geist Mono, under the SIL Open Font License.")));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for (name, address) in [
-                (l("Official page"), "https://github.com/luannzin/port-gellhorn"),
-                (l("AMD's drivers"), "https://www.amd.com/en/support"),
-            ] {
-                if look::button(ui, true, t(name)).on_hover_text(address).clicked() {
-                    win::open(address);
+                None if !update::on() => {
+                    ui.label(muted(t("This build does not look for updates: the owner's key is not in it yet.")));
+                }
+                None => {
+                    ui.label(muted(t(
+                        "It looks now and every 6 hours. A new version is taken only when the owner signed it.",
+                    )));
                 }
             }
+            if let Some(problem) = &self.update_problem {
+                ui.label(fault(problem));
+            }
+        });
+        section(ui, &t("Engine"), |ui| {
+            row(ui, soft(t("Made")), |ui| {
+                ui.label(mono(i18n::date(&engine::made(&self.dirs).unwrap_or_default())));
+            });
+            ui.label(muted(t(match self.engine {
+                Status::Older => l("This launcher has newer changes for it. Make it again to get them."),
+                _ => l("It has all the changes of this launcher."),
+            })));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let enabled = !self.busy() && self.tools.is_some();
+                let pressed = match self.engine {
+                    Status::Older => look::primary(ui, enabled, t("Make the engine again")),
+                    _ => look::button(ui, enabled, t("Make the engine again")),
+                };
+                if pressed.clicked() {
+                    self.start(What::Build, None, ui.ctx());
+                }
+                if engine::has_previous(&self.dirs)
+                    && look::button(ui, !self.busy(), t("Go back to the one before")).clicked()
+                {
+                    let done = engine::go_back(&self.dirs);
+                    self.say(done.map(|()| t("Done.")));
+                    self.check(ui.ctx());
+                }
+            });
+        });
+        section(ui, &t("About"), |ui| {
+            ui.label(prose(t("The only official download is github.com/luannzin/port-gellhorn/releases. Port Gellhorn never gives you the game. Any site, video or chat that offers it under this name is fake.")));
+            ui.add_space(8.0);
+            ui.label(prose(t("Free software under the GPL, version 3 or later. The engine is ReVIctory by its authors. Typefaces: Instrument Serif, Inter and Geist Mono, under the SIL Open Font License.")));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for (name, address) in [
+                    (l("Open the official page"), "https://github.com/luannzin/port-gellhorn"),
+                    (l("Open AMD's drivers"), "https://www.amd.com/en/support"),
+                ] {
+                    if look::quiet(ui, true, t(name)).on_hover_text(address).clicked() {
+                        win::open(address);
+                    }
+                }
+            });
         });
     }
 }
@@ -1272,22 +1332,33 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         self.take_shots(ui.ctx());
         self.bar(ui);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(look::GROUND)).show(ui, |ui| {
-            if self.step < Step::Ready {
-                look::column(ui, "ready", |ui| self.ready(ui));
-                return;
-            }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(look::NIGHT)).show(ui, |ui| {
             let name = PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1);
-            look::column(ui, name, |ui| match self.page {
-                Page::Play => self.play_page(ui),
-                Page::Video => self.video_page(ui),
-                Page::Controls => self.controls_page(ui),
-                Page::Saves => self.saves_page(ui),
-                Page::Logs => self.logs_page(ui),
-                Page::Updates => self.updates_page(ui),
+            let ready = self.step == Step::Ready;
+            look::column(ui, if ready { name } else { "ready" }, |ui| {
+                match self.page {
+                    _ if !ready => self.ready(ui),
+                    Page::Play => self.play_page(ui),
+                    Page::Video => self.video_page(ui),
+                    Page::Controls => self.controls_page(ui),
+                    Page::Saves => self.saves_page(ui),
+                    Page::Logs => self.logs_page(ui),
+                    Page::Updates => self.updates_page(ui),
+                }
+                look::hairline(ui);
+                ui.add_space(8.0);
+                ui.label(muted(t(
+                    "An unofficial project by fans. Rockstar Games and Take-Two have nothing to do with it.",
+                )));
+                ui.add_space(24.0);
             });
         });
     }
+}
+
+/// How long that is ago, in whole minutes from the first one on.
+fn ago(when: SystemTime) -> String {
+    span((when.elapsed().unwrap_or_default().as_secs() / 60).max(1) * 60)
 }
 
 /// A path with the profile's folder said shorter.
@@ -1298,17 +1369,18 @@ fn short(path: &std::path::Path) -> String {
     }
 }
 
-/// One line of settings: a dot that says when it applies, the name, the choices.
+/// One line of settings: the name, the choices, and F1 where the menu in the game changes it too.
 fn setting(ui: &mut Ui, name: &str, now: &str, live: bool, all: &[(&'static str, &str)]) -> Option<&'static str> {
     let name = t(name);
     let all: Vec<(&'static str, String)> = all.iter().map(|(v, s)| (*v, t(s))).collect();
     let current = all.iter().map(|(v, _)| *v).find(|v| *v == now).unwrap_or("");
     let mut picked = None;
     row(ui, soft(&name), |ui| {
-        let (color, means): (Color32, String) =
-            if live { (GOLD, t("changes while you play, with F1")) } else { (MUTED, t("changes at the next start")) };
-        look::dot(ui, color, &means);
         picked = look::choice(ui, &name, current, &all);
+        if live {
+            ui.add_space(8.0);
+            look::key(ui, "F1", &t("also changes while you play"));
+        }
     });
     picked
 }
@@ -1358,6 +1430,7 @@ mod shots {
         pub fn take_shots(&mut self, ctx: &Context) {
             let Some(shots) = &mut self.shots else { return };
             ctx.request_repaint();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
             let ready = self.step == Step::Ready;
             if !ready {
                 shots.left.retain(|(page, _)| *page == Page::Play);
