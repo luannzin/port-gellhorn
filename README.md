@@ -153,6 +153,9 @@ thread works 34 to 38 ms of a 46 ms frame.
 
 ## Install
 
+A launcher with a window is in [launcher](launcher/README.md), as source: there is no release yet. The
+steps below are the ones by hand.
+
 It needs git, [rustup](https://rustup.rs) and the Visual Studio Build Tools with *Desktop
 development with C++*.
 

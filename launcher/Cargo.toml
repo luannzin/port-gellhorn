@@ -1,0 +1,50 @@
+[package]
+name = "port-gellhorn"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Gets Port Gellhorn ready on a Windows PC and starts it."
+
+# Its own workspace: the overlay in base\ is held to another egui.
+[workspace]
+
+[dependencies]
+# glow (OpenGL): a small executable. accesskit: the text and the controls reach screen readers.
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "glow"] }
+ed25519-dalek = { version = "3", default-features = false }
+sha2 = "0.11"
+# native-tls: Windows' own TLS and its list of trusted certificates.
+ureq = { version = "3.5", default-features = false, features = ["native-tls"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Fonts and hashes are slow without it.
+[profile.dev.package."*"]
+opt-level = 2

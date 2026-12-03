@@ -1,0 +1,82 @@
+name: launcher
+
+# Tests and builds port-gellhorn.exe. Runs only for a version tag ("v0.1.0") or by hand ("Run workflow"), never for a
+# plain push.
+#
+# A tag makes a DRAFT release, which only the owner sees, with:
+#   port-gellhorn.exe   the launcher
+#   SHA256SUMS.txt      its SHA-256
+#   update.txt          what the launcher's updater reads
+# and an attestation, GitHub's signed note of which commit and workflow made the file. The owner then signs update.txt
+# on their own PC, adds update.sig and the engine's package, and publishes (launcher/README.md, "Make a release"). No key
+# is ever here, and the engine is not built here.
+#
+# Every action is pinned to a commit: a tag can be moved, a commit cannot.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml says which Rust.
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --locked --release
+      - name: Files of the release
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag is $env:GITHUB_REF_NAME and Cargo.toml says $version."
+          }
+          New-Item -ItemType Directory ..\dist | Out-Null
+          Copy-Item target\release\port-gellhorn.exe ..\dist
+          $file = Get-Item ..\dist\port-gellhorn.exe
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          # Line ends of Unix: what is signed is what is read.
+          [IO.File]::WriteAllText("$(Resolve-Path ..\dist)\SHA256SUMS.txt", "$hash  port-gellhorn.exe`n")
+          [IO.File]::WriteAllText("$(Resolve-Path ..\dist)\update.txt",
+            "version=$version`nfile=port-gellhorn.exe`nsize=$($file.Length)`nsha256=$hash`nnotes=See the release page.`n")
+          Get-Content ..\dist\SHA256SUMS.txt, ..\dist\update.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/port-gellhorn.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - shell: pwsh
+        run: |
+          gh run download $env:GITHUB_RUN_ID --name launcher --dir dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release create $env:GITHUB_REF_NAME dist/port-gellhorn.exe dist/SHA256SUMS.txt dist/update.txt --draft --verify-tag --title "Port Gellhorn launcher $env:GITHUB_REF_NAME" --notes "Draft. Add update.sig and the engine's package before publishing."

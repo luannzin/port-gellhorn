@@ -1160,6 +1160,7 @@ each has a place where it may gain.
 | `VICTORY_LANE_CORE=1` again | Swapped every 8 s in the cell (run 003055, 16 pairs): 46.1 ms a frame off, 46.6 on | Other programs take the submit thread's core, or a processor with fewer cores |
 | A build for this processor only (`target-cpu=native`) | 34.9 for 34.8 ms of the submit thread | Someone builds for their own PC; a ready-made package has to run on every PC |
 | A build from a recorded run (profile-guided) | 21.1 to 22.1 for 21.1 to 21.9 frames a second (runs 012843, 013537), 45 minutes to build | The submit thread's own work is the limit, for example in a cutscene with a recording of that |
+| `VICTORY_GUARD_HOT=60` with card buffers from 64 KB, 1 GB of them | Together 19.9 and 21.5 frames a second (runs 030407, the PC busy, and 031727) for 22.0 without (031047) | Alone, `VICTORY_GUARD_HOT=60` cut the page faults from 245 to 185 a frame: worth a run without the buffers |
 | Copies into textures seen through other formats (`VICTORY_PLACED_COPIED`, VIctory-xmem 914276d6, 685 lines) | Read, not tried: the print on the prison suit is there without it | Prints, tattoos or jersey numbers are missing somewhere |
 | Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
