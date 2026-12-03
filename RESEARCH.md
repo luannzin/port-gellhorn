@@ -1045,7 +1045,15 @@ to 13.8 frames a second rendered over 26 and 34 minutes of city at 1664x936.
 in a replay as the game's compute 10.9, mesh draws 5.4, draws 3.6, indirect dispatches 3.0, barriers 1.8, the layer's own
 about 4. [RDNA2-proton-cherrypick](https://github.com/zezic/RDNA2-proton-cherrypick) places small buffers of the
 card together, since AMD's driver gives each 256 KB however small; it found 1.7 GB of waste on an RX 7800 XT at
-1440p. The card is not full here, so it waits.
+1440p. Measured here with 1,000 buffers of each size: one of 256 bytes takes 4 KB of the card, one of 64 KB takes
+256 KB, one of 256 KB takes 256 KB, one of 1 MB and 64 KB takes 1.25 MB. The layer's many small ones are 736
+budgets of 256 bytes, and its others are 1 MB or larger, so there is nothing to gain here.
+
+[victory-linux-perf](https://github.com/zocram4cc/victory-linux-perf) (Linux, a fast card) was read on 2026-12-02.
+Its change for waits that follow only reads is what `VICTORY_PRECISE_BARRIERS` already does here, and the textures it
+stopped reading every frame are already looked at less and less often. Its two changes that make textures outside a
+table's lock cut the waits for that lock by two thirds there, with the frame times unchanged. A fence counted as
+met while the work before it still runs (`VICTORY_LATE_FENCE`, 18 lines) is not tried yet.
 
 Also read: [Darner](https://codefloe.com/TrustNo1/Darner), [VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM)
 (the key that lets frame generation's threads wait instead of spin came from there), and ReVIctory's own
