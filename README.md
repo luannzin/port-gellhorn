@@ -1,5 +1,7 @@
 # Port Gellhorn
 
+**English** | [Português](README.pt-BR.md) · [Latest release](https://github.com/luannzin/port-gellhorn/releases/latest)
+
 *Leonida's forgotten town, and this PC port: GTA VI on the hardware nobody planned for.*
 
 ![The launcher's first page: a pixel-art sunset over water with palm trees, "Greetings from Port Gellhorn" and a Start button](launcher/pictures/welcome.png)
@@ -79,6 +81,9 @@ checked against my signature. It was made and tried on one PC, the one below. Gi
 and signs that it did (`gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`). The engine is built on my
 PC, and all of its source is on the release page. Windows may warn that it does not know the program, because it has no
 paid certificate.
+
+Tried it on another PC? How it went, good or bad, is welcome in
+[Discussions](https://github.com/luannzin/port-gellhorn/discussions): card, processor, RAM, Windows, frames a second.
 
 Or from source (Rust and the Visual Studio Build Tools):
 
@@ -165,6 +170,7 @@ every one of these processors is much faster:
 | Leonida Continued | RX 6800, 6 cores, 32 GB | Series X | 14 to 16 walking downtown |
 | [LucVIa](https://github.com/Lkxex/LucVIa) | RX 6600 8 GB, Ryzen 5 5600, 16 GB | Series S | 10 to 15 in parts of the prologue, 25 to 30 shown |
 | [KaynVI](https://github.com/Caionickpi/KaynVI-Fork-GTA6) | RX 7600 8 GB, Ryzen 5 5600, 24 GB | 1664x936 | 13.6 to 13.8 over half an hour of city |
+| [victory-low-end](https://github.com/caiocpl/victory-low-end) | RX 7600 8 GB, i7-4790, 32 GB | 1280x720 | About 9, 12.2 in its newest run, in the open world |
 | [vi-small-vram](https://github.com/dodo4154/vi-small-vram) | RX 7600 8 GB, Ryzen 7 5700X, 24 GB | Series S | 4.3 to 4.6 (2026-11-27, a much older port) |
 
 WelcomeToVice is now a reference here: it comes from the same family of forks and has the same
@@ -521,8 +527,9 @@ All of the layer is [ReVIctory](https://github.com/ReTerryDavis/ReVIctory)'s, wh
 names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem),
 [WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice) and
 [MiniVI](https://github.com/Androtim/MiniVI), [LucVIa](https://github.com/Lkxex/LucVIa),
-[Darner](https://codefloe.com/TrustNo1/Darner) and
-[VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM) were read as references, and the list
+[Darner](https://codefloe.com/TrustNo1/Darner),
+[VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM) and
+[victory-low-end](https://github.com/caiocpl/victory-low-end) were read as references, and the list
 [awesome-gta6-reverse-engineering](https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering)
 led to some of them. Parts after other forks name theirs in
 [What the patch changes](#what-the-patch-changes), all GPL-3.0. The patch

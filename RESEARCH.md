@@ -1215,6 +1215,15 @@ low, after LinkoArts and Leila), [386](https://github.com/Androtim/MiniVI/pull/3
 RAM) and [388](https://github.com/Androtim/MiniVI/pull/388) (fewer locks per draw on the recording threads). Only 383
 has been read line by line. Nothing is ported yet.
 
+[victory-low-end](https://github.com/caiocpl/victory-low-end) (00e6222) runs on the same card, an RX 7600, with a
+four-core i7-4790 and 32 GB of RAM, and measures the open world: 9 to 12 frames a second rendered. Three things from it:
+
+| What it found | Here |
+|---|---|
+| A card buffer of 65,536 bytes takes 256 KiB of an RX 7600, one of 65,280 bytes takes 64 KiB. It freed 620 MB in copies of small title buffers and 1.5 GB in all | Little to win. Run play-20261203-110053 has no card copies under 16 MB. Left are 100 buffers of `indirect_scratch` at 64 KiB, about 19 MB. The ledger counts 64 KiB for each, so its sum is that much too small |
+| A list's clamp buffers kept for good: 12,600 of them in twenty minutes | The same buffers are in a pool here (`host.rs:1536`): 111 alive of 41,612 made |
+| Freezes of 5 to 15 seconds in the open world when the game's highest-priority threads spin, none with `VICTORY_TITLE_PRIORITY_MAX=0` | To try once the open world is measured here. With 28 threads it may not show |
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and

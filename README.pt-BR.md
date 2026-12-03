@@ -1,0 +1,56 @@
+# Port Gellhorn
+
+[English](README.md) | **Português**
+
+*A cidade esquecida de Leonida, e este port para PC: GTA VI no hardware que ninguém planejou.*
+
+![A primeira página do launcher: um pôr do sol em pixel art sobre a água com palmeiras, "Greetings from Port Gellhorn" e o botão de começar](launcher/pictures/welcome.png)
+
+O [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) roda a versão de Xbox Series de Grand Theft Auto VI no Windows,
+com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 9070 XT. Este projeto o faz rodar num PC
+bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10.
+
+> Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
+> arquivos legíveis no disco. Nada aqui descriptografa nada.
+
+## O que funciona
+
+Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tela), até 2026-12-03:
+
+| Parte | Como está |
+|---|---|
+| Menus, com o teclado | Funciona |
+| Cena do prólogo | Funciona, devagar: 8 a 16 quadros por segundo |
+| Primeira sala jogável | Funciona: cerca de 22 quadros por segundo |
+| Geração de quadros FSR | Funciona: até 40 quadros por segundo na tela |
+| Som e saves | Funcionam |
+| Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 quadros por segundo na primeira sala |
+| 30 quadros por segundo de verdade | Ainda não |
+| Mundo aberto, e a história depois do prólogo | Não testado |
+
+Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
+
+## Como usar
+
+1. Baixe o **port-gellhorn.exe** na [página de versões](https://github.com/luannzin/port-gellhorn/releases/latest). É um
+   arquivo só, sem instalação, em português e inglês.
+2. Abra. São seis passos: ele confere o PC, pede a sua cópia do jogo (`game_scarlett_master.exe`, versão 1.0.2.1), baixa
+   o motor pronto, prepara os shaders, abre o jogo e faz o aquecimento.
+3. A primeira vez é lenta, e isso é normal. Jogue de 5 a 10 minutos, feche o jogo e deixe o aquecimento terminar.
+
+O launcher confere a assinatura de tudo o que baixa, não envia nada, não muda nada no Windows e não carrega DLL sem
+assinatura. O Windows pode avisar que não conhece o programa, porque ele não tem um certificado pago. Para conferir o
+arquivo: `gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`.
+
+**Qualquer site, vídeo ou chat que ofereça "GTA VI para PC" com este nome é falso.** O único download oficial é o deste
+repositório.
+
+## Rodou no seu PC?
+
+Só foi testado num PC, então o seu resultado ajuda, bom ou ruim. Conte em
+[Discussions](https://github.com/luannzin/port-gellhorn/discussions), em português se quiser: placa, processador, RAM,
+Windows e os quadros por segundo. A página Logs do launcher faz um relatório sem nomes nem pastas.
+
+## Licença
+
+GPL-3.0-or-later, como o ReVIctory. Projeto de fãs, sem ligação com a Rockstar Games nem com a Take-Two.
