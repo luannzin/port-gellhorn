@@ -1038,8 +1038,8 @@ Three more runs after it, in the cell:
 
 | Run | What | Result |
 |---|---|---|
-| 231158 | 1,400 MB of the card kept for render targets (`VICTORY_CARD_ROOM_FOR_TARGETS_MB`) | 21.5 in the middle (21.4 to 21.8 mostly): nothing |
-| 231838 | The same with 2 GB of the game's memory on the card (`VICTORY_CARD_WINDOWS_MB=2048`) | 21.0 to 22.1 at its steadiest, 17.5 to 20 in two stretches: nothing, and less even |
+| 231158 | 1,400 MB of the card kept for render targets (`VICTORY_CARD_ROOM_FOR_TARGETS_MB`) | 21.5 in the middle (21.4 to 21.8 mostly), the same as 224207 |
+| 231838 | The same with 2 GB of the game's memory on the card instead of the usual 1 GB (`VICTORY_CARD_WINDOWS_MB=2048`) | 21.0 to 22.1 at its steadiest, 17.5 to 20 in two stretches. The card's memory holds 435 MB more (6,511 for 6,076 MB) and the PC's 375 MB less (5,250 for 5,625). In the steady stretches the card is 98 to 100 % busy, the same; in the two slow ones it waits 5 to 8 ms a frame for the submit thread, which then works 46 to 52 ms. Not a gain of the frame in this room |
 | 232518 | Every command timed (`VICTORY_GPU_TIMING=1`, 3.2 frames a second) | 55 ms a frame in 1,278 kinds of command: indirect 22.8 ms in 4,609, dispatches 22.8 in 2,911, mesh 4.9 in 354, draws 2.2 in 314, the layer's copies between aliased textures 1.7 in 77. The dearest single ones are 2.9 ms (two of them), 1.7 and 1.4 |
 
 Timed one by one, commands can't overlap, so the sum is above a real frame's 45 ms. No single pass is the
@@ -1072,6 +1072,22 @@ met while the work before it still runs (`VICTORY_LATE_FENCE`, 18 lines) is not 
 Also read: [Darner](https://codefloe.com/TrustNo1/Darner), [VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM)
 (the key that lets frame generation's threads wait instead of spin came from there), and ReVIctory's own
 pull requests 14, 15 and 19 (15, a texture's first read, is in the patch).
+
+### Set aside, and what would bring each back
+
+Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
+each has a place where it may gain.
+
+| What | Where it stands | Comes back when |
+|---|---|---|
+| `VICTORY_CARD_WINDOWS_MB=2048` | Moves 375 MB of RAM to the card, no frame gain in the cell | RAM is what stops a run, or the outdoor scenes read more of the game's memory |
+| `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1400` | The same frames | Textures are made smaller than they should be for want of card memory |
+| `VICTORY_SUBMIT_PREP=pre` | 6 copies a frame found early, 4 held back | A scene where the submit thread copies much (the cutscene is not measured with it) |
+| Small buffers of the card placed together | 3 MB to gain here | A scene makes many buffers under 256 KB |
+| A queue of its own for the game's compute | Two projects wrote it, neither gained | The layer's own steps no longer put waits between the queues |
+| `VICTORY_LIST_PARK` | Shared allocators do its work now | The lists stop sharing them |
+| `VICTORY_ASK_EARLY` | Off, nothing in the cell | The submit thread is the limit and asking Windows is its largest part |
+| `VICTORY_LATE_FENCE`, textures made outside the table's lock (victory-linux-perf) | Read, not tried | Next, judged by the waits of the submit thread and not by the frame |
 
 ## 10. Sources
 
