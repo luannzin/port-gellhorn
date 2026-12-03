@@ -47,7 +47,7 @@ $fidelityfx = Join-Path $base (Get-Constant 'FIDELITYFX')
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).ProviderPath
-if (Get-ChildItem $Out) { throw "$Out is not empty." }
+if (Get-ChildItem $Out) { throw "$Out is not empty. Delete it, or give another folder with -Out." }
 $work = Join-Path $Out 'work'
 $stage = Join-Path $work 'engine'
 New-Item -ItemType Directory $stage | Out-Null
@@ -80,9 +80,10 @@ if ($tree -ne $there) {
 }
 
 $exe = Get-Item (Join-Path $Release 'victory.exe')
-# Cargo writes the files that went into the program beside it.
+# Cargo writes the files that went into the program beside it. (And a folder: the license texts are put there later.)
 $parts = [IO.File]::ReadAllText((Join-Path $Release 'victory.d')).Trim() -replace '^.*?\.exe: ', ''
-$newer = $parts -split '(?<!\\) ' | ForEach-Object { Get-Item ($_ -replace '\\ ', ' ') } | Where-Object { $_.LastWriteTime -gt $exe.LastWriteTime }
+$newer = $parts -split '(?<!\\) ' | ForEach-Object { Get-Item ($_ -replace '\\ ', ' ') } |
+    Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -gt $exe.LastWriteTime }
 if ($newer) { throw "victory.exe is older than $($newer[0].FullName). Build it again." }
 
 $name = Split-Path $env:USERPROFILE -Leaf
