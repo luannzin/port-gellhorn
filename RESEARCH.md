@@ -1140,6 +1140,30 @@ Also read: [Darner](https://codefloe.com/TrustNo1/Darner), [VIctory-AMD-UM](http
 (the key that lets frame generation's threads wait instead of spin came from there), and ReVIctory's own
 pull requests 14, 15 and 19 (15, a texture's first read, is in the patch).
 
+### A newer ReVIctory (2026-12-03)
+
+ReVIctory's main branch moved on from the commit this patch is for, `925ac0a`: ee24708, ad297b1, 40b5f9c (its version
+0.2.0) and 5ccd6e4, about 26,000 added lines. By its own account it went from 25 to 30 frames a second to about 47 on
+an RX 9070 XT. What is in it that matters for this PC:
+
+- `VICTORY_RECOMP`: 29 of the game's own functions replaced by faster ones.
+- The list of changed memory is brought up to date piece by piece (`host/front.rs`), and descriptors are copied in
+  batches. Both are work of the submit thread, which is the limit in the cutscene.
+- Shaders with 16-bit numbers where the game has them, a pool of command lists, and a larger cache of pipelines with
+  worker threads of its own.
+- `VICTORY_RT_PRESET=nort`, a set of switches for cards without ray tracing.
+
+The patch is merged into it by hand, outside this repository's main branch: the branch `next-engine` has it as
+`patches/next/rx7600-5ccd6e4.patch`. It compiles without an error. Nothing of it has run yet, so nothing is known about
+its speed here. NVIDIA's DLLs that came with it (`bin/streamline`) are left out.
+
+What gave way to ReVIctory's own version of the same thing: the BC7 fix, `VICTORY_SYNC_ASIDE` and
+`VICTORY_PRELUDE_ASIDE` (now its `pre_sync` and `plan_prelude`), and the detail distances, where its file has all but
+`VICTORY_WORLD_DIST_SCALE`. What stays from this patch: everything else in the README's list of changes.
+
+Two of the night's other finds, not read yet: ReVIctory's pull request 22 (memory, frame pacing and measuring for AMD
+cards) and what MiniVI merged between its numbers 341 and 372.
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
