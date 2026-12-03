@@ -58,22 +58,19 @@ const LEDE_PART: f32 = 0.55;
 const LEDE: f32 = 460.0;
 
 pub fn install(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let mut add = |name: &str, bytes: &'static [u8]| {
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
-    };
-    add("inter", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
-    add("inter-medium", include_bytes!("../assets/fonts/Inter-Medium.ttf"));
-    add("geist-mono", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"));
-    add("instrument-serif", include_bytes!("../assets/fonts/InstrumentSerif-Regular.ttf"));
-    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "geist-mono".into());
-    let fallbacks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    for (family, font) in [
-        (FontFamily::Proportional, "inter"),
-        (FontFamily::Name(MEDIUM.into()), "inter-medium"),
-        (FontFamily::Name(DISPLAY.into()), "instrument-serif"),
+    let mut fonts = FontDefinitions::empty();
+    let inter = include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice();
+    let medium = include_bytes!("../assets/fonts/Inter-Medium.ttf").as_slice();
+    let mono = include_bytes!("../assets/fonts/GeistMono-Regular.ttf").as_slice();
+    let serif = include_bytes!("../assets/fonts/InstrumentSerif-Regular.ttf").as_slice();
+    for (family, name, bytes) in [
+        (FontFamily::Proportional, "inter", inter),
+        (FontFamily::Name(MEDIUM.into()), "inter-medium", medium),
+        (FontFamily::Monospace, "geist-mono", mono),
+        (FontFamily::Name(DISPLAY.into()), "instrument-serif", serif),
     ] {
-        fonts.families.insert(family, [vec![font.into()], fallbacks.clone()].concat());
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+        fonts.families.insert(family, vec![name.into(), "inter".into()]);
     }
     ctx.set_fonts(fonts);
 

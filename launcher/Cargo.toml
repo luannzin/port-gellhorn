@@ -11,7 +11,7 @@ description = "Gets Port Gellhorn ready on a Windows PC and starts it."
 
 [dependencies]
 # glow (OpenGL): a small executable. accesskit: the text and the controls reach screen readers.
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "glow"] }
 ed25519-dalek = { version = "3", default-features = false }
 sha2 = "0.11"
 # native-tls: Windows' own TLS and its list of trusted certificates.
