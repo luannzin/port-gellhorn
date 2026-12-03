@@ -3,6 +3,8 @@
 One program, `port-gellhorn.exe`, that gets a Windows PC ready to run your own copy of the game, keeps its settings
 and saves, and starts it. In English and Portuguese.
 
+![The page "Play" of the launcher](pictures/play.png)
+
 Official download: https://github.com/luannzin/port-gellhorn/releases. Port Gellhorn never gives you the game. Any
 site, video or chat that offers "GTA VI for PC" with this name is fake.
 

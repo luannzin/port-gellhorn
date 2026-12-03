@@ -2,6 +2,8 @@
 
 *Leonida's forgotten town, and this PC port: GTA VI on the hardware nobody planned for.*
 
+![The launcher's first page: a pixel-art sunset over water with palm trees, "Greetings from Port Gellhorn" and a Start button](launcher/pictures/welcome.png)
+
 [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) on a PC far below what it asks for: a
 Radeon RX 7600 with 8 GB, a 14-core Xeon E5-2680 v4 from 2016 and 16 GB of RAM, on Windows 10.
 ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your own copy. It asks
@@ -19,6 +21,7 @@ failed too.
 > online.
 
 - [Status](#status)
+- [Launcher](#launcher)
 - [Benchmark](#benchmark)
 - [What the runs found](#what-the-runs-found)
 - [Install](#install)
@@ -44,12 +47,39 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
 | Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it |
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
+| Launcher, English and Portuguese | Version 0.1, as source | Its own 37 tests pass. No ready-made download yet |
 | 30 frames a second rendered | Open | Not reached on this PC |
 | The open world and the story after the prologue | Not tested | The measurements stop at the first room |
 
 Each change to the layer's code comes with unit tests: 636 in the graphics part, 332 in the shader
 translator, 43 in the texture formats and 50 in the system part passed at the last commit that changed
 it (`cargo test`). Those that draw run on the RX 7600 itself.
+
+## Launcher
+
+One program, `port-gellhorn.exe`, that gets the PC ready, keeps settings and saves, and starts the game.
+It is in English and Portuguese, and works with the keyboard alone.
+
+| | |
+|---|---|
+| ![Page "Your PC": Windows, card, driver, processor, memory, page file and disk, each with a check mark](launcher/pictures/your-pc.png) | ![Page "Play": ready to play, with the shaders up to date and the warm-up at 83,579 of 83,602](launcher/pictures/play.png) |
+| **The first time**: six steps, from a look at the PC to the first warm-up. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. |
+| ![Page "Video": screen, console, detail, upscaler, FSR version, frame generation and frame limit](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
+| **Video**: screen, upscaler, frame generation, frame limit. Those with F1 also change while you play. | **Controls**: keyboard and mouse, and what every key does. |
+| ![Page "Saves": a list of backups with restore, save as zip and delete](launcher/pictures/saves.png) | **Saves**: a backup before and after each play, named ones, restore with undo, zips in and out.<br><br>**Logs**: one button makes a report with names and folders taken out. It goes nowhere unless you send it.<br><br>**Updates**: the launcher's version, the engine's, and the way back to the engine before. |
+
+It never gets game files for you, sends nothing, changes no Windows setting and loads no unsigned DLLs.
+What it may download, and how each download is checked, is in [launcher/README.md](launcher/README.md).
+The drawings are made by the program itself, nothing in them is Rockstar's.
+
+There is no release yet, so for now it is built from source (Rust and the Visual Studio Build Tools):
+
+```powershell
+git clone https://github.com/luannzin/port-gellhorn
+cd port-gellhorn\launcher
+cargo build --locked --release
+.\target\release\port-gellhorn.exe
+```
 
 ## Benchmark
 
@@ -153,8 +183,7 @@ thread works 34 to 38 ms of a 46 ms frame.
 
 ## Install
 
-A launcher with a window is in [launcher](launcher/README.md), as source: there is no release yet. The
-steps below are the ones by hand.
+With a window: the [launcher](#launcher). By hand: the steps below, which do the same.
 
 It needs git, [rustup](https://rustup.rs) and the Visual Studio Build Tools with *Desktop
 development with C++*.
