@@ -1224,6 +1224,12 @@ four-core i7-4790 and 32 GB of RAM, and measures the open world: 9 to 12 frames 
 | A list's clamp buffers kept for good: 12,600 of them in twenty minutes | The same buffers are in a pool here (`host.rs:1536`): 111 alive of 41,612 made |
 | Freezes of 5 to 15 seconds in the open world when the game's highest-priority threads spin, none with `VICTORY_TITLE_PRIORITY_MAX=0` | To try once the open world is measured here. With 28 threads it may not show |
 
+Its author answered a note with our numbers ([issue 4](https://github.com/caiocpl/victory-low-end/issues/4)): there
+`VICTORY_INPLACE=2` is not safe with the relay, because the game's memory could be read before a submission that writes
+it has run. Checked here: ReVIctory's 54671d1, which the base has, declares such writes
+(`VICTORY_INPLACE_TELL`, on), so readers on the CPU are held off until the card has run them. That project does not have
+this commit's change. Nothing to fix here. This was read in the code; no run was made for it.
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
