@@ -97,12 +97,6 @@ enum What {
     Warm,
 }
 
-/// Whether there can be a ready-made engine: it is taken only when the owner signed it. (For pictures of it:
-/// `--with-key`, in debug builds.)
-fn ready_made() -> bool {
-    update::on() || cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--with-key")
-}
-
 /// What a file was picked for.
 enum For {
     Game,
@@ -175,7 +169,7 @@ impl App {
             updates: update::watch(&dirs, move || repaint.request_repaint()),
             game_problem: None,
             engine: Status::Missing,
-            way: if ready_made() { What::Get } else { What::Build },
+            way: if update::on() { What::Get } else { What::Build },
             tools: None,
             cache: None,
             checking: false,
@@ -710,7 +704,7 @@ impl App {
             What::Get => (What::Build, t("Make it on this PC instead")),
             _ => (What::Get, t("Get the ready-made one instead")),
         };
-        if ready_made() && look::quiet(ui, true, text).clicked() {
+        if update::on() && look::quiet(ui, true, text).clicked() {
             self.way = other;
         }
     }

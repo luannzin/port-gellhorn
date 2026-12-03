@@ -620,15 +620,19 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// What package.ps1 made is what the launcher takes. The folder is in PACKAGE:
-    /// `cargo test -- --ignored what_package_ps1_made`.
+    /// What package.ps1 made is what the launcher takes, with the owner's signature when there is one. The folder is in
+    /// PACKAGE: `cargo test -- --ignored what_package_ps1_made`.
     #[test]
     #[ignore = "needs a folder that package.ps1 made"]
     fn what_package_ps1_made() {
         let made = PathBuf::from(std::env::var_os("PACKAGE").unwrap());
         let text = fs::read(made.join("engine-manifest.txt")).unwrap();
         let pair = SigningKey::from_bytes(&[9; 32]);
-        let package = package(&text, &pair.sign(&text).to_bytes(), &pair.verifying_key().to_bytes()).unwrap();
+        let (signature, key) = match fs::read(made.join("engine-manifest.sig")) {
+            Ok(signature) => (signature, update::KEY),
+            Err(_) => (pair.sign(&text).to_bytes().to_vec(), pair.verifying_key().to_bytes()),
+        };
+        let package = package(&text, &signature, &key).unwrap();
         let dirs = Dirs { local: folder("made") };
         unpack(&made.join(PACKAGE), &package, &dirs.engine().join("new")).unwrap();
         use_new(&dirs, "package").unwrap();

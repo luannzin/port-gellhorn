@@ -86,7 +86,7 @@ if ($newer) { throw "victory.exe is older than $($newer[0].FullName). Build it a
 $name = Split-Path $env:USERPROFILE -Leaf
 $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe.FullName)).Replace("`0", '')
 if ($text -match "[\\/]Users[\\/]$([regex]::Escape($name))[\\/]") {
-    throw "victory.exe has the name of your Windows account in it, in paths of the build. Build it as step 5 of `"Make a release`" in README.md says."
+    throw "victory.exe has the name of your Windows account in it, in paths of the build. Build it as `"Make a release`" in README.md says."
 }
 $text = $null
 
