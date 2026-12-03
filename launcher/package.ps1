@@ -12,9 +12,11 @@
 # than its source, DLLs without the signature of those who make them, or the name of a Windows account inside.
 param(
     [Parameter(Mandatory = $true)][string]$Release,
-    [string]$Out = (Join-Path $PSScriptRoot 'target\package')
+    [string]$Out
 )
 $ErrorActionPreference = 'Stop'
+# (Not above: Windows PowerShell does not know $PSScriptRoot there.)
+if (-not $Out) { $Out = Join-Path $PSScriptRoot 'target\package' }
 
 function Invoke-Git {
     $said = & git @args
