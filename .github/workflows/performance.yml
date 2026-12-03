@@ -1,0 +1,55 @@
+name: performance checks
+
+on:
+  pull_request:
+    paths:
+      - 'patches/rx7600.patch'
+      - 'tools/perf/**'
+      - '.github/workflows/performance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analysis-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tools/perf -v
+
+  windows-engine:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ReTerryDavis/ReVIctory
+          ref: 925ac0a32f6a05c31373a2843bc555f57afba4f7
+          path: base
+          persist-credentials: false
+      - name: Check and apply the distributed patch
+        shell: pwsh
+        run: |
+          git -C base apply --check ../patches/rx7600.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C base apply ../patches/rx7600.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Portable identity tests (no GPU needed)
+        working-directory: base
+        run: cargo test --locked -p victory-gpu card_index::tests
+      - name: Check diagnostic paths and device-test compilation
+        working-directory: base
+        run: cargo check --locked -p victory-gpu --tests --features diagnostics
+      - name: Diagnostic probe lifecycle tests (no GPU needed)
+        working-directory: base
+        run: cargo test --locked -p victory-gpu --features diagnostics perf_probes::tests
+      - name: Launcher and preset integration
+        working-directory: launcher
+        run: cargo test --locked

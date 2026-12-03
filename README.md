@@ -184,6 +184,10 @@ time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 96
 follow the picture's size. In the prologue's cutscene the card waits for the processor instead, 20
 to 60 ms a frame.
 
+The next performance experiment, disabled by default, is an indexed lookup of declared buffer identities
+(`VICTORY_CARD_INDEX=1`). A paired benchmark procedure, frame-time CSV analyzer and opt-in CPU probes are in
+[tools/perf/README.md](tools/perf/README.md). Its synthetic CPU benchmark is not a measured game FPS gain.
+
 ## What the runs found
 
 Found from 2026-12-01 to 2026-12-03, each from the log or the pictures of a run. The details are in
