@@ -57,7 +57,7 @@ $own = Invoke-Git -C $repository rev-parse HEAD
 $head = Invoke-Git -C $base rev-parse HEAD
 if ($head -ne $commit) { throw "$base is at $head and not at $commit." }
 
-# The commit with the patch on it, and what is really there, each as git would store it.
+# The commit with the patch on it, and what is really there, each as git would store it. (Microsoft's SDK is not from git.)
 $patch = Join-Path $work 'rx7600.patch'
 [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText((Join-Path $repository 'patches\rx7600.patch')).Replace("`r`n", "`n"))
 function Get-Tree([scriptblock]$change) {
@@ -71,7 +71,7 @@ function Get-Tree([scriptblock]$change) {
     }
 }
 $tree = Get-Tree { Invoke-Git -C $base apply --cached --whitespace=nowarn $patch }
-$there = Get-Tree { Invoke-Git -C $base -c core.safecrlf=false add --all }
+$there = Get-Tree { Invoke-Git -C $base -c core.safecrlf=false add --all -- . ":(exclude)bin/agility-$agility" }
 if ($tree -ne $there) {
     $files = Invoke-Git -C $base diff --name-only $tree $there
     throw "$base is not the commit with patches\rx7600.patch on it. These files differ: $($files -join ', ')"
