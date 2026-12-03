@@ -39,7 +39,7 @@ const FIDELITYFX: &str = r"bin\fidelityfx-2.4.0";
 const AMD: &str = "Advanced Micro Devices";
 
 /// The patch as git wants it, whatever line ends the checkout of this repository has.
-fn patch() -> String {
+pub fn patch() -> String {
     PATCH.replace("\r\n", "\n")
 }
 

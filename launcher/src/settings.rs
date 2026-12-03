@@ -272,23 +272,29 @@ pub mod tests {
         assert_eq!(variables("", "", true, 64)["VICTORY_THIN_THREADS"], "20");
     }
 
-    /// Runs the real scripts with a fake engine that prints what it was given, and compares. Skipped where ReVIctory's
-    /// checkout is not there.
+    /// Runs the patch's script with a fake engine that prints what it was given, and compares. It runs ReVIctory's own
+    /// play.ps1 in its turn: skipped where that checkout is not there.
     #[test]
     fn the_preset_is_what_the_scripts_set() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let script = here.ancestors().map(|a| a.join(r"base\scripts\play-rx7600.ps1")).find(|p| p.is_file());
-        let Some(script) = script else {
-            eprintln!("skipped: no base\\scripts\\play-rx7600.ps1");
+        let play = here.ancestors().map(|a| a.join(r"base\scripts\play.ps1")).find(|p| p.is_file());
+        let Some(play) = play else {
+            eprintln!("skipped: no base\\scripts\\play.ps1");
             return;
         };
         let dir = folder("preset");
+        std::fs::copy(play, dir.join("play.ps1")).unwrap();
+        let patch = crate::engine::patch();
+        let (_, script) = patch.split_once("\n+++ b/scripts/play-rx7600.ps1\n").unwrap();
+        let script = script.split("\ndiff --git").next().unwrap();
+        let script: Vec<&str> = script.lines().filter_map(|l| l.strip_prefix('+')).collect();
+        std::fs::write(dir.join("play-rx7600.ps1"), script.join("\r\n")).unwrap();
         let (fake, game) = (dir.join("victory.cmd"), dir.join("game.exe"));
         std::fs::write(&fake, "@set VICTORY_\r\n").unwrap();
         std::fs::write(&game, "").unwrap();
         let out = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&script)
+            .arg(dir.join("play-rx7600.ps1"))
             .arg("-Victory")
             .arg(&fake)
             .arg("-Exe")
