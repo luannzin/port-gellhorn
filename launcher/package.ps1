@@ -143,16 +143,17 @@ foreach ($library in $libraries | Sort-Object { "$($_[0])-$($_[1])" } -Unique) {
     $who = "$($library[0])-$($library[1])"
     Copy-Item (Join-Path $cargo "registry\cache\*\$who.crate") $crates
     if (-not (Test-Path (Join-Path $crates "$who.crate"))) { throw "No $who.crate on this PC." }
-    $files = Get-ChildItem (Join-Path $cargo "registry\src\*\$who") -Recurse -File |
+    $files = Get-ChildItem (Get-Item (Join-Path $cargo "registry\src\*\$who")).FullName -Recurse -File |
         Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)' -and $_.Extension -in '', '.txt', '.md' -or $_.Name -match '^LICEN[CS]E-' }
     if ($files) { Add-License $who $files } else { $silent += "$who`: $($library[2]), $($library[3])" }
 }
-Add-License "Rust's standard library" (Get-ChildItem (Join-Path $rust 'share\doc\rust') -File | Where-Object { $_.Name -match '^(LICENSE|COPYRIGHT)' })
+Add-File (Join-Path $rust 'share\doc\rust\COPYRIGHT-library.html') 'RUST-LIBRARY-NOTICES.html'
 $notices = @(
     'What is in this package besides ReVIctory (LICENSE.txt) and under which licenses.', '',
     'D3D12\         Microsoft Direct3D 12 Agility SDK: D3D12\LICENSE.txt, D3D12\LICENSE-CODE.txt',
-    'fidelityfx\    AMD FidelityFX SDK: fidelityfx\LICENSE.txt', '',
-    'The rest is Rust libraries inside victory.exe.'
+    'fidelityfx\    AMD FidelityFX SDK: fidelityfx\LICENSE.txt',
+    'victory.exe    Rust''s standard library: RUST-LIBRARY-NOTICES.html', '',
+    'The rest is other Rust libraries inside victory.exe.'
 )
 if ($silent) { $notices += '', 'Without a license text of their own in their package:', '' + $silent }
 foreach ($text in $texts.Keys) { $notices += '', ('-' * 100), ($texts[$text] -join ', '), ('-' * 100), '', $text }
