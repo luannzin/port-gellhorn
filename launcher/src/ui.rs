@@ -138,6 +138,7 @@ pub struct App {
     /// Said on the page it happened on.
     note: Option<Result<String, String>>,
     free: pc::Free,
+    /// The game's processes. An engine that runs for a job or a check of ours is not among them.
     running: Vec<u32>,
     /// The player has pressed End the game and is asked whether they mean it.
     ending: bool,
@@ -390,13 +391,13 @@ impl App {
         if self.looked.elapsed() > Duration::from_secs(2) {
             self.looked = Instant::now();
             self.free = pc::free();
-            let running = win::running("victory.exe");
-            if running.is_empty() && !self.running.is_empty() && self.work.is_none() && !self.checking {
-                self.refresh();
-                self.running.clear();
-                self.check(ctx);
+            if self.work.is_none() && !self.checking {
+                let before = std::mem::replace(&mut self.running, win::running("victory.exe"));
+                if self.running.is_empty() && !before.is_empty() {
+                    self.refresh();
+                    self.check(ctx);
+                }
             }
-            self.running = running;
             self.ending &= self.game_runs();
         }
         // Nothing is drawn behind the game, or in a window that nobody looks at.
@@ -412,12 +413,11 @@ impl App {
 
     /// The game runs, or something of ours that uses the engine.
     fn busy(&self) -> bool {
-        self.work.is_some() || self.checking || !self.running.is_empty()
+        self.work.is_some() || self.checking || self.game_runs()
     }
 
-    /// The game runs: the engine runs and it is not for a job of ours.
     fn game_runs(&self) -> bool {
-        self.work.is_none() && !self.checking && !self.running.is_empty()
+        !self.running.is_empty()
     }
 
     fn play(&mut self, ctx: &Context) {

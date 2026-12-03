@@ -162,7 +162,7 @@ pub fn meaning(code: &str) -> &'static str {
         "0xC0000005" => l("It touched memory that is not its own."),
         "0xC000013A" => l("It was closed from a console."),
         "0x887A0005" => l("The card's driver lost the card."),
-        "0x00000001" => l("It was ended from outside, or stopped with an error."),
+        "0x00000001" | "0xFFFFFFFF" => l("It was ended from outside, or stopped with an error."),
         _ => l("Nobody here knows this code yet."),
     }
 }

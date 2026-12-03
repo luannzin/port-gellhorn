@@ -61,6 +61,7 @@ fn main() {
     } else if has("--check") {
         let total = number("pipelines", 83602);
         let missing = number("missing", 23);
+        std::thread::sleep(Duration::from_millis(number("check-ms", 0)));
         println!(
             "CACHE_STATUS shaders_fresh={} shaders_any=1 shaders_count=25985 used_total={total} used_missing={missing} \
              known_total={total} known_missing={missing} fp=0",
