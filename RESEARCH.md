@@ -1152,10 +1152,16 @@ an RX 9070 XT. What is in it that matters for this PC:
 - Shaders with 16-bit numbers where the game has them, a pool of command lists, and a larger cache of pipelines with
   worker threads of its own.
 - `VICTORY_RT_PRESET=nort`, a set of switches for cards without ray tracing.
+- 631b2ed, the newest, is for AMD cards and PCs with little RAM: 2.5 GB of card memory no longer kept free for copies
+  that never came, spare buffers kept in smaller pools on 16 GB instead of not at all, one lock per batch of finished
+  lists instead of one per list, and switches for depth of field and vignette (`VICTORY_DOF`, `VICTORY_VIGNETTE`).
 
 The patch is merged into it by hand, outside this repository's main branch: the branch `next-engine` has it as
-`patches/next/rx7600-5ccd6e4.patch`. It compiles without an error. Nothing of it has run yet, so nothing is known about
-its speed here. NVIDIA's DLLs that came with it (`bin/streamline`) are left out.
+`patches/next/rx7600-631b2ed.patch`. It compiles without an error, its unit tests pass (44 of the formats, 675 of the
+card, 335 of the shaders, 52 of memory, sound and settings, 8 of the loader) and all 25,985 shaders translate. NVIDIA's
+DLLs that came with it (`bin/streamline`) are left out, in the program as well. Two tests were corrected on the way: the
+shader passes that run by default are 63 there (191 here, `DOM_LOADS` is asked for), and small copies are rounded up to
+64 KB, which ReVIctory's own test did not know yet.
 
 What gave way to ReVIctory's own version of the same thing: the BC7 fix, `VICTORY_SYNC_ASIDE` and
 `VICTORY_PRELUDE_ASIDE` (now its `pre_sync` and `plan_prelude`), and the detail distances, where its file has all but
