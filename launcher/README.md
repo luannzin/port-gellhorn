@@ -159,6 +159,7 @@ For the owner. Until step 1 is done, the launcher looks for no updates and no re
    ```powershell
    subst P: "$PWD\base"    # a drive letter for the folder, until the last line: the program keeps the path of its source
    Push-Location P:\
+   cargo clean --release -p victory-core    # or cargo may use the part with that path again
    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=."; cargo build --locked --release -p victory
    Remove-Item Env:RUSTFLAGS
    Pop-Location
