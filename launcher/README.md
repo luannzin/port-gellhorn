@@ -105,8 +105,9 @@ The tests use folders of their own and a fake engine (`examples\fake_victory.rs`
 real saves. One test runs the patch's `play-rx7600.ps1` with the fake engine and compares what it sets with
 `..\presets\rx7600.txt`. It needs ReVIctory's own script from `base\` and is skipped without it.
 
-Two tests are left out unless you ask for them. They build the engine and translate the shaders for real, as on a
-player's PC, in an empty folder with a short path, and leave it there. The game is only read:
+Four tests are left out unless you ask for them. Two check a release ("Make a release"). Two build the engine and
+translate the shaders for real, as on a player's PC, in an empty folder with a short path, and leave it there. The game is
+only read:
 
 ```powershell
 $env:REAL = 'C:\some\empty\folder'; $env:GAME = 'D:\path\to\game_scarlett_master.exe'

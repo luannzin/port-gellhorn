@@ -237,6 +237,8 @@ mod tests {
         update.file = made.join(FILE);
         check(&update).unwrap();
         answers(&update).unwrap();
+        // (What is in this list is checked by `what_package_ps1_made`, which also takes one that is not signed yet.)
+        checked(&read("engine-manifest.txt"), &read("engine-manifest.sig"), &KEY).unwrap();
     }
 
     #[test]
