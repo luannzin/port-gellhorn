@@ -819,6 +819,176 @@ drawing queue and 8 its compute queue, and the submit thread works 53. Both are 
 So the ceiling here is the Series S picture at its own quality levels with a tuned stand-in, 15
 real frames shown as 30. The consoles' look needs a 16 GB card and 32 GB of RAM.
 
+## 9d. WelcomeToVice as a reference (2026-12-02, evening)
+
+[oliedevofc/WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice) (GPL-3.0, read at d3beac3) is
+built on the same 7900 XTX fork as ReVIctory. It reports about 31 frames a second standing (31.8 ms,
+no ray tracing, no made frames) and 29 with ray tracing on the card, at the Series S profile with
+DLSS, on an RTX 5070 12 GB with a Ryzen 7 7800X3D and 16 GB of RAM, and stutters in the city. That
+PC is far faster than this one on both sides, so the number itself says nothing about what is left
+to gain here. Its settings (`scripts/ajustes.cmd`) give each trick's gain in milliseconds, all measured there.
+
+| Its switch | What it does | Its gain | Here |
+|---|---|---|---|
+| `VICTORY_WC_NO_BACK` | What shaders write to write-combined memory stays on the card | 3 to 6 ms | In the patch as `VICTORY_CARD_KEEP_MB` |
+| `VICTORY_SEND_ASIDE` | The end of a submission on a thread of its own | 1.5 to 2 | In ReVIctory as `VICTORY_SEND_STAGE` |
+| `VICTORY_POOL_SMALL` | Small textures packed | | In ReVIctory, off there; works here |
+| `VICTORY_PASS_BESIDE`, `VICTORY_PASS_SPREAD` | The pass over textures picked by number beside the lists, on several threads | | In ReVIctory on one thread |
+| `VICTORY_PRELUDE_ASIDE` | The small lists of texture states recorded on the send thread | 1 | Ported (`host/preludes.rs`). They cost 2.7 ms a frame of the submit thread in the cell and 3.6 to 4.1 in the cutscene |
+| `VICTORY_IDLE_CLOSED` | Lists that wait to be used again are kept closed | 1.4 | Ported (`list.rs`), with no switch |
+| `VICTORY_CARD_DIRTY_LIST` | Only the changed copies are looked at | 2 | Not worth it: 315 copies are looked at a submission, under 0.3 ms a frame |
+| `VICTORY_FOLD_REFRESH` | Refreshes of one copy folded when recorded | 1 | Not worth it: 12,071 steps a frame take 0.9 ms |
+| `VICTORY_ASK_THREAD` | Windows asked what changed by a thread ahead | Off there too | Not ported. `VICTORY_ASK_EARLY=4`, the like of it here, gave nothing (play-20261202-192923: 18 to 20 frames a second and 9.3 to 10.1 ms of asking, as without) |
+| `VICTORY_SYNC_ASIDE` | The list for copies in the card's memory recorded on the send thread | 3.5 to 4 | Ported (`host.rs`, `host/send_stage.rs`). Swapped every 8 s in the cell (203942): 2.1 ms a frame of it move to the send thread, the submit thread works 47.3 ms for 48.1, and the frame is no shorter (51.6 ms for 51.7 over eleven pairs), the card being as full. The pictures are right (205921) |
+| `VICTORY_CHECK_ASIDE`, `VICTORY_WHOLE_WIDE`, `VICTORY_STORE_BESIDE`, `VICTORY_LIST_BATCH`, `VICTORY_CONST_ONCE`, `VICTORY_CLAIM_TRY` | Smaller pieces of the same thread's work | 0.7 to 1.7 each | Not tried |
+| `VICTORY_VOXEL_LIGHT` | Bounced light and reflections without ray tracing | 0.4 ms of the card | Not tried |
+
+**The processor switches again, now that the card has room.** With packed textures and 1,024 MB of
+windows on the card, each set swapped every 8 s in all eight combinations in the cell, no pictures.
+`VICTORY_SUBMIT_PREP`, `VICTORY_ASK_SPREAD`, `VICTORY_ASK_NORESET` (185034): 50.1 to 53.5 ms, none of
+them below the state without any. `VICTORY_JOIN_BORROW`, `VICTORY_LANE_CORE`, `VICTORY_LAND_HELPER`
+(191503): 54.1 ms with the first and 54.9 without, 54.9 with the second and 54.1 without, 53.1 with the
+third and 53.4 without once two disturbed phases are left out. `VICTORY_UNDER_WIDE`, `VICTORY_BATCH_PFP`,
+`VICTORY_JOIN_BARRIERS_MORE` (192213): 51 to 59 ms in every state. So the earlier "nothing" holds
+with a card that has room too.
+
+**Fifteen minutes with packed textures** (185744, pictures): no crash, no device error, 16 to 17.5
+frames a second in the cell with pictures, 14.7 to 16.5 at the very end, and the pictures looked at
+(frames 4099, 7891, 13779) are right. No guard came in that time while nobody touched the keys.
+
+**What limits the cutscene, in numbers** (play-20261202-183403): of a 64 ms frame the submit thread works
+52 ms, and the card has nothing of ours for 29 ms, 24 of them while that thread works. Its time goes
+to refreshing copies of the game's memory (14 to 15 ms, 7,800 refreshes of which 6,700 find nothing
+changed), asking Windows what changed (9 to 10), copies in the card's memory (6), preludes (4),
+snapshots (2) and smaller parts. Anything taken off that thread makes the cutscene faster; in the
+cell the card is as full as the thread is.
+
+**Preludes on the send thread** (193901, swapped in one run): 0.9 ms a frame on the submit thread and
+2.1 to 2.2 on the send thread, against 2.9 on the submit thread without. Faster in ten of eleven pairs
+in the cell, by 0.2 to 1.5 ms.
+
+**The plain build is faster than the diagnostics one** (one run after another, the same settings, the
+cell): 20.2 frames a second in the middle in two runs of the plain build (200618, 202338) and 19.2 in
+one of the diagnostics build (201158). The plain build has no `VICTORY_AB`, no profile lines and no
+device-removal record. `setup.ps1` and `play-rx7600.ps1` now take the plain build.
+
+**Global illumination at 0** instead of 2 (202918): 19.1 frames a second in the middle in the cell, for
+19.2. Its light costs nothing that is the limit there, so it stays at 2.
+
+**Windows as long as the game's own length** (`VICTORY_STREAM_BOUND`, made here, 201738): where the
+game gives a vertex buffer's length, the copy ends there instead of running on to the end of its 4 MiB
+block, with 256 KB windows. 4,700 windows hold 2.1 GB where 803 held 3.3, and the card is less busy (64
+to 74 % for 85 to 92). But each window costs the submit thread, which goes from 47 ms to 54 to 63, and the
+cell runs at 17.3 frames a second. Removed.
+
+**MiniVI** ([Androtim/MiniVI](https://github.com/Androtim/MiniVI), GPL-3.0, read at 5bfc066) is another
+fork for 8 GB cards. ReVIctory already has what it lists first (`VICTORY_TITLE_FREE`,
+`VICTORY_LEGACY_MUL=data`, `VICTORY_SHOW_AFTER`, `VICTORY_LEVELS_ON_DEMAND`). What it has and this does
+not, with the gains it reports on its own PC:
+
+| Its pull request | What it does | Its gain | Here |
+|---|---|---|---|
+| 368 | Smaller pieces when one copy is refreshed on several threads, no allocation for each page | 4 ms of the submit thread | The smaller pieces tried (128 KB each from 256 KB on, swapped in 203942): 51.6 ms a frame with them, 51.1 without, the submit thread 47.8 and 47.5. Removed |
+| 365, 304 | Cheaper planning of the steps done on the card | 4.9 to 3.0 ms | Done here in another way (`host/card_steps.rs`, `host/place.rs`): 2.3 ms a frame where it was 3.7 to 4.7, in runs that differ in more than this |
+| 330 | A present sent off at once | | Not worth it: the send line is never empty here (0.0 ms a frame) |
+| 327 | Pages compared only when the card needs them | 63 % fewer pieces | Not yet |
+| 363 | What is no longer used swept on another thread | | Not yet |
+| 331 | No shared locks in the list threads' lookups | 14 to 16 ms over all threads | Not yet |
+| 305, 306 | Memory the driver and the shaders keep given back | 2.4 and 3.8 GB | Not yet |
+| 299 | A texture's old contents never shown as another's | | Not yet |
+
+**LucVIa** ([Lkxex/LucVIa](https://github.com/Lkxex/LucVIa), GPL-3.0, read at 5f01e6d) is the closest PC to
+this one: Radeon RX 6600 8 GB, Ryzen 5 5600, 16 GB of RAM, the Series S profile. It reports 10 to 15
+frames a second rendered in parts of the prologue and 25 to 30 shown with frame generation. Here the
+prologue's cutscene renders 8 to 16 and the first room about 20. Its tricks that are not here:
+
+- `VICTORY_CARD_STEPS_JOIN` joins small copies made on the card. The card makes 135 of them a frame in the
+  cell here, so there is nothing to join.
+- `VICTORY_MESH_LAUNCH` lets the card read a mesh draw's count itself, without a wait before each draw. It
+  took 3,200 of 3,950 waits a frame off on an RTX 5080, whose fork had not grouped them. ReVIctory groups them,
+  and there are 694 waits here in all. LucVIa's own script has it off.
+- `VICTORY_WINDOWS_SPARSE` gives a window of the game's memory room on the card only where it holds something.
+  LucVIa's own script has it off too. Not tried: it is the one left that could make the windows smaller without
+  making more of them.
+- Its script turns water, decals, mirrors and shadows on the ground down to 0. Not taken: it is a worse picture.
+
+Also looked at: [VIda](https://github.com/Zelbrad/VIda) (ReVIctory for RX 9000 cards, trees, puddles and car
+panels fixed), [ReVictory-RDNA3](https://github.com/VGLALALA/ReVictory-RDNA3) (an RX 7900 XTX, smaller shadow
+maps and a draw distance script) and
+[VIctory-midrange-lab](https://github.com/novaprod/VIctory-midrange-lab) (RTX 5050 laptop, 16 GB, 12.7 to 12.9
+frames a second walking; its own switches measured A B B A, most with no effect).
+
+MiniVI's notes on AMD cards: trees blink outdoors on an RDNA 4 card while shaders run 32 and 64 lanes wide, and
+`VICTORY_WAVE_WIDE=0` mostly stops it. Worth remembering on the first street here.
+
+### The game's memory read in place (2026-12-02, 19:45 to 21:50)
+
+All in the prologue's cell, in the diagnostics build, one run after another on one evening.
+
+| Run | Setting | Frames a second, the middle | Submit thread |
+|---|---|---|---|
+| 212321 | The script as it was | 18.8 | 48 to 52 ms |
+| 194531 | `VICTORY_INPLACE=1`, windows only | No gain | |
+| 211121 | `VICTORY_INPLACE=2`, windows and the game's buffers | 21.2 (18.6 to 22.3) | 41 to 45 ms |
+| 214447 | The same, new shaders, pictures saved | 18.7 (earlier picture runs: 16 to 17.5) | |
+| 210521 | Constants copied as a whole | 15.7 | |
+| 211722 | 256 spare snapshot buffers instead of 64 | 18.4 | |
+| 205201 | The card kept awake between jobs | 19.0 (19.1 without) | |
+
+With `VICTORY_INPLACE=2` the card reads 372 to 384 MB of windows and 201 MB in 3,533 buffers of the game
+where they lie. Per frame of the submit thread: steps 15.9 ms (18.1 before), snapshots 0.1 (2.3), copies in the
+card's memory 2.2 (4.1), planning 2.3 (4.7), asking Windows 10.3 (the same), and a new 5.4 ms of waiting
+for earlier work of the card. The card is 94 to 100 % busy, for 84 to 90.
+
+The 5.4 ms had one cause: a copy of 2 KB, in 0.6 to 0.95 of the frames, out of memory that shaders still in the
+air write (0x98cf7e1f0). Such copies are done on the card, behind those shaders, unless the memory is "in
+place", which was refused whole. It is safe where the shaders' writes there are declared, as they are with
+`VICTORY_INPLACE=2`: the card reads the very bytes the shaders wrote, in the queue's order. Run 220154: no such
+wait is left (about 1 ms a frame of the ordinary ones), the submit thread works 38 to 43 ms for 41 to 45, and
+the cell runs at 21.4 frames a second in the middle (20.4 to 21.9) with the card 93 to 100 % busy. So in the cell
+only the card's own time is left to gain.
+
+The risk is memory that the game frees while the card still reads it. ReVIctory already tells the graphics
+side before such a free. The patch lets go of every buffer that starts in the freed range or up to 256 bytes
+below it, and tries a free that Windows refuses again, up to 100 times 5 ms. In both runs nothing had to be
+let go. The pictures of 214447 (cutscene and cell) are right. Not tried outside the prologue.
+
+### A review of ReVIctory's own code, and the paper list
+
+A second reader (Claude Fable 5.2) read the whole path of one frame. What it found, in its order:
+
+| Proposal | Expected | Here |
+|---|---|---|
+| Small buffers on the card, now that there is room (`VICTORY_CARD_BUFFERS_MIN_KB=64`) | 0 to 4 ms of the card | To be run |
+| Early preparation that adds to the turn instead of replacing it | 6 to 8 ms of the submit thread in the cell, 10 to 15 in the cutscene | Written as `VICTORY_SUBMIT_PREP=pre`, to be run |
+| Blocks that are written every frame left open (`VICTORY_GUARD_HOT=60` or `100`) | Up to 59 ms over all threads | To be run, judged by the faults and not by the frame |
+| New memory made ready ahead of use | Stutter: 15,000 waits, 27.9 s in one run | Not yet |
+| A map of the card's time by pass at two picture sizes | Only knowledge | Not yet |
+| Ray structures that nobody builds filled so that every ray misses | Maybe the dark speckles | Not yet |
+| Lookups of the list threads without shared locks | 22 ms over those threads | Not yet, they have slack |
+
+[papers-on-compiler-optimizations](https://github.com/FedericoBruzzone/papers-on-compiler-optimizations) is a
+reading list, not code. Three of its ideas fit a program that is already compiled by LLVM: building for the
+exact processor, building from a recorded run (profile-guided, with the code that runs together placed
+together), and fetching memory ahead of a walk over pointers. The rest is what LLVM does by itself, and BOLT,
+which reorders a finished program, does not work on Windows programs. The third has no place here: the walk
+over 27,000 steps a frame looks names up in tables and follows no pointers. The first two are to be measured.
+
+[LucVIa](https://github.com/Lkxex/LucVIa) 4701cf3a names two costs that this PC has too, found in its logs:
+
+- **Ready memory thrown away every second.** With `VICTORY_RESIDENCY=1` and under 3 GB of free RAM the spare
+  scratch memory is let go at every sweep. Here that state begins before the cutscene and never ends, and the
+  same memory is made again, with a wait for the card each time: 12,000 waits and 27.1 s in run 211121.
+- **Room kept for surfaces that never come.** 3,072 MB of the card are kept free for render targets until they
+  reach half of that. At the Series S profile they reach 1,302 MB, so 1,770 MB stay empty for good, and textures
+  are made as if the card were full. `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1400` is the switch for it.
+
+Both are to be measured.
+
+Also read: [Darner](https://codefloe.com/TrustNo1/Darner), [VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM)
+(the key that lets frame generation's threads wait instead of spin came from there), and ReVIctory's own
+pull requests 14, 15 and 19 (15, a texture's first read, is in the patch).
+
 ## 10. Sources
 
 - PortWatch VI tracker: <https://portwatch-vi.xyz/> and <https://portwatch-vi.xyz/data/tracker.json>
@@ -834,4 +1004,13 @@ real frames shown as 30. The consoles' look needs a 16 GB card and 32 GB of RAM.
 - HUMAN PR #21 (skinning and face pipelines dropped): <https://github.com/HumanlyDev/HUMAN/pull/21>
 - El1xr PR #474 (step ceiling) and #420 (ray tracing): <https://github.com/kylepelham/El1xr/pull/474>, <https://github.com/kylepelham/El1xr/pull/420>
 - VIctory-xmem issue #159 and PR #93 (streaming stutter): <https://github.com/lobomfz/VIctory-xmem/issues/159>, <https://github.com/lobomfz/VIctory-xmem/pull/93>
+- MiniVI (8 GB cards): <https://github.com/Androtim/MiniVI>
+- LucVIa (RX 6600, 16 GB of RAM): <https://github.com/Lkxex/LucVIa>
+- vi-small-vram (RX 7600, 24 GB of RAM): <https://github.com/dodo4154/vi-small-vram>
+- Darner: <https://codefloe.com/TrustNo1/Darner>
+- VIctory-AMD-UM: <https://github.com/MTrv0/VIctory-AMD-UM>
+- ReVIctory pull requests 14, 15 and 19: <https://github.com/ReTerryDavis/ReVIctory/pulls>
+- A list of papers on compilers: <https://github.com/FedericoBruzzone/papers-on-compiler-optimizations>
+- VIctory-Hydra pull request 25 (the lock behind a page fault): <https://github.com/ToLIManl/VIctory-Hydra/pull/25>
+- awesome-gta6-reverse-engineering, a list of these projects: <https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering>
 - 80.lv, launch-day sales (the game released 2026-11-19 on PS5 and Xbox Series): <https://80.lv/articles/report-gta-6-generated-nearly-usd2b-in-sales-by-launch-day>

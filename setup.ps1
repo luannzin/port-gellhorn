@@ -1,5 +1,5 @@
 # Makes base\ from ReVIctory at the commit the patch was made on, applies patches\rx7600.patch,
-# fetches Microsoft's D3D12 Agility SDK from nuget.org and builds the diag profile.
+# fetches Microsoft's D3D12 Agility SDK from nuget.org and builds the release profile.
 #   .\setup.ps1 -Game 'D:\path\to\the\folder\with\game_scarlett_master.exe'
 # Needs git, rustup and the Visual Studio Build Tools ("Desktop development with C++").
 # Safe to run again: each step is skipped when it is already done.
@@ -35,8 +35,15 @@ if (-not (Test-Path (Join-Path $dlls 'D3D12Core.dll'))) {
     $zip = Join-Path $tmp 'package.zip'
     Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/$agility/microsoft.direct3d.d3d12.$agility.nupkg" -OutFile $zip -UseBasicParsing
     Expand-Archive $zip -DestinationPath (Join-Path $tmp 'x') -Force
+    $files = 'D3D12Core.dll', 'd3d12SDKLayers.dll' | ForEach-Object { Join-Path $tmp "x\build\native\bin\x64\$_" }
+    foreach ($signature in Get-AuthenticodeSignature $files) {
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            Write-Host "$($signature.Path) is not signed by Microsoft; nothing was installed."
+            exit 1
+        }
+    }
     New-Item -ItemType Directory -Force $dlls | Out-Null
-    Copy-Item (Join-Path $tmp 'x\build\native\bin\x64\D3D12Core.dll'), (Join-Path $tmp 'x\build\native\bin\x64\d3d12SDKLayers.dll') $dlls
+    Copy-Item $files $dlls
     Write-Host "Agility SDK $agility is in $dlls."
 }
 
@@ -46,7 +53,7 @@ if ($Game -and -not (Test-Path $config)) {
 }
 
 Push-Location $base
-cargo build --locked --profile diag -p victory --features diagnostics
+cargo build --locked --release -p victory
 $built = $LASTEXITCODE
 Pop-Location
 if ($built -ne 0) { exit $built }

@@ -8,10 +8,11 @@ ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your
 for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
-frames a second. Now it shows **30 to 40 frames a second** with FSR frame generation, the HUD kept
-out of the made frames, from **15 to 20 rendered**. This repository is what got it there: one patch on top of a pinned ReVIctory
-commit, a launch script with this PC's settings, and every run's numbers, the ones that failed
-too.
+frames a second. Now it renders about **21 frames a second** in the first room and 8 to 16 in the
+prologue's cutscene. FSR frame generation shows about double that, **up to 40**, with the HUD kept
+out of the made frames. This repository is what got it there: one patch on top of a pinned
+ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
+failed too.
 
 > This repository has no game files, no code of the game and no executable. You need your own
 > copy of the game, with its files readable on disk. Nothing here decrypts anything or goes
@@ -35,7 +36,7 @@ too.
 | Processor | Xeon E5-2680 v4, 14 cores and 28 threads, every core alike |
 | Memory | 16 GB DDR4-2400 in two of the board's four channels |
 | System | Windows 10 22H2 (19045), game on an NVMe drive |
-| Settings | Series S profile: 1280x720 rendered, 1920x1080 shown by the game's own upscaler; diag build |
+| Settings | Series S profile: 1280x720 rendered, 1920x1080 shown by the game's own upscaler; the measuring (diag) build up to the last row, which is the plain one |
 | Place | Standing in the first gameplay room of the prologue, 4,400 to 4,600 draws a frame |
 
 Each row adds to the one above it. Every figure is from that run's own log, per frame.
@@ -50,11 +51,14 @@ Each row adds to the one above it. Every figure is from that run's own log, per 
 | Big default-allocator blocks write-watched | 14.4 to 15.5 | 65 to 69 ms | 56 to 59 ms | 84 to 86 % |
 | The last run of 2026-12-01 | 15.2 to 15.6 | 64 to 66 ms | 54 to 59 ms | 77 to 80 % |
 | Texture pool at 3,072 MB, FSR 4 asked for, frame generation (play-20261202-152458) | 17.1 to 18.5 | 54 to 58 ms | 52 to 54 ms | 95 to 100 % |
-| What shaders write to big copies stays on the card (play-20261202-153918) | **18.3 to 18.7** | **52 to 55 ms** | 47 to 51 ms | 95 to 100 % |
+| What shaders write to big copies stays on the card (play-20261202-153918) | 18.3 to 18.7 | 52 to 55 ms | 47 to 51 ms | 95 to 100 % |
+| Small textures packed, 1 GB of the game's memory on the card, the plain build (play-20261202-202338) | **19.2 to 21.1** | **47 to 52 ms** | 43 to 48 ms | 85 to 95 % |
+| The card reads the game's memory where it lies (play-20261202-211121, the measuring build; 18.8 in the same evening's run without it) | 20.0 to 22.3 | 45 to 50 ms | 41 to 45 ms | 94 to 100 % |
+| A small copy that made the submit thread wait for the card is done on the card (play-20261202-220154, the measuring build) | **20.4 to 21.9** | **46 to 49 ms** | 38 to 43 ms | 93 to 100 % |
 
-The last two rows are from a PC that was in other use for part of the day. The last step was also
-swapped on and off every 10 seconds in one run (play-20261202-161206): 52 to 58 ms a frame with it
-and 57 to 65 without, faster in all ten pairs.
+Two of the middle rows (152458 and 153918) are from a PC that was in other use for part of the day.
+The step "stays on the card" was also swapped on and off every 10 seconds in one run
+(play-20261202-161206): 52 to 58 ms a frame with it and 57 to 65 without, faster in all ten pairs.
 
 The texture pool is at 3,072 MB because at 2,048 MB the cutscene's cast freezes (see
 [Known problems](#known-problems)).
@@ -63,20 +67,28 @@ The room's view changes what a frame costs: the same spot gave 2,300 to 6,300 dr
 between runs. Read a difference under about a tenth as nothing. That is why the row with the data
 shaders is slower than the one above it: the card got lighter, and the scene got heavier.
 
-For scale, what other projects report for themselves, at the Series X profile, which is heavier
-than mine:
+For scale, what other projects report for themselves. The Series X profile is heavier than mine, and
+every one of these processors is much faster:
 
-| Project | PC | Frames a second |
-|---|---|---|
-| ReVIctory | RX 9070 XT 16 GB, Ryzen 9 9950X3D, 64 GB | 25 to 30 while driving |
-| [Leonida Continued](https://github.com/ProjectLeonida/mandy) | RTX 4060 Ti 16 GB, Ryzen 5 7600X, 32 GB | 16 to 18 standing |
-| Leonida Continued | RX 6800, 6 cores, 32 GB | 14 to 16 walking downtown |
+| Project | PC | Profile | Frames a second |
+|---|---|---|---|
+| ReVIctory | RX 9070 XT 16 GB, Ryzen 9 9950X3D, 64 GB | Series X | 25 to 30 while driving |
+| [WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice) | RTX 5070 12 GB, Ryzen 7 7800X3D, 16 GB | Series S, DLSS | About 31 standing, no ray tracing, no made frames; 29 with ray tracing |
+| [Leonida Continued](https://github.com/ProjectLeonida/mandy) | RTX 4060 Ti 16 GB, Ryzen 5 7600X, 32 GB | Series X | 16 to 18 standing |
+| Leonida Continued | RX 6800, 6 cores, 32 GB | Series X | 14 to 16 walking downtown |
+| [LucVIa](https://github.com/Lkxex/LucVIa) | RX 6600 8 GB, Ryzen 5 5600, 16 GB | Series S | 10 to 15 in parts of the prologue, 25 to 30 shown |
+| [vi-small-vram](https://github.com/dodo4154/vi-small-vram) | RX 7600 8 GB, Ryzen 7 5700X, 24 GB | Series S | 4.3 to 4.6 (2026-11-27, a much older port) |
 
-A frame here still takes almost twice what 30 frames a second allow, on both sides at once: the
-thread that hands the game's work to the card needs 47 to 51 ms, and the card about 51. The card's
+WelcomeToVice is now a reference here: it comes from the same family of forks and has the same
+profile and the same amount of RAM. Which of its tricks are here, and which gave nothing, is in
+[RESEARCH.md](RESEARCH.md), section 9d.
+
+A frame here still takes half again what 30 frames a second allow, on both sides at once: the
+thread that hands the game's work to the card needs 43 to 48 ms, and the card about 45. The card's
 time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 960x540 instead of
-1280x720 (44 % fewer pixels) it still needs 46 ms, so most of it does not follow the picture's size.
-In the prologue's cutscene the card waits for the processor instead, 20 to 60 ms a frame.
+1280x720 (44 % fewer pixels) the card's 51 ms of then came down to 46 only, so most of it does not
+follow the picture's size. In the prologue's cutscene the card waits for the processor instead, 20
+to 60 ms a frame.
 
 ## What the runs found
 
@@ -96,13 +108,15 @@ Found on 2026-12-01 and 2026-12-02, each from the log or the pictures of a run. 
 | Frame generation did not run with the Series S profile | 15 to 20 shown | 30 to 40 shown |
 | Where the card's time goes | Unknown | 1,317 kinds of work, the costliest 3.3 ms. 44 % fewer pixels save 5 ms of 51 |
 | What limits the cutscene | Unknown | The processor: the card idles 20 to 60 ms a frame while textures load |
-| Small textures each take 64 KiB of the card's memory | 6,606 MB of the card in use in the cell, 92 % of its budget | 5,370 MB, 72 %, with `VICTORY_POOL_SMALL=1`. One run, right pictures; not the default yet |
+| Small textures each take 64 KiB of the card's memory | 6,606 MB of the card in use in the cell, 92 % of its budget | 5,370 MB, 72 %, packed (`VICTORY_POOL_SMALL=1`, now the default) |
 | How fast the PC and the card exchange data | Unknown | 6.9 GB a second, all that PCIe 3.0 x8 gives. Inside the card 89 to 129 |
-| The card reads 3 GB of the game's memory out of the PC's RAM | 51 ms of the card a frame in the cell | 45 ms with 1 GB of it on the card (`VICTORY_CARD_WINDOWS_MB=1024`), 44 with 2 GB. One run each; not the default yet |
+| The card reads 3 GB of the game's memory out of the PC's RAM | 51 ms of the card a frame in the cell | 45 ms with 1 GB of it on the card (`VICTORY_CARD_WINDOWS_MB=1024`, now the default) |
+| The measuring build was the one being played | 19.2 frames a second in the cell | 20.2 in the plain build, in two runs |
+| The card can read the game's memory without a copy of it | 18.8 frames a second in the cell, submit thread 48 to 52 ms | 21.4, submit thread 41 to 45 ms (`VICTORY_INPLACE=2`, now the default) |
 
-The last two go together: packing the small textures makes the room, and the game's memory fills it.
-The cutscene ran at 13.5 to 15.9 frames a second with the packing (11.6 to 13.5 without), the cell at
-19.1 to 20.0 with both. The thread that hands work to the card is now the limit there again.
+Packing and the game's memory on the card go together: one makes the room, the other fills it. With
+the game's memory read in place the card is the limit in the cell: 93 to 100 % busy, while the submit
+thread works 38 to 43 ms of a 47 ms frame.
 
 ## Install
 
@@ -116,8 +130,8 @@ cd port-gellhorn
 ```
 
 `setup.ps1` clones ReVIctory at commit `925ac0a` into `base\`, applies `patches\rx7600.patch`,
-fetches Microsoft's D3D12 Agility SDK 1.621.0 from nuget.org, and builds. The first build takes a
-few minutes.
+fetches Microsoft's D3D12 Agility SDK 1.621.0 from nuget.org, checks that Microsoft signed it, and
+builds. The first build takes a few minutes.
 
 ## Use
 
@@ -136,6 +150,42 @@ From `base\`, in this order. The game stays closed for the first two.
 - **`play-rx7600.ps1`** is ReVIctory's `play.ps1` with this PC's settings. Each one has its reason
   and its measurement in a comment in the file, and so does each one I left out. Every other
   option of `play.ps1` passes through, and `-More @{ NAME = 'value' }` wins over the script.
+
+### Keyboard and mouse
+
+The game shows Xbox buttons on screen, because it is the Xbox build. A controller works as it is. On a
+keyboard the same buttons are these, in the two sets ReVIctory has. The second is close to GTA V on PC
+and turns on with `-More @{ VICTORY_KBM_GTA = '1' }`. In it `F2` or the key left of `1` locks the mouse
+to the camera, and `Esc` or `P` frees it.
+
+| On screen | Plain set | GTA set |
+|---|---|---|
+| A (confirm, sprint) | `Enter` | `Shift`, `Enter` |
+| B (back, reload) | `Backspace` | `R`, `Backspace` |
+| X (jump) | `X` | `Space`, `X` |
+| Y (enter a vehicle) | `Y` | `F` |
+| LB (weapon wheel) | `Q` | `Tab` |
+| RB (cover, handbrake) | `E` | `Q` |
+| LT (aim, brake) | `Z` | Right mouse button |
+| RT (shoot, accelerate) | `C` | Left mouse button |
+| Left stick (move, steer) | `W` `A` `S` `D` | `W` `A` `S` `D` |
+| Left stick pressed (crouch, horn) | `F` | `Ctrl` |
+| Right stick (camera) | `I` `J` `K` `L` | Mouse, or `I` `J` `K` `L` |
+| Right stick pressed (look behind) | `H` | `C`, `Caps Lock`, `H`, middle mouse button |
+| D-pad up (phone) | Up arrow | `M`, up arrow |
+| D-pad down (map size) | Down arrow | `Z`, down arrow |
+| D-pad left | Left arrow | `G`, left arrow |
+| D-pad right (interact) | Right arrow | `E`, right arrow |
+| Menu (pause) | `Esc` | `Esc`, `P` |
+| View (camera distance) | `Tab` | `V` |
+
+The mouse wheel does nothing, and a controller keeps working at the same time.
+What each button does in the game is ReVIctory's description, not checked here one by one.
+`VICTORY_MOUSE_SENS` sets how fast the mouse turns, and `VICTORY_MOUSE_INVERT_Y = '1'` inverts it.
+`F1` opens ReVIctory's menu in the game (upscaling, frame generation, the frame cap, quality), and `F3`
+its counters.
+
+### Memory
 
 Close the browser and anything else that holds memory first. With 12.5 GB free the game fits, and
 with less Windows starts paging. The page file here is fixed at 32 GB since 2026-12-02; no run has
@@ -157,7 +207,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Thirty-six files of ReVIctory changed or added, 1,739 lines added and 204 taken out, with
+Fifty-two files of ReVIctory changed or added, 2,374 lines added and 395 taken out, with
 ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
@@ -177,6 +227,38 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   processor reads slowly and the game rarely reads, and two buffers were 78 % of it. It is 4 to 6 ms
   a frame in the first room. It takes for granted that the game never reads those bytes; the
   prologue's cutscene and the room are right with it, and no other place has been tried.
+- **The game's memory read in place, made safe to leave on** (`VICTORY_INPLACE=2`, ReVIctory's own
+  switch, off there). The card reads 372 MB of it where it lies, so nothing of that is copied or
+  looked through. When the game frees such memory the card is done with it first: every buffer
+  there is let go, and a free that Windows still refuses is tried again for half a second
+  (`watch.rs`, `shadow.rs`, `inplace.rs`, `xmem.rs`). The game did not free any in these runs. It
+  gave 13 % in the first room, and the pictures of the cutscene and the room are right with it. One
+  copy of 2 KB a frame out of such memory was refused on the card, and the submit thread waited 5.4
+  ms a frame for earlier work instead. It is done on the card now (`host/card_steps.rs`), and the
+  waits are down to about 1 ms. The frame is no shorter for it in that room, where the card is full.
+- **Work moved off the submit thread**, which is the limit in the cutscene. The small lists of texture
+  states (`VICTORY_PRELUDE_ASIDE`, 2 ms a frame) and the list of copies inside the card's memory
+  (`VICTORY_SYNC_ASIDE`, 2.1 ms) are recorded on the thread that sends, and lists that wait to be used
+  again are kept closed (`host/preludes.rs`, `host/send_stage.rs`, `host.rs`, `list.rs`; all three after
+  [WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice), GPL-3.0). The first made ten of eleven
+  pairs in the cell 0.2 to 1.5 ms shorter. The second makes the thread 0.8 ms freer there and the frame
+  no shorter, since the card is as full.
+- **Cheaper planning of the steps done on the card** (`host/card_steps.rs`, `host/place.rs`; that it
+  can be cheaper was shown by [MiniVI](https://github.com/Androtim/MiniVI) pull request 365). Of some
+  60,000 steps a frame most are refreshes, and those are now looked at only where a copy is taken.
+  Not swapped on its own: the frame's split shows 2.3 ms of planning where it had 4.7, in runs that
+  also differ in the line above.
+- **Frame generation's threads wait for the card instead of spinning** (`VICTORY_FG_FENCE_WAIT`,
+  `framegen.rs`, after [VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM), GPL-3.0). On; its
+  gain is not measured yet.
+- **Pixels that the game kills before their last colour are killed** (`victory-shader`'s
+  `emit/lower.rs` and `structure.rs`). It is a new set of translations: all 25,985 shaders
+  translate, in 373 seconds. The specks in the dark corner of the cell stay, so they are something
+  else.
+- **A texture is never shown before its first read** (`texture.rs`, after ReVIctory pull request
+  15). The upload buffer comes from a pool, and what it holds before that is another texture's.
+- **A page fault takes the write watch's lock alone only where a page is protected** (`watch.rs`, after
+  [VIctory-Hydra](https://github.com/ToLIManl/VIctory-Hydra/pull/25), GPL-3.0).
 - **The frame recorder with the new runtime** (`replay/hook.rs`, `replay/record.rs`). With the
   Agility SDK 1.621 a command list changes its method table when it closes. The recorder put its
   copy back only after a reset, and crashed at the first close.
@@ -215,6 +297,11 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   VIctory-xmem df5e808). No gain in the first room, which has little to cut. Not tried on a street.
 - **More in the log**: how much of the submit thread's time is presenting, and profiles of the
   processor's threads with function names.
+- **An early start for the copies the card will read** (`VICTORY_SUBMIT_PREP=pre`, `host/prep.rs`,
+  off). ReVIctory's own modes put the early work in place of the later one, and next to all of it
+  was thrown away here. This one only adds to it. Not measured yet.
+- **Small things**: the window is called Port Gellhorn and shows the frame rate, and scripted menu keys
+  (`VICTORY_KEYS`) work in the plain build too when it is built with `--features keys`, for tests.
 
 ## What didn't work
 
@@ -226,8 +313,9 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 | `lodScale` 0.5, `grassLod` 0.4, motion blur off in `settings.xml` | No change: the console build doesn't take them |
 | `VICTORY_OUTPUT=1280x720` | The game divides by zero when the world loads: its upscaler has tables for 1080p only |
 | Windows of title memory on a 1 MiB grid | 4,370 MB of copies over 2,402 MB of memory, and the device was lost at the limit on shared memory |
-| Quality levels lower than one step | No further gain. Global illumination above 2 or ambient lighting above 3 stops the game at start |
-| Windows of title memory in the card's memory | The card's memory at 98 %, the submit thread 3.7 ms slower. With the texture pool at 3,072 MB: 101 to 104 % of the card's budget and 3 to 4 frames a second |
+| Quality levels lower than one step | No further gain. Global illumination at 0: 19.1 frames a second in the cell for 19.2. Above 2, or ambient lighting above 3, the game stops at start |
+| Windows of title memory in the card's memory, without packed textures | 101 to 104 % of the card's budget and 3 to 4 frames a second. With packed textures it works and is the default |
+| Copies of the game's memory cut to the length the game gives | 1.2 GB less and a card that idles more, but 4,700 copies instead of 803: 17.3 frames a second for 19.2 |
 | Texture pool at 1,536 MB | The story's loading screen holds 2.1 to 2.7 GB of textures. At 1,536 MB the game loads and drops the same ones without end (2,350 batches a second), which I first took for a stuck menu |
 | Texture pool at 3,072 MB while loading, 1,536 MB in play | Loads in ten seconds, then 17 to 20 frames a second in the cutscene. But the diner scene is never shown: its voices play over the prison cell. In the cell itself 48.5 to 51 ms a frame against 52 to 54 in seven of seven pairs, with about 5 % fewer draws and no sunlight on Lucia |
 | A sixteenth of the texture changes the game makes a frame | 14 to 19 frames a second in the cutscene, with the wrong clothes on Lucia and walls missing in the cell. A sixteenth of the bytes alone: 6 to 18, as without |
@@ -236,7 +324,11 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 | Four light passes in every second frame | 1.3 to 3.1 ms a frame, not kept: lights drawn half as often can flicker |
 | The ray-tracing preparation left out, no waits between the card's jobs, larger groups of work, the card's memory line at 62 % | Nothing, or mostly under 1 ms |
 | Meltdown and Spectre mitigations off in the kernel | The submit thread 54 to 59 ms against 56 to 59: nothing, so they belong back on |
-| `VICTORY_ASK_SPREAD`, `VICTORY_SUBMIT_PREP`, `VICTORY_JOIN_BARRIERS_MORE`, `VICTORY_LIST_PRIORITY`, `VICTORY_TITLE_FREE`, `VICTORY_ASK_NORESET`, `VICTORY_JOIN_BORROW`, `VICTORY_LANE_CORE`, `VICTORY_LAND_HELPER`, `VICTORY_ASK_NEAR`, `VICTORY_LANE_PRIORITY`, `VICTORY_UNDER_WIDE` | Nothing, or a few ms worse, in the room, where the card is the limit |
+| `VICTORY_ASK_SPREAD`, `VICTORY_SUBMIT_PREP`, `VICTORY_JOIN_BARRIERS_MORE`, `VICTORY_LIST_PRIORITY`, `VICTORY_TITLE_FREE`, `VICTORY_ASK_NORESET`, `VICTORY_JOIN_BORROW`, `VICTORY_LANE_CORE`, `VICTORY_LAND_HELPER`, `VICTORY_ASK_NEAR`, `VICTORY_LANE_PRIORITY`, `VICTORY_UNDER_WIDE`, `VICTORY_BATCH_PFP`, `VICTORY_ASK_EARLY` | Nothing, or a few ms worse, in the room. Most tried again with room on the card: the same |
+| Only windows of the game's memory in place (`VICTORY_INPLACE=1`) | Nothing; with the game's buffers too (`2`) it is 13 % |
+| Constants copied as a whole instead of read in place | 15.7 frames a second in the cell for 18.8 |
+| 256 spare snapshot buffers instead of 64 | 18.4 for 18.8: nothing |
+| The card kept awake between jobs | 19.0 for 19.1: nothing |
 | `victory replay` for the card's time | It needs 8.6 to 9.5 GB of card memory for one frame: over the budget of an 8 GB card, so its times aren't the card's |
 
 ## Frame generation
@@ -257,7 +349,8 @@ compared at full size yet.
 
 ## Known problems
 
-- **15 to 20 frames a second rendered**, not 30; 30 to 40 only with frame generation.
+- **About 21 frames a second rendered** in the first room and 8 to 16 in the prologue's cutscene,
+  not 30; up to 40 shown only with frame generation.
 - **The picture is below the consoles'.** It is the Series S profile at 1280x720, upscaled, and
   the title's ray-traced light has no structures to hit (see Light and air).
 - **Characters in the prologue's cutscene stopped following it** with the texture limit at 2 GB
@@ -295,8 +388,14 @@ compared at full size yet.
 
 All of the layer is [ReVIctory](https://github.com/ReTerryDavis/ReVIctory)'s, which is a fork of
 [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and builds on the people its README
-names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) was read as a reference. Parts after
-other forks name theirs in [What the patch changes](#what-the-patch-changes), all GPL-3.0. The patch
+names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem),
+[WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice) and
+[MiniVI](https://github.com/Androtim/MiniVI), [LucVIa](https://github.com/Lkxex/LucVIa),
+[Darner](https://codefloe.com/TrustNo1/Darner) and
+[VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM) were read as references, and the list
+[awesome-gta6-reverse-engineering](https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering)
+led to some of them. Parts after other forks name theirs in
+[What the patch changes](#what-the-patch-changes), all GPL-3.0. The patch
 and the measurements here were made with [Claude Code](https://claude.com/claude-code).
 
 ## License
