@@ -1201,6 +1201,47 @@ each has a place where it may gain.
 | Copies into textures seen through other formats (`VICTORY_PLACED_COPIED`, VIctory-xmem 914276d6, 685 lines) | Read, not tried: the print on the prison suit is there without it | Prints, tattoos or jersey numbers are missing somewhere |
 | Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
+## 9e. Performance implementation and validation tooling (2026-12-03)
+
+This is source and synthetic CPU validation on Linux, not another game run. The engine stays on
+`925ac0a32f6a05c31373a2843bc555f57afba4f7`. The procedure and commands are in
+[tools/perf/README.md](tools/perf/README.md).
+
+- **Identity lookup, opt-in (`VICTORY_CARD_INDEX=1`).** `card_before` previously searched every declared
+  shadow for each looked-at range. It can now build a thread-local reused identity set, while retaining
+  the linear scan for small lists. Owners remain alive during the lookup; the set holds addresses only,
+  preserves the output order and duplicates, and falls back to a scan on nested calls. No new global lock.
+- **The small-list experiment was worse.** A standalone optimized CPU benchmark of synthetic aligned
+  identities, compiled with Rust 1.100.1 on Linux, found a hash set roughly 2 to 3 times slower at 32 declared
+  entries × 128 queries. The threshold was raised to at least 256 entries and a product of at least 131,072.
+  On the final run, 256 × 512 cost about 4.8 to 5.0 microseconds indexed versus 8.8 to 14.9 scanning; 1,024 ×
+  2,048 cost about 19 to 20 microseconds versus 140 to 242. These are lookup costs, not game FPS or an RX 7600
+  result, and the synthetic contiguous-address scan is not a captured game workload. Leave the switch off
+  until the paired Windows game measurements justify it. `tools/perf/card-index-bench.rs` reproduces it.
+- **Diagnostics for the next decision (`VICTORY_PERF_PROBES=1`).** Off unless requested, compiled out of release:
+  CPU wait/hold durations for texture table walks and the per-resource creation lock; creation duration;
+  allocator pool wait/hold/search durations and entries inspected; single/batched clamp command recording.
+  Cumulative worker times overlap and are not GPU timings or additive frame times. Existing kernel write-watch
+  counters and GPU timestamp instrumentation remain the sources for those costs.
+- **Paired frame analysis.** `tools/perf/compare.py` makes five alternating pairs per scenario (room, prologue,
+  transition), reads external per-frame CSV captures and reports median/p99 frame times and real aggregate FPS.
+  It rejects incomplete pairs, short captures, invalid frame intervals and unfiltered mixtures of processes or
+  swap chains. Unreviewed visuals and missing environment metadata prevent eligibility for review. The observed
+  reference spread is a noise screen, not a confidence interval. No gameplay is automated or game data saved here.
+- **Synchronization changes remain gated.** Full-source inspection confirmed that `GetWriteWatch` already reuses
+  its output buffer (`FOUND`) and shares answers through `ask_once`/the journal. Creation has a per-resource lock
+  as well as a separate table-walk lifetime issue; moving it outside a lock needs an invalidation/lifetime design.
+  Indirect clamps also charge the command list's mutable budget, so unchanged argument bytes alone cannot justify
+  reusing a previous result. None of these semantics was changed without a current Windows profile and validation.
+
+Validation: standalone identity tests and analysis-tool tests run on Linux. The Windows GPU library and its test
+sources are cross-checked with and without diagnostics using Rust 1.100.1 and the temporary `blake3/pure` dependency
+feature, because this host has no MSVC assembler. That feature is not added to the project's manifests or preset.
+Probe lifecycle tests run separately as a native harness against the actual probe source. The Windows CI workflow
+checks patch application, runs the portable identity/probe tests and launcher tests, and checks diagnostic test
+compilation. Windows execution, RX 7600 measurements, visual/audio review and the game's full device tests still
+need the target machine. No FPS gain or 30 FPS milestone is claimed here.
+
 ## 10. Sources
 
 - PortWatch VI tracker: <https://portwatch-vi.xyz/> and <https://portwatch-vi.xyz/data/tracker.json>

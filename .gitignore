@@ -13,3 +13,7 @@
 *.bin
 *.log
 *.dmp
+
+# Local performance captures and Python's test cache.
+/perf-runs/
+/tools/perf/__pycache__/
