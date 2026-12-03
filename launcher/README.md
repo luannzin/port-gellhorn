@@ -169,7 +169,9 @@ For the owner. Until step 1 is done, the launcher looks for no updates and no re
    ```
 
    `package.ps1` stops when `base\` is not the pinned commit with exactly this repository's patch on it, when the
-   program is older than its source, or when a DLL lacks its maker's signature.
+   program is older than its source, or when a DLL lacks its maker's signature. It also needs Microsoft's `LICENSE.txt`
+   and `LICENSE-CODE.txt` beside the two DLLs in `base\bin\agility-1.621.0`. `setup.ps1` does not put them there: they are
+   in the package it unpacks, in `%TEMP%\d3d12-agility-1.621.0\x`.
 6. Replace `update.txt` in the draft. Add `update.sig` and the five files of `launcher\target\package`: the engine, its
    source, `engine-manifest.txt`, `engine-manifest.sig`, `SHA256SUMS-engine.txt`. Publish. The launcher looks for the
    engine only on the release of its own version, so both must be there together.
