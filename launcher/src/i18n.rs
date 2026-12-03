@@ -393,10 +393,10 @@ const LINES: &[(&str, &str)] = &[
     ("Undo", "Desfazer"),
     ("Done.", "Feito."),
     // controls
-    ("Keyboard and mouse", "Teclado e mouse"),
+    ("How you play", "Como você joga"),
     ("Play with", "Jogar com"),
     ("Keyboard only", "Só teclado"),
-    ("Both", "Os dois"),
+    ("Keyboard and mouse", "Teclado e mouse"),
     (
         "A gamepad works beside keyboard and mouse. The keys cannot be changed yet, and the game's hints show a gamepad's buttons.",
         "Um controle funciona junto com teclado e mouse. As teclas ainda não podem ser trocadas, e as dicas do jogo mostram os botões de um controle.",

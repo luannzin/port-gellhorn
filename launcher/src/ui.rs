@@ -1136,8 +1136,9 @@ impl App {
         self.hero(ui, &t("Controls"), &lede, |_, _| {});
         self.said(ui);
         let mouse = !self.own.is("keyboard_mouse", "0");
-        section(ui, &t("Keyboard and mouse"), |ui| {
-            self.own_row(ui, l("Play with"), "keyboard_mouse", "1", &[("0", l("Keyboard only")), ("1", l("Both"))]);
+        section(ui, &t("How you play"), |ui| {
+            let with = [("0", l("Keyboard only")), ("1", l("Keyboard and mouse"))];
+            self.own_row(ui, l("Play with"), "keyboard_mouse", "1", &with);
             if mouse {
                 ui.label(muted(t("F2, or the key left of 1, gives the mouse to the game. Esc and P give it back to Windows. The wheel does nothing.")));
             }
