@@ -9,7 +9,7 @@
 # README.md, "Make a release", says what to do with them.
 #
 # It stops when the engine is not what it would say it is: another commit, other changes than the patch, a program older
-# than its source, DLLs without the signature of those who make them, or the name of a Windows account inside.
+# than its source, AMD's DLLs without AMD's signature, or the name of a Windows account inside.
 param(
     [Parameter(Mandatory = $true)][string]$Release,
     [string]$Out
@@ -80,10 +80,9 @@ if ($tree -ne $there) {
 }
 
 $exe = Get-Item (Join-Path $Release 'victory.exe')
-# Cargo writes the files that went into the program beside it. (And a folder: the license texts are put there later.)
+# Cargo writes the files that went into the program beside it.
 $parts = [IO.File]::ReadAllText((Join-Path $Release 'victory.d')).Trim() -replace '^.*?\.exe: ', ''
-$newer = $parts -split '(?<!\\) ' | ForEach-Object { Get-Item ($_ -replace '\\ ', ' ') } |
-    Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -gt $exe.LastWriteTime }
+$newer = $parts -split '(?<!\\) ' | ForEach-Object { Get-Item ($_ -replace '\\ ', ' ') } | Where-Object LastWriteTime -gt $exe.LastWriteTime
 if ($newer) { throw "victory.exe is older than $($newer[0].FullName). Build it again." }
 
 $name = Split-Path $env:USERPROFILE -Leaf
@@ -101,21 +100,18 @@ function Add-File([string]$from, [string]$to) {
     Copy-Item $from $target
 }
 Add-File $exe.FullName 'victory.exe'
-foreach ($dll in Get-ChildItem (Join-Path $Release 'D3D12') -Filter *.dll) { Add-File $dll.FullName "D3D12\$($dll.Name)" }
-foreach ($file in 'LICENSE.txt', 'LICENSE-CODE.txt') { Add-File (Join-Path $base "bin\agility-$agility\$file") "D3D12\$file" }
+# (Not Microsoft's D3D12\: the launcher gets it from Microsoft.)
 foreach ($file in Get-ChildItem $fidelityfx -File) { Add-File $file.FullName "fidelityfx\$($file.Name)" }
 foreach ($file in 'play.ps1', 'play-rx7600.ps1') { Add-File (Join-Path $base "scripts\$file") "scripts\$file" }
 Add-File (Join-Path $repository 'presets\rx7600.txt') 'presets\rx7600.txt'
 Add-File (Join-Path $base 'LICENSE') 'LICENSE.txt'
 
-foreach ($maker in @{ D3D12 = 'O=Microsoft Corporation'; fidelityfx = 'O="?Advanced Micro Devices' }.GetEnumerator()) {
-    $dlls = Get-ChildItem (Join-Path $stage $maker.Key) -Filter *.dll
-    if (-not $dlls) { throw "No DLLs in $($maker.Key)." }
-    foreach ($dll in $dlls) {
-        $signature = Get-AuthenticodeSignature $dll.FullName
-        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch $maker.Value) {
-            throw "$($dll.Name) is not signed by its maker ($($signature.Status))."
-        }
+$dlls = Get-ChildItem $stage -Recurse -Filter *.dll
+if (-not $dlls) { throw "No DLLs in $fidelityfx." }
+foreach ($dll in $dlls) {
+    $signature = Get-AuthenticodeSignature $dll.FullName
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O="?Advanced Micro Devices') {
+        throw "$($dll.Name) is not signed by AMD ($($signature.Status))."
     }
 }
 
@@ -152,7 +148,6 @@ foreach ($library in $libraries | Sort-Object { "$($_[0])-$($_[1])" } -Unique) {
 Add-File (Join-Path $rust 'share\doc\rust\COPYRIGHT-library.html') 'RUST-LIBRARY-NOTICES.html'
 $notices = @(
     'What is in this package besides ReVIctory (LICENSE.txt) and under which licenses.', '',
-    'D3D12\         Microsoft Direct3D 12 Agility SDK: D3D12\LICENSE.txt, D3D12\LICENSE-CODE.txt',
     'fidelityfx\    AMD FidelityFX SDK: fidelityfx\LICENSE.txt',
     'victory.exe    Rust''s standard library: RUST-LIBRARY-NOTICES.html', '',
     'The rest is other Rust libraries inside victory.exe.'
@@ -169,13 +164,14 @@ Set-Text (Join-Path $stage 'SOURCE.txt') @(
     "Port Gellhorn   https://github.com/luannzin/port-gellhorn   commit $own",
     "ReVIctory       https://github.com/ReTerryDavis/ReVIctory   commit $commit", '',
     'Port Gellhorn''s patches\rx7600.patch is on it. The Rust libraries are those of Cargo.lock. Port Gellhorn''s setup.ps1',
-    'builds the engine from them.'
+    'builds the engine from them. Two pictures of ReVIctory''s that this engine does not have in it are left out.'
 )
 Set-Text (Join-Path $stage 'README.txt') @(
     "The engine of Port Gellhorn $version. An unofficial project by fans. Rockstar Games and Take-Two have nothing to do",
     'with it. There are no game files in here: you need your own copy of the game, version 1.0.2.1.', '',
-    'The Port Gellhorn launcher gets this package by itself. Without the launcher: open PowerShell in this folder and, with',
-    'the folder of your copy in the first line:', '',
+    "The Port Gellhorn launcher gets this package by itself, and Microsoft's D3D12 Agility SDK $agility from nuget.org. Without",
+    "the launcher: put that SDK's two DLLs (build\native\bin\x64) into a folder D3D12 here, open PowerShell in this folder and,",
+    'with the folder of your copy in the first line:', '',
     '  $env:VICTORY_GAME_DIR = ''D:\the\folder\of\your\copy''',
     '  $env:VICTORY_FIDELITYFX_DIR = "$PWD\fidelityfx"',
     '  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-rx7600.ps1 -Victory .\victory.exe -Shaders',
@@ -209,7 +205,7 @@ $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
 $source = Join-Path $work 'source'
 foreach ($part in @(@($repository, $own, 'port-gellhorn'), @($base, $tree, 'ReVIctory'))) {
     $archive = Join-Path $work "$($part[2]).tar"
-    Invoke-Git -C $part[0] -c core.autocrlf=false archive --format=tar "--prefix=$($part[2])/" -o $archive $part[1]
+    Invoke-Git -C $part[0] -c core.autocrlf=false archive --format=tar "--prefix=$($part[2])/" -o $archive $part[1] . ':(exclude)apps/victory/assets'
     & $tar -xf $archive -C $source
     if ($LASTEXITCODE) { throw "tar ended with $LASTEXITCODE." }
 }

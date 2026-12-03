@@ -188,10 +188,92 @@ index 934528c..5ed3fc8 100644
          let s = Choices { framegen: true, ..Choices::default() }.settings(true);
          assert_eq!((s["VICTORY_FSR_4K"].as_str(), s["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));
 diff --git a/apps/victory/src/launcher/window.rs b/apps/victory/src/launcher/window.rs
-index 445311a..189168f 100644
+index 445311a..ca7f995 100644
 --- a/apps/victory/src/launcher/window.rs
 +++ b/apps/victory/src/launcher/window.rs
-@@ -379,9 +379,9 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
+@@ -1,10 +1,7 @@
+-//! The launcher's window, drawn by us (GDI+ for artwork, translucent dusk-plum
+-//! layers, and vector shapes; GDI for ClearType text). Styled after GTA VI's
+-//! native Settings & Pause UI over the Vice City waterfront illustration, with
+-//! the GTA VI-styled ReVIctory emblem centered on Home and a persistent bottom
+-//! launch dock with Play on the right.
++//! The launcher's window, drawn by us (GDI+ for translucent dusk-plum layers and
++//! vector shapes; GDI for ClearType text), with a persistent bottom launch dock
++//! with Play on the right.
+ 
+-use std::ffi::c_void;
+ use std::path::Path;
+ use std::ptr::{null, null_mut};
+ use std::sync::{Mutex, OnceLock};
+@@ -27,7 +24,6 @@ use windows_sys::Win32::UI::HiDpi::{
+ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+     EnableWindow, ReleaseCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN,
+ };
+-use windows_sys::Win32::UI::Shell::SHCreateMemStream;
+ use windows_sys::Win32::UI::WindowsAndMessaging::*;
+ 
+ use super::choices::{
+@@ -49,10 +45,6 @@ const TOP_H: i32 = 52;
+ const BOTTOM_Y: i32 = 560;
+ const BOTTOM_H: i32 = HEIGHT - BOTTOM_Y;
+ 
+-// Embedded Vice City waterfront background and GTA VI-styled ReVIctory emblem.
+-const BACKGROUND_BYTES: &[u8] = include_bytes!("../../assets/background.jpg");
+-const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo.png");
+-
+ // GTA VI dusk violet-plum palette (matched to the in-game F1 overlay & GTA VI menus).
+ // 0xRRGGBB for GDI text; 0xAARRGGBB for GDI+ alpha-blended fills & gradients.
+ const NIGHT_RGB: u32 = 0x161022;
+@@ -228,48 +220,6 @@ const WIDGETS: [Widget; 33] = [
+     button(What::Play, Scope::Global, "PLAY", [896, 578, 228, 52], "Starts the game. This window comes back when it ends."),
+ ];
+ 
+-/// Decoded GDI+ bitmaps kept for the process's life.
+-struct Assets {
+-    background: usize,
+-    logo: usize,
+-    logo_w: u32,
+-    logo_h: u32,
+-}
+-
+-static ASSETS: OnceLock<Assets> = OnceLock::new();
+-
+-fn decode_bitmap(bytes: &[u8]) -> (usize, u32, u32) {
+-    // SAFETY: `SHCreateMemStream` copies `bytes` into an in-memory COM IStream;
+-    // GDI+ decodes the image and takes its own ref if needed, then we release ours.
+-    unsafe {
+-        let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
+-        if stream.is_null() {
+-            return (0, 0, 0);
+-        }
+-        let mut bmp: *mut GpBitmap = null_mut();
+-        let ok = GdipCreateBitmapFromStream(stream, &mut bmp) == Ok && !bmp.is_null();
+-        // Release our IStream reference (COM IUnknown::Release is vtable slot 2).
+-        let vtbl = *(stream as *const *const *const c_void);
+-        let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vtbl.add(2));
+-        release(stream);
+-        if !ok {
+-            return (0, 0, 0);
+-        }
+-        let (mut w, mut h) = (0u32, 0u32);
+-        GdipGetImageWidth(bmp.cast(), &mut w);
+-        GdipGetImageHeight(bmp.cast(), &mut h);
+-        (bmp as usize, w, h)
+-    }
+-}
+-
+-fn assets() -> &'static Assets {
+-    ASSETS.get_or_init(|| {
+-        let (background, _, _) = decode_bitmap(BACKGROUND_BYTES);
+-        let (logo, logo_w, logo_h) = decode_bitmap(LOGO_BYTES);
+-        Assets { background, logo, logo_w, logo_h }
+-    })
+-}
+-
+ struct State {
+     choices: Choices,
+     tab: Tab,
+@@ -379,9 +329,9 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
  /// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
  fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
      match what {
@@ -204,7 +286,7 @@ index 445311a..189168f 100644
          What::Threads => c.fast,
          What::Play => !BUSY.load(Ordering::Acquire) || has_progress,
          What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
-@@ -425,7 +425,7 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
+@@ -425,7 +375,7 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
  fn short_profile_summary(c: &Choices) -> String {
      let mut parts: Vec<String> = Vec::new();
      parts.push(if c.series_s { "SERIES S".into() } else { "SERIES X".into() });
@@ -213,7 +295,85 @@ index 445311a..189168f 100644
      if !fsr_on {
          parts.push("NATIVE UPSCALER".into());
      } else {
-@@ -807,21 +807,13 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
+@@ -581,27 +531,6 @@ impl Canvas {
+         self.stroke_round_argb(at, 0, 1.0, 0x70ffffff);
+     }
+ 
+-    /// Soft radial dusk-plum backdrop glow behind the centered logo on Home.
+-    fn radial_glow(&self, cx: i32, cy: i32, rx: i32, ry: i32, center_argb: u32) {
+-        let (cx, cy, rx, ry) = (px(cx) as f32, px(cy) as f32, px(rx) as f32, px(ry) as f32);
+-        let mut path = null_mut();
+-        let mut brush = null_mut();
+-        // SAFETY: path + path-gradient brush created, drawn, and deleted here.
+-        unsafe {
+-            GdipCreatePath(FillModeAlternate, &mut path);
+-            GdipAddPathEllipse(path, cx - rx, cy - ry, rx * 2.0, ry * 2.0);
+-            if GdipCreatePathGradientFromPath(path, &mut brush) == Ok && !brush.is_null() {
+-                GdipSetPathGradientCenterColor(brush, center_argb);
+-                let surround = [0x00180e28u32];
+-                let mut count = 1i32;
+-                GdipSetPathGradientSurroundColorsWithCount(brush, surround.as_ptr(), &mut count);
+-                GdipFillPath(self.graphics, brush.cast(), path);
+-                GdipDeleteBrush(brush.cast());
+-            }
+-            GdipDeletePath(path);
+-        }
+-    }
+-
+     fn circle_argb(&self, cx: i32, cy: i32, r: i32, argb: u32) {
+         let (cx, cy, r) = (px(cx) as f32, px(cy) as f32, px(r) as f32);
+         let mut brush = null_mut();
+@@ -649,17 +578,6 @@ impl Canvas {
+         }
+     }
+ 
+-    fn image(&self, bitmap: usize, at: [i32; 4]) {
+-        if bitmap == 0 {
+-            return;
+-        }
+-        let [x, y, w, h] = at.map(px);
+-        // SAFETY: valid process-lifetime GpBitmap drawn onto a live GpGraphics.
+-        unsafe {
+-            GdipDrawImageRectI(self.graphics, bitmap as *mut GpImage, x, y, w, h);
+-        }
+-    }
+-
+     fn text(&self, text: &str, at: [i32; 4], size: i32, weight: i32, rgb: u32, format: DRAW_TEXT_FORMAT) {
+         let [x, y, w, h] = at.map(px);
+         let mut rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
+@@ -733,27 +651,15 @@ fn draw_top_bar(c: &Canvas, s: &State) {
+     }
+ }
+ 
+-fn draw_home(c: &Canvas, s: &State, a: &Assets) {
++fn draw_home(c: &Canvas, s: &State) {
+     // Subtle top and bottom atmospheric dusk-plum vignettes so chrome and dock blend smoothly.
+     c.gradient_v_argb([0, TOP_H, WIDTH, 68], 0x62140c20, 0x00140c20);
+     c.gradient_v_argb([0, BOTTOM_Y - 96, WIDTH, 96], 0x00140c20, 0x94140c20);
+ 
+-    // Centered GTA VI-styled ReVIctory logo over the Vice City waterfront.
+-    let (draw_w, draw_h) = if a.logo_w > 0 && a.logo_h > 0 {
+-        let w = 532i32;
+-        let h = ((a.logo_h as f64 * w as f64) / a.logo_w as f64).round() as i32;
+-        (w, h)
+-    } else {
+-        (532, 312)
+-    };
+-    let lx = (WIDTH - draw_w) / 2;
+-    let ly = TOP_H + (BOTTOM_Y - TOP_H - draw_h) / 2 - 26;
+-
+-    // Gentle dusk-plum depth halo so the white block lettering and gold border pop off the sky.
+-    c.radial_glow(WIDTH / 2, ly + draw_h / 2 + 8, draw_w / 2 + 56, draw_h / 2 + 34, 0x481a0e2c);
+-    c.image(a.logo, [lx, ly, draw_w, draw_h]);
++    // The name in plain text: no picture is built in.
++    c.text("ReVIctory", [0, TOP_H, WIDTH, BOTTOM_Y - TOP_H - 52], 96, 700, INK, LINE | DT_CENTER);
+ 
+-    // Sleek floating launch-profile pill below the logo.
++    // Sleek floating launch-profile pill below the name.
+     if let Some((n, pill)) = WIDGETS.iter().enumerate().find(|(_, w)| w.what == What::HomeSummary) {
+         let hot = s.hot == Some(n);
+         let missing_exe = !Path::new(&s.choices.exe).is_file();
+@@ -807,21 +713,13 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
      let mut meta: Vec<(&str, String, u32)> = Vec::new();
      match wgt.what {
          What::Fsr | What::FsrVersion | What::Framegen => {
@@ -237,6 +397,63 @@ index 445311a..189168f 100644
          }
          What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
              let mode = if s.choices.safe() { ("SAFE MODE", AMBER) } else { ("FAST MODE", TEAL) };
+@@ -1213,16 +1111,10 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
+ }
+ 
+ fn draw(c: &Canvas, s: &State) {
+-    let a = assets();
+-    // Full-bleed Vice City sunset waterfront illustration.
+-    if a.background != 0 {
+-        c.image(a.background, [0, 0, WIDTH, HEIGHT]);
+-    } else {
+-        c.fill_rect_argb([0, 0, WIDTH, HEIGHT], 0xff00_0000 | NIGHT_RGB);
+-    }
++    c.fill_rect_argb([0, 0, WIDTH, HEIGHT], 0xff00_0000 | NIGHT_RGB);
+ 
+     match s.tab {
+-        Tab::Home => draw_home(c, s, a),
++        Tab::Home => draw_home(c, s),
+         Tab::Graphics | Tab::Performance | Tab::Tools => draw_settings_stage(c, s),
+     }
+ 
+@@ -1867,18 +1759,13 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn embedded_assets_decode_and_tabs_render() {
++    fn tabs_render() {
+         let mut token = 0;
+         let startup = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+         // SAFETY: initialize GDI+ for headless bitmap verification.
+         unsafe {
+             assert_eq!(GdiplusStartup(&mut token, &startup, null_mut()), Ok);
+         }
+-        let a = assets();
+-        assert_ne!(a.background, 0, "embedded background JPEG did not decode");
+-        assert_ne!(a.logo, 0, "embedded ReVIctory logo PNG did not decode");
+-        assert!(a.logo_w > 200 && a.logo_h > 100);
+-
+         let dump_dir = std::env::var_os("VICTORY_LAUNCHER_SHOTS").map(std::path::PathBuf::from);
+         let sample = Choices {
+             exe: r"C:\Games\GTA6\game_scarlett_master.exe".into(),
+@@ -1923,7 +1810,7 @@ mod tests {
+                     },
+                     ..Default::default()
+                 };
+-                let mut bits: *mut c_void = null_mut();
++                let mut bits = null_mut();
+                 let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                 assert!(!dib.is_null() && !bits.is_null());
+                 let old = SelectObject(dc, dib);
+@@ -2004,7 +1891,7 @@ mod tests {
+                     },
+                     ..Default::default()
+                 };
+-                let mut bits: *mut c_void = null_mut();
++                let mut bits = null_mut();
+                 let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                 assert!(!dib.is_null() && !bits.is_null());
+                 let old = SelectObject(dc, dib);
 diff --git a/apps/victory/src/main.rs b/apps/victory/src/main.rs
 index 175eb1c..6c05085 100644
 --- a/apps/victory/src/main.rs

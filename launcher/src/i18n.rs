@@ -187,8 +187,8 @@ const LINES: &[(&str, &str)] = &[
         "O motor é o programa que roda o jogo no Windows. Ele vem pronto da página deste projeto.",
     ),
     (
-        "It downloads one zip from github.com. The list of what is in it carries the owner's signature, and every file must be exactly as listed. Anything else is deleted. The shaders follow by themselves.",
-        "Ele baixa um zip do github.com. A lista do que tem dentro leva a assinatura do dono, e cada arquivo precisa ser exatamente como está na lista. O resto é apagado. Os shaders vêm em seguida, sozinhos.",
+        "It downloads one zip from github.com and one Microsoft package from nuget.org. The list of what is in the zip carries the owner's signature, and every file must be exactly as listed. Anything else is deleted. The shaders follow by themselves.",
+        "Ele baixa um zip do github.com e um pacote da Microsoft do nuget.org. A lista do que tem no zip leva a assinatura do dono, e cada arquivo precisa ser exatamente como está na lista. O resto é apagado. Os shaders vêm em seguida, sozinhos.",
     ),
     ("Make it on this PC instead", "Fazer neste PC em vez disso"),
     ("Get the ready-made one instead", "Baixar o pronto em vez disso"),

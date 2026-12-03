@@ -46,6 +46,7 @@ Nothing moves when Windows' animations are off.
 | What | From | How it is checked |
 |---|---|---|
 | The ready-made engine | This repository's release of the same version | The owner's Ed25519 signature on a list with the version, and the size and SHA-256 of the zip and of every file in it |
+| D3D12 Agility SDK 1.621.0, which the engine needs | Microsoft, nuget.org | Fixed SHA-256 of the two DLLs |
 | A newer launcher | This repository's releases | The owner's Ed25519 signature, size, SHA-256, newer versions only |
 
 Only when the engine is built on your PC:
@@ -55,7 +56,6 @@ Only when the engine is built on your PC:
 | ReVIctory's source code | `github.com/ReTerryDavis/ReVIctory`, one fixed commit | The commit's id is a fingerprint of all that is in it |
 | Rust libraries for the build | crates.io, fetched by cargo | `Cargo.lock` has the SHA-256 of each (`--locked`) |
 | The Rust version the source names, only when missing | rust-lang.org, fetched by rustup | rustup's own SHA-256 list |
-| D3D12 Agility SDK 1.621.0 | Microsoft, nuget.org | Fixed SHA-256 of the two DLLs |
 | Git, Rust, Visual Studio Build Tools, only when missing | Microsoft's winget, in its own window, when you press Install | winget's own checks; it asks you first |
 
 Either way, Microsoft's and AMD's DLLs must carry their signatures, the new engine must answer before it is used, and
@@ -163,13 +163,13 @@ here; put its path if it is elsewhere.
    $env:RUSTFLAGS = "--remap-path-prefix=$HOME=."
    powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1
    Remove-Item Env:RUSTFLAGS
-   Copy-Item "$env:TEMP\d3d12-agility-1.621.0\x\LICENSE*.txt" base\bin\agility-1.621.0
    powershell -NoProfile -ExecutionPolicy Bypass -File launcher\package.ps1 -Release base\target\release
    cd launcher\target\package
    ```
 
    `package.ps1` stops when `base\` is not the pinned commit with exactly this repository's patch on it, when the
-   program is older than its source or has your account's name in it, or when a DLL lacks its maker's signature.
+   program is older than its source or has your account's name in it, or when one of AMD's DLLs lacks AMD's signature.
+   Microsoft's DLLs are not packed: the launcher gets them from Microsoft.
 4. Get the draft's files beside them, check that GitHub made the launcher from this repository, and write what is new into
    the line `notes=` of `update.txt`, in one line. Save and close:
 

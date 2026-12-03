@@ -750,7 +750,7 @@ impl App {
             ui.label(prose(if make {
                 t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.")
             } else {
-                t("It downloads one zip from github.com. The list of what is in it carries the owner's signature, and every file must be exactly as listed. Anything else is deleted. The shaders follow by themselves.")
+                t("It downloads one zip from github.com and one Microsoft package from nuget.org. The list of what is in the zip carries the owner's signature, and every file must be exactly as listed. Anything else is deleted. The shaders follow by themselves.")
             }));
             ui.add_space(8.0);
             if make && self.can_make() {

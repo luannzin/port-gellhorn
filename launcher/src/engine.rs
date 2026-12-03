@@ -144,8 +144,9 @@ pub fn log(dirs: &Dirs) -> PathBuf {
     dirs.own().join("build.log")
 }
 
-/// The ready-made engine, from this launcher's own release and from nowhere else.
+/// The ready-made engine, from this launcher's own release and from nowhere else. Microsoft's files come from Microsoft.
 pub fn fetch(dirs: &Dirs, job: &Job) -> Result<(), String> {
+    let new = dirs.engine().join("new");
     job.title("Get the engine");
     let at = |name: &str| format!("{}/v{}/{name}", update::RELEASES, env!("CARGO_PKG_VERSION"));
     let text = net::read(&at("engine-manifest.txt"), 1 << 16)?;
@@ -156,14 +157,15 @@ pub fn fetch(dirs: &Dirs, job: &Job) -> Result<(), String> {
         job.progress(done, package.size);
         job.stopped()
     });
-    let done = got.and_then(|()| {
-        job.title("Put it in place");
-        unpack(&zip, &package, &dirs.engine().join("new"))?;
-        use_new(dirs, "package")
-    });
+    let done = got.and_then(|()| unpack(&zip, &package, &new));
     // It has done its job, or it is not what it should be.
     let _ = fs::remove_file(&zip);
-    done
+    done?;
+    // Those of the engine in use need no download.
+    let _ = copy_files(&dirs.engine().join(r"current\D3D12"), &new.join("D3D12"));
+    sdk(&new.join("D3D12"), &dirs.own().join("downloads"), job)?;
+    job.title("Put it in place");
+    use_new(dirs, "package")
 }
 
 /// What the signed list says about the package.
@@ -228,7 +230,7 @@ pub fn build(dirs: &Dirs, git: &Path, cargo: &Path, copy: Option<&Path>, job: &J
     fs::create_dir_all(dirs.own()).map_err(io(&dirs.own()))?;
     let _ = fs::remove_file(log(dirs));
     source(dirs, git, copy, job)?;
-    sdk(&dirs.source(), &dirs.own().join("downloads"), job)?;
+    sdk(&dirs.source().join(sdk_folder()), &dirs.own().join("downloads"), job)?;
     compile(dirs, cargo, job)?;
     job.title("Put it in place");
     install(dirs)
@@ -264,8 +266,7 @@ fn source(dirs: &Dirs, git: &Path, copy: Option<&Path>, job: &Job) -> Result<(),
         job.run_shown(git(&["fetch", "--progress", "--depth", "1", "--no-tags", &from, COMMIT]), &log)?;
     }
     job.run_shown(git(&["reset", "--hard", "--quiet", COMMIT]), &log)?;
-    let dlls = format!("bin/agility-{AGILITY}");
-    job.run_shown(git(&["clean", "-fdq", "-e", &dlls]), &log)?;
+    job.run_shown(git(&["clean", "-fdq", "-e", &sdk_folder()]), &log)?;
     let mut head = String::new();
     job.run(git(&["rev-parse", "HEAD"]), &log, |line| line.trim().clone_into(&mut head))?;
     if head != COMMIT {
@@ -282,9 +283,13 @@ fn hash_is(path: &Path, want: &str) -> bool {
     net::sha256(path).is_ok_and(|h| h == want)
 }
 
+/// Where the source wants it.
+fn sdk_folder() -> String {
+    format!("bin/agility-{AGILITY}")
+}
+
 /// Microsoft's Agility SDK: Windows 10's own Direct3D 12 stops at shader model 6.5.
-fn sdk(source: &Path, downloads: &Path, job: &Job) -> Result<(), String> {
-    let folder = source.join(format!("bin/agility-{AGILITY}"));
+fn sdk(folder: &Path, downloads: &Path, job: &Job) -> Result<(), String> {
     if AGILITY_FILES.iter().all(|(name, want)| hash_is(&folder.join(name), want)) {
         return Ok(());
     }
@@ -300,7 +305,7 @@ fn sdk(source: &Path, downloads: &Path, job: &Job) -> Result<(), String> {
         })?;
         fs::rename(&part, &package).map_err(io(&package))?;
     }
-    let done = unpack_sdk(&package, &folder, &AGILITY_FILES, |f| win::signer(f).as_deref() == Some(MICROSOFT));
+    let done = unpack_sdk(&package, folder, &AGILITY_FILES, |f| win::signer(f).as_deref() == Some(MICROSOFT));
     // It has done its job, or it is not what it should be.
     let _ = fs::remove_file(&package);
     done
@@ -623,7 +628,7 @@ mod tests {
     /// What package.ps1 made is what the launcher takes, with the owner's signature when there is one. The folder is in
     /// PACKAGE: `cargo test -- --ignored what_package_ps1_made`.
     #[test]
-    #[ignore = "needs a folder that package.ps1 made"]
+    #[ignore = "needs a folder that package.ps1 made, downloads from nuget.org"]
     fn what_package_ps1_made() {
         let made = PathBuf::from(std::env::var_os("PACKAGE").unwrap());
         let text = fs::read(made.join("engine-manifest.txt")).unwrap();
@@ -634,7 +639,10 @@ mod tests {
         };
         let package = package(&text, &signature, &key).unwrap();
         let dirs = Dirs { local: folder("made") };
-        unpack(&made.join(PACKAGE), &package, &dirs.engine().join("new")).unwrap();
+        assert!(!package.files.keys().any(|name| name.starts_with("D3D12")));
+        let new = dirs.engine().join("new");
+        unpack(&made.join(PACKAGE), &package, &new).unwrap();
+        sdk(&new.join("D3D12"), &dirs.own().join("downloads"), &work::job(|| ()).1).unwrap();
         use_new(&dirs, "package").unwrap();
         assert_eq!(status(&dirs), Status::Ready);
         fs::remove_dir_all(dirs.local).unwrap();
@@ -655,7 +663,7 @@ mod tests {
         let said = |what: &str| eprintln!("{what}: {} s", began.elapsed().as_secs());
         source(&dirs, &git, None, &job).unwrap();
         said("source");
-        sdk(&dirs.source(), &dirs.own().join("downloads"), &job).unwrap();
+        sdk(&dirs.source().join(sdk_folder()), &dirs.own().join("downloads"), &job).unwrap();
         said("sdk");
         compile(&dirs, &cargo, &job).unwrap();
         said(&format!("build ({})", work.state().line));
