@@ -12,9 +12,11 @@
 # than its source, DLLs without the signature of those who make them, or the name of a Windows account inside.
 param(
     [Parameter(Mandatory = $true)][string]$Release,
-    [string]$Out = (Join-Path $PSScriptRoot 'target\package')
+    [string]$Out
 )
 $ErrorActionPreference = 'Stop'
+# (Not above: Windows PowerShell does not know $PSScriptRoot there.)
+if (-not $Out) { $Out = Join-Path $PSScriptRoot 'target\package' }
 
 function Invoke-Git {
     $said = & git @args
@@ -45,7 +47,7 @@ $fidelityfx = Join-Path $base (Get-Constant 'FIDELITYFX')
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).ProviderPath
-if (Get-ChildItem $Out) { throw "$Out is not empty." }
+if (Get-ChildItem $Out) { throw "$Out is not empty. Delete it, or give another folder with -Out." }
 $work = Join-Path $Out 'work'
 $stage = Join-Path $work 'engine'
 New-Item -ItemType Directory $stage | Out-Null
@@ -78,16 +80,16 @@ if ($tree -ne $there) {
 }
 
 $exe = Get-Item (Join-Path $Release 'victory.exe')
-# Cargo writes the files that went into the program beside it.
+# Cargo writes the files that went into the program beside it. (And a folder: the license texts are put there later.)
 $parts = [IO.File]::ReadAllText((Join-Path $Release 'victory.d')).Trim() -replace '^.*?\.exe: ', ''
-$newer = $parts -split '(?<!\\) ' | ForEach-Object { Get-Item ($_ -replace '\\ ', ' ') } | Where-Object { $_.LastWriteTime -gt $exe.LastWriteTime }
+$newer = $parts -split '(?<!\\) ' | ForEach-Object { Get-Item ($_ -replace '\\ ', ' ') } |
+    Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -gt $exe.LastWriteTime }
 if ($newer) { throw "victory.exe is older than $($newer[0].FullName). Build it again." }
 
 $name = Split-Path $env:USERPROFILE -Leaf
 $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe.FullName)).Replace("`0", '')
 if ($text -match "[\\/]Users[\\/]$([regex]::Escape($name))[\\/]") {
-    throw "victory.exe has the name of your Windows account in it, in paths of the build. Build it once more without them, in ${base}:
-  `$env:RUSTFLAGS = `"--remap-path-prefix=`$env:USERPROFILE=.`"; cargo build --locked --release -p victory"
+    throw "victory.exe has the name of your Windows account in it, in paths of the build. Build it as `"Make a release`" in README.md says."
 }
 $text = $null
 

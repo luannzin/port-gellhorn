@@ -42,7 +42,7 @@ pub struct Update {
     pub file: PathBuf,
 }
 
-/// False in a build without the owner's key.
+/// False in a build without the owner's key. A ready-made engine is also taken only when the owner signed it.
 pub fn on() -> bool {
     KEY != [0; 32]
 }
@@ -222,6 +222,23 @@ mod tests {
         assert!(signed(short.as_bytes(), &pair.sign(short.as_bytes()).to_bytes(), &key, "0.1.0").is_err());
         // The test's key is not the one that ships.
         assert_ne!(KEY, key);
+        assert!(VerifyingKey::from_bytes(&KEY).is_ok());
+    }
+
+    /// Before a release is published: launchers that are out there take its update. The folder is in PACKAGE (README.md,
+    /// "Make a release").
+    #[test]
+    #[ignore = "needs the files of a release, signed by the owner"]
+    fn what_the_owner_signed() {
+        let made = PathBuf::from(std::env::var_os("PACKAGE").unwrap());
+        let read = |name: &str| std::fs::read(made.join(name)).unwrap();
+        let mut update = signed(&read("update.txt"), &read("update.sig"), &KEY, "0.0.0").unwrap().unwrap();
+        assert_eq!(update.version, env!("CARGO_PKG_VERSION"));
+        update.file = made.join(FILE);
+        check(&update).unwrap();
+        answers(&update).unwrap();
+        // (What is in this list is checked by `what_package_ps1_made`, which also takes one that is not signed yet.)
+        checked(&read("engine-manifest.txt"), &read("engine-manifest.sig"), &KEY).unwrap();
     }
 
     #[test]

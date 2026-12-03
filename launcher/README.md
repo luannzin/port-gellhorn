@@ -62,7 +62,7 @@ Either way, Microsoft's and AMD's DLLs must carry their signatures, the new engi
 the one before is kept: Updates has a button that goes back to it. The button for AMD's drivers opens AMD's page in your
 browser.
 
-A launcher without the owner's key in it (see "Make a release") cannot check a signature. It looks for no updates and
+A launcher built without the owner's key (see "Make a release") cannot check a signature. It looks for no updates and
 no ready-made engine, and builds the engine on your PC.
 
 It never searches for, links to or downloads game files. It does not run as administrator, changes no Windows setting,
@@ -105,8 +105,9 @@ The tests use folders of their own and a fake engine (`examples\fake_victory.rs`
 real saves. One test runs the patch's `play-rx7600.ps1` with the fake engine and compares what it sets with
 `..\presets\rx7600.txt`. It needs ReVIctory's own script from `base\` and is skipped without it.
 
-Two tests are left out unless you ask for them. They build the engine and translate the shaders for real, as on a
-player's PC, in an empty folder with a short path, and leave it there. The game is only read:
+Four tests are left out unless you ask for them. Two check a release ("Make a release"). Two build the engine and
+translate the shaders for real, as on a player's PC, in an empty folder with a short path, and leave it there. The game is
+only read:
 
 ```powershell
 $env:REAL = 'C:\some\empty\folder'; $env:GAME = 'D:\path\to\game_scarlett_master.exe'
@@ -125,51 +126,81 @@ port-gellhorn.exe --home C:\some\empty\folder
 ```
 
 A debug build also has `--shots FOLDER`: it saves a picture of each page in both languages and closes. `--narrow` takes
-them in the smallest window, `--with-key` with the ready-made engine as it is once the owner's key is there. How the
-pages should look is in `DESIGN.md`.
+them in the smallest window. How the pages should look is in `DESIGN.md`.
 
 ## Make a release
 
-For the owner. Until step 1 is done, the launcher looks for no updates and no ready-made engine.
+For the owner, in Windows PowerShell. Every line is one command, and the steps 3 to 7 stay in one window. Where the
+version is `0.1.0`, put yours. Only the steps 1 and 5 need the private key, `gellhorn-key.pem`. It is in your user folder
+here; put its path if it is elsewhere.
 
-1. Once: make the key pair, on your own PC, outside the repository. Keep `gellhorn-key.pem` safe and never upload it.
-   Without it, no launcher that is out there accepts an update any more.
+1. Once, and done for this repository: make the key pair. Keep `gellhorn-key.pem` safe, with a copy, and never upload it.
+   Without it, no launcher that is out there accepts an update any more. The first line does not replace a key that is
+   there:
 
    ```powershell
-   Set-Alias openssl "$env:ProgramFiles\Git\usr\bin\openssl.exe"    # Git for Windows brings it; once in each window
-   openssl genpkey -algorithm ed25519 -out gellhorn-key.pem
-   openssl pkey -in gellhorn-key.pem -pubout -outform DER -out gellhorn-public.der
-   ([IO.File]::ReadAllBytes("$PWD\gellhorn-public.der")[-32..-1] | % { '0x{0:x2}' -f $_ }) -join ', '
+   if (Test-Path "$HOME\gellhorn-key.pem") { 'There is a key already.' } else { & "C:\Program Files\Git\usr\bin\openssl.exe" genpkey -algorithm ed25519 -out "$HOME\gellhorn-key.pem" }
+   & "C:\Program Files\Git\usr\bin\openssl.exe" pkey -in "$HOME\gellhorn-key.pem" -pubout -outform DER -out "$HOME\gellhorn-public.der"
+   ([IO.File]::ReadAllBytes("$HOME\gellhorn-public.der")[-32..-1] | % { '0x{0:x2}' -f $_ }) -join ', '
    ```
 
-   The last line prints 32 numbers. Put them in the place of the zeros of `KEY` in `src\update.rs`.
-2. Set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, commit, and push a tag with the
-   same version (`v0.1.0`). GitHub builds it and makes a **draft** release. It refuses a tag while the key is missing:
-   that launcher could never update itself.
-3. Download `update.txt` from the draft. Write what is new into its `notes=` line, in one line. Sign it:
+   The last line prints 32 numbers. They must be those of `KEY` in `src\update.rs`.
+2. Set the version in `Cargo.toml`, run `cargo check` here so that `Cargo.lock` has it too, commit, and push a tag with
+   the same version. GitHub builds the launcher (about 15 minutes) and makes a **draft** release, which only you see. It
+   refuses a tag while `KEY` is missing: that launcher could never update itself.
 
    ```powershell
-   openssl pkeyutl -sign -rawin -inkey gellhorn-key.pem -in update.txt -out update.sig
+   git tag v0.1.0
+   git push origin v0.1.0
    ```
 
-4. Compare the SHA-256 in it with the file you get when you download `port-gellhorn.exe`, and check that with
-   `gh attestation verify`.
-5. Build the engine from the same commit, without your Windows account's name in it, and pack it:
+3. Build the engine from that tag in a new folder, and pack it (about 15 minutes). The folder is not inside your Windows
+   profile, because the engine keeps the path of its source and would give away your account's name:
 
    ```powershell
-   cd base
-   $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=."; cargo build --locked --release -p victory
+   git clone --branch v0.1.0 https://github.com/luannzin/port-gellhorn C:\pg-release
+   cd C:\pg-release
+   $env:RUSTFLAGS = "--remap-path-prefix=$HOME=."
+   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1
    Remove-Item Env:RUSTFLAGS
-   cd ..
+   Copy-Item "$env:TEMP\d3d12-agility-1.621.0\x\LICENSE*.txt" base\bin\agility-1.621.0
    powershell -NoProfile -ExecutionPolicy Bypass -File launcher\package.ps1 -Release base\target\release
-   openssl pkeyutl -sign -rawin -inkey gellhorn-key.pem -in launcher\target\package\engine-manifest.txt -out launcher\target\package\engine-manifest.sig
+   cd launcher\target\package
    ```
 
    `package.ps1` stops when `base\` is not the pinned commit with exactly this repository's patch on it, when the
-   program is older than its source, or when a DLL lacks its maker's signature.
-6. Replace `update.txt` in the draft. Add `update.sig` and the five files of `launcher\target\package`: the engine, its
-   source, `engine-manifest.txt`, `engine-manifest.sig`, `SHA256SUMS-engine.txt`. Publish. The launcher looks for the
-   engine only on the release of its own version, so both must be there together.
+   program is older than its source or has your account's name in it, or when a DLL lacks its maker's signature.
+4. Get the draft's files beside them, check that GitHub made the launcher from this repository, and write what is new into
+   the line `notes=` of `update.txt`, in one line. Save and close:
+
+   ```powershell
+   gh release download v0.1.0 -R luannzin/port-gellhorn
+   gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn
+   notepad update.txt
+   ```
+
+5. Sign both lists:
+
+   ```powershell
+   & "C:\Program Files\Git\usr\bin\openssl.exe" pkeyutl -sign -rawin -inkey "$HOME\gellhorn-key.pem" -in update.txt -out update.sig
+   & "C:\Program Files\Git\usr\bin\openssl.exe" pkeyutl -sign -rawin -inkey "$HOME\gellhorn-key.pem" -in engine-manifest.txt -out engine-manifest.sig
+   ```
+
+6. Let the launcher's own code check it all, as on a player's PC. It must say `2 passed`. If not, publish nothing:
+
+   ```powershell
+   $env:PACKAGE = "$PWD"
+   cd C:\pg-release\launcher
+   cargo test --locked -- --ignored what_
+   ```
+
+7. Put the files into the draft and publish it. The launcher looks for the engine only on the release of its own version,
+   so they must all be there before the last line:
+
+   ```powershell
+   gh release upload v0.1.0 (Get-Item target\package\* -Exclude port-gellhorn.exe, SHA256SUMS.txt).FullName --clobber -R luannzin/port-gellhorn
+   gh release edit v0.1.0 --draft=false --notes "What is new, for the release page." -R luannzin/port-gellhorn
+   ```
 
 ## License and thanks
 
