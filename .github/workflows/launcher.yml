@@ -34,6 +34,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A launcher without the key looks for no updates: whoever has it would never get a newer one.
+      - name: A release has the owner's key
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: if (Select-String src\update.rs -SimpleMatch 'KEY: [u8; 32] = [0; 32]') { throw "No key in src\update.rs." }
       # rust-toolchain.toml says which Rust.
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
