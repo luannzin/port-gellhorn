@@ -1497,6 +1497,20 @@ same night (36.6 ms in 013634) it is 0.3 to 0.7 ms, and both pairs ran ours firs
 builds drop the same ~250 draws of the ray tracing structures' builder, which this preset has off. Pictures right with
 all of it on (032707): the yard's cutscene, the title card, the cell's window.
 
+**By turns, to settle the size** (the same evening, the constants switch in both, 0.3.0 with its default clean-up of
+63 against our 191 and without our three processor-side switches):
+
+| Run | Build | A frame | Frames a second |
+|---|---|---|---|
+| 034311 | 0.3.0 with ours | 36.0 ms | 27.8 |
+| 034922 | Ours | 37.5 ms | 26.7 |
+| 035532 | 0.3.0 with ours | 35.5 ms | 28.2 |
+| 040140 | Ours | 36.4 ms | 27.5 |
+
+0.3.0 leads in every neighbouring pair, both orders: by 1.5, 2.0 and 0.9 ms; 35.75 against 36.95 ms on average, 1.2 ms.
+Ours shows the card 99 % busy; 0.3.0's log no longer prints that counter. The processor's preparing is about the same
+(19.7 and 20.4 ms against 21.3 and 20.0). Measured: the frame. Not measured: which of upstream's changes gives it.
+
 **0.3.0's shader switches in the lab** (one recorded frame, the card's time; runs of the same set differ by up to
 1 ms here, so this is a direction and no proof):
 
@@ -1591,11 +1605,12 @@ The question: what to build the last 3 ms on. A frame in the first room is 36.0 
 | Road | What it is | What it gave or gives here |
 |---|---|---|
 | A | ReVIctory as pinned (925ac0a), its slow parts redesigned | 40.0 to 39.3 ms with shared branches and the store beside the guard (235640). The night's larger step, 38.8 to 36.6 ms, is the constants switch, and that is ReVIctory's own renderer port 5 |
-| B | The newest ReVIctory (0.3.0) with our changes | Faster in two pairs of runs, by 0.3 to 1.2 ms depending on which run of ours it is set against (005614 against 235640, 031422 against 030812 and 013634). Both pairs ran ours first. Its three shader switches gave 0.3 ms more in one pair (032032), under the spread between runs |
+| B | The newest ReVIctory (0.3.0) with our changes | Faster by 1.2 ms on average in four runs by turns, 0.9 to 2.0 ms in every pair, both orders (034311 to 040140). Its three shader switches gave 0.3 ms more in one pair (032032), under the spread between runs |
 | C | Another base | No project shows a frame 30 % faster on hardware like this. The closest: victory-linux, 29 fps on an RX 7700 XT under Linux with an upscaler and lowered detail, a larger card; WelcomeToVice 31 on an RTX 5070; the ports on an RX 7600 9 to 14. All of them come from the same family of code |
 | D | Code of our own for the dearest passes | Not tried. The dearest pass takes 1.7 ms of 36, so no single pass gives the 3 ms, and a pass written anew draws its own picture unless it is exact |
 
-**The choice: B, and A on top of it.** B does not need to be faster: as fast, without a new fault, is enough, because
+**The choice: B, and A on top of it.** B turned out faster (step 3 below), but it did not need to be: as fast, without a
+new fault, is enough, because
 staying on 925ac0a means a merge that grows with every upstream commit, and upstream's own work (port 5) gave the
 night's largest step. A is where our own gains come from, and it goes on in the same code. C has no candidate. D stays
 for one pass at a time, where the card's own code shows a waste the translator cannot remove (the chains of compares in
@@ -1621,11 +1636,13 @@ for one pass at a time, where the card's own code shows a waste the translator c
    for the move, with a picture.
 2. Its changes committed, so the build that is measured is a commit.
 3. Runs in both orders, 0.3.0 and ours by turns, reading the card's time as well as the frame. If 0.3.0 leads by
-   0.5 ms or more both ways, it is faster; if not, the move is for upkeep, and the text says so.
+   0.5 ms or more both ways, it is faster; if not, the move is for upkeep, and the text says so. Done (034311 to
+   040140): it leads by 0.9 to 2.0 ms in every pair, both ways, 1.2 ms on average. It is faster.
 4. Pictures (done for one run, 032707: right in the yard's cutscene, at the title card and at the cell's window),
    half an hour of play, the cutscene's cast, the sound's share of real time, an old save loading, frame generation.
    Upstream changed sound, saves, frame generation and textures.
-5. The patch made on a clean 77c9433 and built from it. Upstream's three `bin/streamline` files are NVIDIA's; the patch
+5. The patch made on a clean copy of the newest release (77c9433 when this was written; see 0.4.0 below) and built
+   from it. Upstream's three `bin/streamline` files are NVIDIA's; the patch
    cannot carry their deletion as a plain diff, so `setup.ps1` and the launcher remove them before it is applied.
 6. `COMMIT` in `launcher\src\engine.rs` and `$commit` in `setup.ps1` changed together, with the README, in one commit.
    Every player's engine is then rebuilt and its shaders made again. A release only with the owner's yes.
@@ -1633,6 +1650,15 @@ for one pass at a time, where the card's own code shows a waste the translator c
 Of 0.3.0's shader switches only `VICTORY_NATIVE_FP16` is clean to take: `VICTORY_FAST_MATH` lets the compiler drop
 the sign of a zero, which is why the multiply in AMD's shape above was taken out, and all three together were slower in
 the lab than half floats alone (35.37 against 34.93 ms).
+
+ReVIctory 0.4.0 came out while this was measured (2026-12-04, upstream's `main` at 609b2b9 by morning). Read from its
+commits, not run: idle constant and placed views are retired from the heap in slices (1d5151a, the descriptor heap);
+decoration bakes no longer wait on unrelated texture uploads, a wait its author saw grow past 100 ms in one list
+(aefb79b, a stutter candidate); sound decodes and convolves on threads of its own (`VICTORY_APU_ASYNC`,
+`VICTORY_DSP_ASYNC`, processor side, for this slow core); the Series S profile gets FSR and frame generation of the PC
+at 1920x1080 (e95df1a), which settles the launcher question above. Nothing in it touches the shader switches, the
+second queue or indirect dispatch. So the move goes onto the newest release, not onto 77c9433, and the runs in both
+orders are taken again there.
 
 **What would change it:**
 
