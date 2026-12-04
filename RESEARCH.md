@@ -1302,12 +1302,28 @@ compute submission keeps two waits between the queues, some 20 to 30 a frame: th
 lost time. In the game that is days of work with poor odds. First the lab: the player puts the recorded compute
 submissions on a compute queue with those two waits, and counts what a compute queue does not allow.
 
+Done in the lab the same morning (`--compute-queue <n>` in the player; a frame recorded on 0.5.0 in the first room, the
+recorder now keeping which of the game's queues sent each submission). 9 of the frame's 297 lists came from the game's
+compute queue alone; lists from both queues joined into one submission count as drawing ones, so this is the part that
+can move without undoing joins. Their 13 reads by pixel and other shaders were named as other reads, and nothing else
+had to stay behind. The picture is the same as on one queue.
+
+| The frame on the card, median of 7 | ms |
+|---|---|
+| One queue | 47.3 |
+| Compute runs on a compute queue, the drawing queue waiting for each at once | 50.5 |
+| The same, the drawing queue's next submission running beside it | 49.8 |
+
+8 compute runs, 16 waits of one queue for the other, 3 drawing lists beside them: each run costs 0.3 to 0.4 ms more
+than on one queue. At 20 to 30 such waits a frame, the in-game version would lose more than the 4.2 ms it could win at
+most, which is what the two other projects saw. Set aside, measured.
+
 **Ceilings**: what would be gained at most if a thing cost nothing, from the lab. Some overlap, so they do not add up.
 
 | What | At most |
 |---|---|
 | The game's memory on the card instead of read over the bus | 4.6 ms (written blocks 0.9, blocks only read 1.25, the 174 MB block 1.3) |
-| A second queue for compute | 4.2 ms |
+| A second queue for compute | 4.2 ms (but each compute run on a queue of its own costs 0.3 to 0.4 ms more: set aside) |
 | The limit on arguments of indirect calls | 2.6 ms, of which its waits 0.75 to 1.4 |
 | Joins between the game's submissions | 0.8 to 3 ms |
 | Upload buffers on the card | 1.5 ms |
@@ -1713,6 +1729,19 @@ shader set made for it, no translation failing. One warm-up run, then four by tu
 37.15 against 36.9 ms on average, and each engine leads once: the same, within the 1 ms between runs. The evening
 drifted (the 0.3.0 copy had 35.5 to 36.0 at night). So 0.5.0 brings no frame time in the first room, and the move goes
 onto it for its fixes (sound threads, retired views, Series S through the PC's FSR) and to stay on upstream's newest.
+Pictures (085122): right in the diner and at the cell's window, the same as the 0.3.0 copy's. One picture at a camera cut
+in the yard shows an arm with hard edges, and the pictures after it do not; not compared with the same cut on 0.3.0.
+
+On 0.5.0, the same morning:
+
+- The shader clean-up with its last pass (191, loads that an earlier load already did are left out) against 63: 36.5
+  and 36.4 ms against 36.5 and 36.7, by turns (091711 to 093541). 0.15 ms, under what runs differ by. 191 stays the
+  default, as it was ours. The first run on the new set, before them, had 160 ms a frame in the room, the card's
+  submissions waiting 70 to 120 ms a frame (090811); the runs after it did not. Not understood; a first run on a new
+  set may be what a player meets after an update.
+- `VICTORY_STEP_KINDS` ported (upstream had already done most of it its own way: only the list of the places of the
+  shaders' writes and the filter of the flights' writes were left). Swapped every 8 s in one run (094825): 36.12 ms
+  with it, 36.27 without, lower in 9 of 15 pairs. Small and kept on, as on our engine.
 
 **What would change it:**
 
@@ -1723,7 +1752,8 @@ onto it for its fixes (sound threads, retired views, Series S through the PC's F
 
 **Where the last 3 ms may come from**, each to be measured, none promised. The lab's ceilings (section "A lab for one
 frame") are the largest: the second queue for the game's compute (4.2 ms at most; two other projects lost time with
-it, because the layer's own steps put 25 to 30 waits between the queues), the limit on indirect arguments (2.6 ms at
+it, because the layer's own steps put 25 to 30 waits between the queues; in our lab each compute run on its own queue
+cost 0.3 to 0.4 ms more, so it is set aside), the limit on indirect arguments (2.6 ms at
 most; the dispatch alone, without its wait, was read and cannot keep its arguments right), and the game's memory read over the bus (written blocks
 0.9 ms, blocks only read 1.25, the 174 MB block of constants and skinning 1.3; mapping that block's pages to the card's
 memory removed the device). Then half floats in the game alone, and the compare chains of the ray pass. Leaving out
