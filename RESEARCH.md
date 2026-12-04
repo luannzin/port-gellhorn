@@ -1743,11 +1743,37 @@ On 0.5.0, the same morning:
   shaders' writes and the filter of the flights' writes were left). Swapped every 8 s in one run (094825): 36.12 ms
   with it, 36.27 without, lower in 9 of 15 pairs. Small and kept on, as on our engine.
 - 1.5 GB of the game's memory on the card (`VICTORY_CARD_WINDOWS_MB=1536`) against the preset's 1 GB, by turns
-  (100806 to 102633): 36.2 and 36.1 ms against 37.9 and 36.8, 1.2 ms less on average and less in both pairs. But the
-  card then stands at 100 % of what Windows gives it (7,375 of 7,328 MB, buffers 1,883 MB for 1,527) and moves
-  textures out all the time, where with 1 GB it stays at 87 %. Fine in this room; on a street, with more textures,
-  it may not be. Pictures right in the diner and at the cell's window (103300, textures sharp). Not in the preset
-  until a longer run, and a street, say so.
+  (100806 to 102633): 36.2 and 36.1 ms against 37.9 and 36.8, 1.2 ms less on average and less in both pairs (0.65 if
+  the 37.9 is an outlier). For about 70 s after the world loads the card stands at 100 to 102 % of what Windows gives
+  it and moves textures out; so does it with 1 GB, for about 50 s. Then it settles at 86 % (85 % with 1 GB) and moves
+  nothing: the half GB more costs about 300 MB of texture blocks. (A first reading here took the first minute for the
+  whole run; a review of the logs corrected it.) Pictures right in the diner and at the cell's window (103300, textures
+  sharp). Not in the preset until a longer run, and a street, say so. 1.25 GB against 1.5 GB, by turns (110417 to
+  112242): 35.9 and 37.2 ms against 36.1 and 36.0. Over the day 1.5 GB had 36.0 to 36.2 in all four runs, and 1 GB 36.5
+  to 37.9: the half GB more makes the frame steadier as well as shorter.
+- On top of the 1.5 GB, the game's buffers from 64 KB up as copies on the card again (`VICTORY_CARD_BUFFERS_MIN_KB=64`,
+  `VICTORY_CARD_BUFFERS_MB=1024`; set aside on 2026-12-03 "until the submit thread has room"), by turns (112926 to
+  114755): 36.5 and 35.4 ms against 36.7 and 35.7, 0.25 ms less. But the submit thread prepares 27.8 to 28.7 ms a
+  frame for 19.9 to 20.8: 8 ms more for a quarter of one, and the prologue's cutscene is bound by that thread. Set
+  aside again.
+- The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
+  recorded on 0.5.0, each pass timed on its own):
+
+  | Pass | ms | Registers here (console) | Spills, loads and stores | Instructions |
+  |---|---|---|---|---|
+  | `CS_GatherRaymarchedLocalLightsClassified20` | 0.84 | 256 (about 120) | 757 / 283 | 14,925 |
+  | `CS_ScreenProbes_ActivateRays` | 0.78 | 256 (about 49) | 8,793 / 1,260 | 66,888 |
+  | `CS_Gather_Classified_11` | 0.72 | 256 (about 150) | none now | 6,045 |
+  | `CS_GenerateShadowMasks_Checkerboard_NoHair` | 0.53 | 256 (about 90) | none | 12,370 |
+  | `CS_GenerateShaderBinOffsets` (all waiting) | 0.86 | 21 | none | 635 |
+
+  The constants are read once for the whole group everywhere now, and the pass that spilled 1,034 times no longer
+  spills. What `ActivateRays` still has comes from the console's own code: 6,073 compares in chains that load a
+  constant and jump by a value the whole group shares, which come out here as 539 compares, 4,758 swaps and the same
+  22 values loaded again for each case. Making them a choice without jumps would win 0.24 ms at most. The frame is
+  a long tail: 2,531 dispatches take 12.5 ms and 3,291 indirect mesh draws 5.4, and no pipeline takes more than 1.1.
+  So the shaders' code is no longer where the last 3 ms are.
+
 
 **What would change it:**
 
