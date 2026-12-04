@@ -1285,6 +1285,23 @@ Leaving out those 145 in the lab takes 0.75 to 1.4 ms off the frame (the argumen
 measure and not a change to ship). Upstream tried to leave out such a limit's dispatch and its wait, and water tiles
 became stale on an RX 9070 XT. The dispatch alone is still to try.
 
+Read in the code of 0.5.0 (2026-12-04, not run): the dispatch alone cannot keep its arguments right. A clamp pass makes
+two barrier calls: one so that it reads what the game's writers wrote (a full UAV barrier), one so that the command
+processor reads what it wrote. The game's own chain is writer, wait, fetch; ours is writer, wait, clamp, wait, fetch,
+and whatever form the barriers take, that is one wait more for each of the 145 passes. Its buffer is already a scratch
+of its own and its states already the fewest. What is left is narrower barriers (compute only, so graphics work in
+flight is not drained), and upstream found a narrow barrier cost the same as a full one on an RX 9070 XT
+(`syncs.rs`); 156 of 218 passes come right behind a game barrier anyway. Set aside.
+
+A second queue for the game's compute, read in the same code (2026-12-04, not run). The game's compute queue is only a
+type here: its submissions go into one line with the drawing queue's, and one queue on the card with one fence runs
+both. A wait for a value in the game's memory counts as met when work already sent will write it, and that is safe only
+because one queue runs everything in order. On a compute queue the layer's prelude cannot run (it moves textures out of
+render target and depth states), and the list that compares the card's copies must come after the compute work. So each
+compute submission keeps two waits between the queues, some 20 to 30 a frame: the count with which two other projects
+lost time. In the game that is days of work with poor odds. First the lab: the player puts the recorded compute
+submissions on a compute queue with those two waits, and counts what a compute queue does not allow.
+
 **Ceilings**: what would be gained at most if a thing cost nothing, from the lab. Some overlap, so they do not add up.
 
 | What | At most |
@@ -1680,6 +1697,23 @@ at 1920x1080 (e95df1a), which settles the launcher question above. Nothing in it
 second queue or indirect dispatch. So the move goes onto the newest release, not onto 77c9433, and the runs in both
 orders are taken again there.
 
+ReVIctory 0.5.0 (v0.5.0, 44406e7) with our changes, run (2026-12-04, morning; local branch `keep/up5-20261204`). The
+merge keeps 0.5.0's side where both changed the same thing: its build file without NVIDIA's files, its Series S path
+through the PC's FSR (renderer 7; the log says 1280x720 drawn for 1920x1080, FSR 3.1.6 asked for by our script, 4.1.2
+offered too), its sound. The same shader switches as the 0.3.0 copy (constants port, clean-up 63, half floats), one
+shader set made for it, no translation failing. One warm-up run, then four by turns:
+
+| Run | Engine | A frame |
+|---|---|---|
+| 082616 | 0.5.0 | 37.7 ms |
+| 083225 | 0.3.0 | 36.7 ms |
+| 083835 | 0.5.0 | 36.6 ms |
+| 084444 | 0.3.0 | 37.1 ms |
+
+37.15 against 36.9 ms on average, and each engine leads once: the same, within the 1 ms between runs. The evening
+drifted (the 0.3.0 copy had 35.5 to 36.0 at night). So 0.5.0 brings no frame time in the first room, and the move goes
+onto it for its fixes (sound threads, retired views, Series S through the PC's FSR) and to stay on upstream's newest.
+
 **What would change it:**
 
 - The copy on 0.3.0 shows a fault the pinned one does not (a lost device, a wrong picture): A until it is fixed.
@@ -1690,7 +1724,7 @@ orders are taken again there.
 **Where the last 3 ms may come from**, each to be measured, none promised. The lab's ceilings (section "A lab for one
 frame") are the largest: the second queue for the game's compute (4.2 ms at most; two other projects lost time with
 it, because the layer's own steps put 25 to 30 waits between the queues), the limit on indirect arguments (2.6 ms at
-most; the dispatch alone, without its wait, is still to try), and the game's memory read over the bus (written blocks
+most; the dispatch alone, without its wait, was read and cannot keep its arguments right), and the game's memory read over the bus (written blocks
 0.9 ms, blocks only read 1.25, the 174 MB block of constants and skinning 1.3; mapping that block's pages to the card's
 memory removed the device). Then half floats in the game alone, and the compare chains of the ray pass. Leaving out
 waits between joined parts gave nothing (`VICTORY_JOIN_DRY`).

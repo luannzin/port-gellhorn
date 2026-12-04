@@ -187,9 +187,11 @@ follow the picture's size. In the prologue's cutscene the card waits for the pro
 to 60 ms a frame.
 
 ReVIctory 0.3.0 came out on 2026-12-03. With my changes merged into it, the first room ran 36.0 to
-36.3 ms a frame the same night, against 37.5 for this patch's engine in the run before. I am moving
-the patch onto it, after the checks listed in [RESEARCH.md](RESEARCH.md), section 11. Until then the
-patch stays on 925ac0a.
+36.3 ms a frame the same night, against 37.5 for this patch's engine in the run before. ReVIctory
+0.5.0 came out the next morning. With my changes it runs the first room the same as 0.3.0 (37.15
+against 36.9 ms in four runs by turns), and it brings sound on threads of its own and the Series S
+through the PC's FSR. I am moving the patch onto 0.5.0, after the checks listed in
+[RESEARCH.md](RESEARCH.md), section 11. Until then the patch stays on 925ac0a.
 
 ## What the runs found
 
