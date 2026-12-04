@@ -1781,6 +1781,20 @@ On 0.5.0, the same morning:
   at 93 % moving textures out. What the card saves, the submit thread spends keeping the copies current: 8 to 11 ms
   for 3 at most. Set aside until that upkeep is cheaper; the switch stays, on by default. The block was copied
   before renderer port 1 put it in place, and that cost 3 to 4 frames a second on the submit thread (2026-12-02).
+- The window copies that are copies already, but in the PC's memory: the frame has 299 of them (1.2 GB, 4 and 8 MiB
+  each), besides the 231 on the card. In the lab, all of them on the card (`--buffers vram --only-buffers
+  list=<file>`, a filter new in the player): the card's work 33.5 to 28.2 ms, and the copies standing for the CPU's
+  writes the same, 6.7 ms. Their upkeep is paid already, so only the card's memory stands in the way. Split by
+  address the two halves give 1.5 and 3.8 ms, which add up: about 4 ms of the card's work a GB, not a few hot ones.
+  The card's clock (`VICTORY_STATS_LOG=1`) puts the card at 96 % busy in the preset. In the game, 2 GB of windows on
+  the card against 1.5, by turns (135249 to 141119): 35.4 and 35.5 ms against 36.8 and 36.1, 1.0 ms less in both
+  pairs, the best frame so far. Neither reaches its number: a window goes to the card only while 80 % of the budget
+  is free of everything, and that line stops them at about 1,650 MB and 1,410 MB. So 250 MB more gave 1 ms, as the
+  lab says. Pictures right at the cell's window (142116). In the 0.5.0 copy's preset since then. Where the room
+  is: the texture blocks hold 2,368 MB in 74 blocks of 32 MiB, and about 1 GB of that is free inside them on average
+  (66 to 1,848 MB over the run); 20 blocks hold no texture in use. Blocks of 16 MiB are measured next. This driver
+  has tight alignment (tier 1, asked through the player; VIctory-xmem PR 459 places textures with it), which would
+  leave less in each piece.
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 
