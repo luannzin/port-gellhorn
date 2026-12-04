@@ -1838,10 +1838,26 @@ On 0.5.0, the same morning:
   | Slow (9 runs, 164555 to 182820) | 35.0 to 36.6 | 30 to 53 | 47 to 68 | 1.5 to 7.3 | 222 to 251 |
 
   The same calls take more thread time in the slow runs, and lists wait longer for a thread. The card's clock
-  line says 99 % busy in both because work waiting on a list counts as queued. So the slow runs are bound by our
-  translating threads, and where the system puts them at the load decides it. The preset's thread counts (20
+  line says 99 % busy in both because work waiting on a list counts as queued. The preset's thread counts (20
   translating, 10, 8, 8, 6 and 12 in other pools: 64 of ours on 14 cores and 28 threads, beside the game's own)
-  come from upstream's preset and were never measured here; 12 and 28 translating threads are measured next.
+  come from upstream's preset and were never measured here. 12 and 28 translating threads against 20, by turns
+  (183559 to 190639):
+
+  | Translating threads | Frame (ms) | Lists late | Waiting for a thread (ms) |
+  |---|---|---|---|
+  | 12 | 31.9, 35.1 | 64, 83 | 23, 31 |
+  | 20 | 36.0, 32.5 | 42, 28 | 4.7, 0.6 |
+  | 28 | 35.3, 35.2 | 31, 29 | 0.4, 0.4 |
+
+  With 12 a fast run had the most lists late of any, and with 28 the slow runs waited for no thread. So the lateness
+  went with the slow runs at 20 and is not their cause; the thread count changes neither. What does go with them,
+  over 12 runs: indirect batch buffers made (57,000 to 66,000 in the fast runs, 65,000 to 98,000 in the slow; each
+  of 1 MiB, a committed resource, since `VICTORY_KEEP_FREED=0` keeps 16 spare), and textures repacked (2,200 to
+  10,000 copies against 5,300 to 18,200). The card's sensors read 97 to 101 W of 165 and memory 12 to 16 % busy
+  (2026-12-02, "Where a frame goes"): stalled, not full. A helper's review of the evening reads the card's time as
+  bus reads 7 to 10 ms, copy upkeep about 1, starting and waiting on direct dispatches 5.6, clamp passes up to 2.6,
+  shader code 3 to 8 by what is left; the README's "most of a frame is copies" was too strong and is corrected.
+  Batch buffers kept (`VICTORY_BATCH_KEEP=1`) are measured next.
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 

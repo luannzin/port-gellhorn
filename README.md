@@ -200,8 +200,9 @@ ms against 35.7 and 36.0. The game's memory on the card then had its room taken 
 played, so now the textures keep room for it, with 2.5 GB at most: 34.8, 32.4, 35.3 and 32.8 ms against
 36.2 and 36.1. Seven runs of it so far: 32.4, 32.8, 34.8, 35.0, 35.3, 35.4 and 35.8 ms. Two are over 30
 frames a second (30.9 and 30.5); the middle one is 35.0 ms, 28.6 frames a second. A run is fast or slow
-from the load to its end, and the slow ones are the runs where my threads translating the game's
-command lists fall behind (twice as many lists late), not the card. That is what I am on now.
+from the load to its end. Why is what I am on now: not the number of my translating threads (12,
+20 and 28 each gave both kinds), and the slow runs make more short-lived buffers and move more
+textures around.
 
 ## What the runs found
 
@@ -326,9 +327,11 @@ process and answers what the game asks of the console. It implements the console
 DLLs, `xgameruntime.dll`, `xmem.dll` and `d3d12_xs.dll` among them, with DirectStorage and audio.
 The console's Direct3D 12 command lists, which arrive through `d3d12_xs`, are translated to PC
 Direct3D 12, and the game's RDNA 2 shaders are recompiled to DXIL ahead of time. Console and PC
-differ most in memory: the console's processor and graphics chip share one, a PC's don't, so
-everything one writes and the other reads has to be noticed and copied. Most of a frame's cost on
-this PC is that.
+differ most in memory: the console's processor and graphics chip share one, a PC's don't.
+ReVIctory lets the card read much of the game's memory over the PCIe bus where it lies in the PC's
+RAM, and keeps copies of the rest current. On this PC those reads over the bus are the largest
+cost I can name, about a quarter to a third of the card's time. The rest is the translated work
+itself, its waits and its shaders. The card waits more than it works: about 100 W of its 165.
 
 The patch here doesn't change how any of it works. It makes it start on Windows 10 and removes
 costs that only show on a PC like this one.
