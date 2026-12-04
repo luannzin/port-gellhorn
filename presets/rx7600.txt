@@ -73,6 +73,8 @@ VICTORY_STORE_BESIDE=1
 
 # The card is told which jumps a group of threads takes as one. Measured: one pass 0.8 ms for 1.5, the same picture.
 VICTORY_UNIFORM_BRANCH=1
+# Constants are read once for a whole group of threads, where the game wrote them. Measured: 36.6 ms a frame for 38.8.
+VICTORY_PORT_CBV=1
 # A lighter set of shaders. Measured: the card 77 to 84 % busy for 92 to 99. Shaders and pipelines are made for it.
 VICTORY_LEGACY_MUL=data
 # No added light, only its limits. Measured: the added light made haze and halos in the first cutscene.

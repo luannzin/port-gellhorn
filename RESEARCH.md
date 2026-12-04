@@ -1426,6 +1426,44 @@ No run of the game had met it. Nobody has played with it for long either, so who
 One measuring rule came from this night: a run made while other programs read files on this PC is worth nothing
 (run 221554). In a quiet run pairs differ by 0.1 to 0.3 ms.
 
+### Constants the way the console reads them (2026-12-04, night)
+
+**What the card's code showed.** A shader reads its constants (a light's colour, a matrix) from a constant buffer. The
+console reads them once for the whole group of threads, into its shared registers. On this card the same read came out
+as a vector load: every thread loads the same 16 bytes into 4 registers of its own. Even where the row is a fixed
+number. That fits the dear passes running out of registers (`CS_Gather_Classified_11`: 1,034 loads back from spilled
+memory).
+
+The cause is how the read is written. Constants read through a constant buffer view out of the big list of views
+become `tbuffer_load_format`, a per-thread load. The same bytes read through a raw view become `s_buffer_load`, one
+load for the whole group.
+
+**The switch.** ReVIctory already has it: renderer port 5 (`VICTORY_PORT_CBV=1`). Shaders read constant buffers as raw
+bytes through a raw twin of each slot, and the card reads the game's constants where the game wrote them, instead of
+a copy made at every submission. Nobody had measured it on this card. It needs its own set of shaders (-Shaders).
+
+| Run, first room | A frame | The submit thread preparing |
+|---|---|---|
+| Baseline (013023) | 38.8 ms | 23.1 ms |
+| `VICTORY_PORT_CBV=1` right after it (013634) | 36.6 ms | 20.2 ms |
+
+Its two parts were also swapped every 6 s in one run (012344, 8 rounds, the first one left out as it fell into the
+loading):
+
+| Part | A frame | The submit thread |
+|---|---|---|
+| The game's constants read where they lie (`VICTORY_PORT_CBV_PLACE`) | 0.46 ms faster | 3.2 ms less, in all 8 rounds |
+| Draws keep the game's own tables (`VICTORY_PORT_CBV_TABLES`) | 0.26 ms faster | 0.7 ms less |
+
+The rest of the 2.2 ms is the shaders themselves, which these two parts do not switch. Pictures right in the diner's
+cutscene, at the title card and at the cell's window (014524). It is on in the preset now.
+
+One run with screenshots (014302) stopped 22 s into the game's boot with the game's own crash report and no reason in
+it. The game has written seven such reports on this PC since 2026-12-01, without this switch. The next run with the
+same settings went its full length. An earlier run with it (011621)
+gave 40.4 ms with the submit thread at 28.1. Two helpers were working on this PC at the time. That is the most likely
+reason, but it is not proven.
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
@@ -1463,6 +1501,7 @@ each has a place where it may gain.
 | Compute shaders told to run in groups of 32 or of 64 (`VICTORY_CS_WAVE`), mesh shaders with one lane per vertex (`VICTORY_MESH_LANES`) | Tried in the lab on all shaders: nothing, or slower. Taken out again | A single pass of which the card's code shows half-empty groups |
 | A shader's scalar branches said to be shared in pixel and mesh shaders too | Lab: 0.03 ms at most | A place with many dear materials on screen |
 | Card buffers that sleep (`SLEEP_CARD`) | Built, set aside: nothing in the first room | Card buffers are asked about much |
+| The console's legacy product written as `(b == 0 ? 0 : a) * (a == 0 ? 0 : b)`, the shape AMD's Vulkan compiler turns into one instruction (LLPC e91a935) | Tried in the lab: AMD's Windows compiler makes no such instruction of it, only more compares and picks (2,152 picks in one shader for 965), and no pass got faster. It also differs from the console in the sign of a zero. Taken out again | AMD's Windows driver learns the shape; its code would show `v_mul_legacy_f32` |
 | Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
 ## 10. Sources

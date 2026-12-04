@@ -12,7 +12,7 @@ ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your
 for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
-frames a second. Now it renders about **25 frames a second** in the first room (22 in release 0.1.1)
+frames a second. Now it renders about **27 frames a second** in the first room (22 in release 0.1.1)
 and 8 to 16 in the prologue's cutscene. FSR frame generation shows about double that, **up to 40**, with the HUD kept
 out of the made frames. This repository is what got it there: one patch on top of a pinned
 ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
@@ -37,13 +37,13 @@ failed too.
 ## Status
 
 Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, as of
-2026-12-03:
+2026-12-04:
 
 | Part | Status | How far |
 |---|---|---|
 | Menus, with the keyboard | Works | Every run below starts through them |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right |
-| The first playable room | Works | About 25 frames a second rendered, 22 in release 0.1.1 |
+| The first playable room | Works | About 27 frames a second rendered, 22 in release 0.1.1 |
 | FSR frame generation, FSR 3.1 and 4 | Works | Up to 40 frames a second shown |
 | Sound | Works | 97 to 100 % of real time in the cutscene |
 | Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
@@ -179,9 +179,8 @@ WelcomeToVice is now a reference here: it comes from the same family of forks an
 profile and the same amount of RAM. Which of its tricks are here, and which gave nothing, is in
 [RESEARCH.md](RESEARCH.md), section 9d.
 
-A frame here still takes 6 ms more than 30 frames a second allow (39.3 for 33.3), on both sides at
-once: the thread that hands the game's work to the card needs about 35 ms, and the card 39. The card's
-time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 960x540 instead of
+A frame here still takes 3.3 ms more than 30 frames a second allow (36.6 for 33.3). The card is the
+limit: it is busy 99 % of the frame. The card's time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 960x540 instead of
 1280x720 (44 % fewer pixels) the card's 51 ms of then came down to 46 only, so most of it does not
 follow the picture's size. In the prologue's cutscene the card waits for the processor instead, 20
 to 60 ms a frame.
@@ -221,6 +220,7 @@ Found from 2026-12-01 to 2026-12-04, each from the log or the pictures of a run.
 | The shader compiler does not know which jumps a whole group of threads takes together, so it keeps every thread's path apart. Read from the card's own code | One pass 140,925 instructions and 1.5 ms | 67,851 instructions and 0.8 ms, the same picture (`VICTORY_UNIFORM_BRANCH=1`) |
 | A single write of the game into guarded memory opens the whole block | 40.0 ms a frame | 39.5 ms, when such a write goes through a second view (`VICTORY_STORE_BESIDE=1`) |
 | The quality levels I had set "one step lower" were one step higher than the console's | 39.4 ms a frame | 39.2 ms with the console's own levels, so the line is gone |
+| The game's constants are read through a view the card's compiler treats as per-thread data: 4 registers and a memory load in every thread, where the console reads them once for the whole group. Read from the card's own code | 38.8 ms a frame | 36.6 ms, read as raw bytes and where the game keeps them (`VICTORY_PORT_CBV=1`, ReVIctory's renderer port 5) |
 
 Packing and the game's memory on the card go together: one makes the room, the other fills it. With
 the game's memory read in place the card is the limit in the cell: 93 to 100 % busy, while the submit

@@ -10308,10 +10308,10 @@ index d1660a5..618ae4a 100644
  took ~5.3 ms more (capture-2, three runs). Compare sets on the first side
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..a3d9c2c
+index 0000000..4fa8c32
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,124 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -10417,6 +10417,11 @@ index 0000000..a3d9c2c
 +    # set of translations: -Shaders and -WarmAll make them. 461 of 461 textures of the recorded frame as
 +    # before, pictures right (234920).
 +    VICTORY_UNIFORM_BRANCH    = '1'
++    # Constant buffers are read as raw bytes, so the card reads each once for a whole group of threads
++    # and not into every thread's registers, and where the game wrote them (renderer port 5): the
++    # first room 36.6 ms a frame for 38.8 in the run before it (play-20261204-013634, 013023). Another
++    # set of translations: -Shaders and -WarmAll make them. Pictures right (014524).
++    VICTORY_PORT_CBV          = '1'
 +    # No light added by the stand-in for the traced indirect light (play.ps1 sets 0.8), only its
 +    # bounds on missed reflections, glass and haze. Swapped every 20 s through the prologue's
 +    # cutscene (play-20261202-005820): at 0.8 the rooms filled with a bright haze and lamp-lit
