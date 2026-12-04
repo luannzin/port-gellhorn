@@ -1857,7 +1857,11 @@ On 0.5.0, the same morning:
   (2026-12-02, "Where a frame goes"): stalled, not full. A helper's review of the evening reads the card's time as
   bus reads 7 to 10 ms, copy upkeep about 1, starting and waiting on direct dispatches 5.6, clamp passes up to 2.6,
   shader code 3 to 8 by what is left; the README's "most of a frame is copies" was too strong and is corrected.
-  Batch buffers kept (`VICTORY_BATCH_KEEP=1`) are measured next.
+  Batch buffers kept (`VICTORY_BATCH_KEEP=1`), by turns (191520 to 194605): made in a run 1,184 to 1,753 against
+  74,000 to 79,000, the frame 35.6, 35.6 and 35.1 against 35.1, 35.0 and 34.3. The churn goes, the frame does not
+  follow; set aside, off. A second helper's reading of the game's build found `VICTORY_TITLE_PRIORITIES=0` in
+  `play.ps1`, which our preset kept: it turns off the layer's fix for the title's six idle threads (the streaming
+  pager among them), which then run seldom beside 64 of our workers. Measured next (`v5p`).
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 
