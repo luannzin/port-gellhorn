@@ -1055,9 +1055,10 @@ impl App {
                     l("Frame limit"),
                     "frame_interval_ms",
                     true,
-                    &[("33.333", "30"), ("25.000", "40"), ("16.667", "60"), ("0.000", l("None"))],
+                    &[("37.037", "27"), ("33.333", "30"), ("25.000", "40"), ("16.667", "60"), ("0.000", l("None"))],
                 );
                 ui.label(muted(t("The upscaler draws a smaller picture and makes it big, which is faster. Frame generation adds a computed picture between every two drawn ones. It needs the upscaler.")));
+                ui.label(muted(t("A limit the PC holds every frame is smoother than a higher one it misses. On the tested PC that is 27, and 54 shown with frame generation.")));
                 ui.label(muted(t("Those with F1 also change while you play, in the menu that F1 opens. The others change at the next start.")));
             });
         });

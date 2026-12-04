@@ -384,6 +384,10 @@ const LINES: &[(&str, &str)] = &[
         "The upscaler draws a smaller picture and makes it big, which is faster. Frame generation adds a computed picture between every two drawn ones. It needs the upscaler.",
         "O upscaler desenha uma imagem menor e a aumenta, o que é mais rápido. A geração de quadros põe uma imagem calculada entre cada duas desenhadas. Ela precisa do upscaler.",
     ),
+    (
+        "A limit the PC holds every frame is smoother than a higher one it misses. On the tested PC that is 27, and 54 shown with frame generation.",
+        "Um limite que o PC segura em todo quadro é mais suave que um maior que ele perde. No PC testado é 27, e 54 na tela com a geração de quadros.",
+    ),
     ("also changes while you play", "também muda enquanto você joga"),
     (
         "Those with F1 also change while you play, in the menu that F1 opens. The others change at the next start.",

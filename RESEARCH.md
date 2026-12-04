@@ -1861,7 +1861,11 @@ On 0.5.0, the same morning:
   74,000 to 79,000, the frame 35.6, 35.6 and 35.1 against 35.1, 35.0 and 34.3. The churn goes, the frame does not
   follow; set aside, off. A second helper's reading of the game's build found `VICTORY_TITLE_PRIORITIES=0` in
   `play.ps1`, which our preset kept: it turns off the layer's fix for the title's six idle threads (the streaming
-  pager among them), which then run seldom beside 64 of our workers. Measured next (`v5p`).
+  pager among them), which then run seldom beside 64 of our workers. By turns (195236 to 202320): 32.0, 35.4 and
+  35.3 ms against 35.4, 35.6 and 34.9; textures repacked 9,500 to 12,900 against 10,100 to 15,400. One fast run in
+  three, as without it. Set aside; the switch is upstream's and stays as the preset has it. Over the evening about
+  one run in three is fast whatever is switched (batch buffers, threads, the windows' line, the idle threads), so the
+  state is decided by something none of those touch.
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 
