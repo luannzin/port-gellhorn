@@ -1800,6 +1800,30 @@ On 0.5.0, the same morning:
   with 2 GB (150047 to 151910): 35.2 and 35.5 ms against 35.7 and 36.0 off, 0.5 ms less in both pairs, windows on
   the card 1,800 and 1,808 MB against 1,748 and 1,668. About 100 MB more of them for 0.5 ms, close to the lab's
   4 ms a GB. No device errors; pictures right at the cell's window (145436). The best frame so far, 28.4 fps.
+  The 80 % line raised to 85 and 88 % (`VICTORY_CARD_WINDOWS_ROOM_PERCENT`), by turns against 80 (153259 to
+  160343): 35.5 and 36.0, 36.1 and 36.0 against 35.9 and 36.0; windows on the card 40 and 130 MB more. Nothing. The
+  memory line over a run says why: the windows reach the cap when the world loads (2,044 of 2,048 MB at 15:59:29),
+  then the title lets windows go and makes new ones as it plays, and by then the textures hold the card at 86 to
+  92 %, so the new ones stay in the PC's memory (1,788 MB on the card at the end). The texture blocks then hold
+  1,824 MB, 1,111 MB of it holes; 36 blocks under half full keep 127 MB of textures a slot or a list holds.
+- Room kept for the windows. The texture queue already keeps room on the card for title buffers' copies not made
+  yet, and those copies may go to 97 % of the budget. `VICTORY_CARD_ROOM_FOR_WINDOWS=1` does the same for windows,
+  up to `VICTORY_CARD_WINDOWS_MB`. By turns in two sets (161439 to 171633):
+
+  | Run | Frame (ms) | Windows on the card (MB) | Textures made at a few levels (MB) |
+  |---|---|---|---|
+  | Preset (2 GB, 80 % line) | 36.1, 36.0, 36.2, 36.1 | 1,792, 1,748, 1,776, 1,808 | 1,938, 1,638, 2,125, 1,577 |
+  | Room kept, 2 GB | 33.5, 35.5, 35.1, 35.3 | 1,952, 1,920, 1,928, 1,896 | 1,317, 1,354, 835, 1,226 |
+  | Room kept, 2.5 GB | 34.8, 32.4, 35.3, 32.8 | 2,276, 2,304, 2,268, 2,284 | 389, 526, 579, 469 |
+  | Room kept, 3 GB | 35.8, 35.2 | 2,340, 2,408 | 421, 47 |
+
+  With 2.5 GB, 500 MB more windows on the card and 1.4 to 3.7 ms less in the first pairs, more than the lab's 4 ms
+  a GB says. Fewer textures go without their levels too, which I did not expect: the room kept at load seems to keep
+  the textures from filling the card before the windows come. The card is at 94 to 97 % of its budget at the end,
+  and over it for 4 moments of the load where the old preset had 9 to 18. 3 GB adds 100 MB of windows and nothing
+  else. 32.4 and 32.8 ms are 30.9 and 30.5 frames a second, the first runs over 30; the four runs of the preset
+  give 33.8 ms in the middle (29.6 fps), so 30 is reached in half the runs, not held. Pictures right at the cell's
+  window (172330). In the 0.5.0 copy's preset since then (cdb121a).
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 

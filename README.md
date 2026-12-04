@@ -196,7 +196,10 @@ through the PC's FSR. I am moving the patch onto 0.5.0, after the checks listed 
 (about 28 frames a second) in every run of the day since, and 36.2 over 15 minutes. With 2 GB it took 35.4
 and 35.5 ms in two runs by turns against 36.8 and 36.1. Textures placed with the card's tight
 alignment instead of 64 KiB pieces leave about 100 MB more of it for the game's memory: 35.2 and 35.5
-ms against 35.7 and 36.0, the best frames so far (28.4 frames a second).
+ms against 35.7 and 36.0. The game's memory on the card then had its room taken by textures as the game
+played, so now the textures keep room for it, with 2.5 GB at most: 34.8, 32.4, 35.3 and 32.8 ms against
+36.2 and 36.1. Two of those four runs are over 30 frames a second (30.9 and 30.5); the middle of the four
+is 33.8 ms, 29.6 frames a second. 30 is reached in half the runs, not held yet.
 
 ## What the runs found
 
