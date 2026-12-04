@@ -1543,7 +1543,9 @@ clean-up held at 63 in both sets so only `VICTORY_NATIVE_FP16=1` differs; a warm
 three times, so a gain, but not the lab's 1 ms: the recorded frame is one frame, and the lab's own spread is about as
 large as what it showed. All four runs are 0.5 to 1 ms slower than 0.3.0's runs by turns an hour before (35.5 and
 36.0). The rebuild changed one thing that runs: freed memory is let go at once again, as the preset asks (0.3.0 had
-made keeping it fixed). Either that or the drift between hours (up to 1 ms) explains it; the first is measured next.
+made keeping it fixed). Measured next, by turns on the same build without half floats: freed memory kept
+(`VICTORY_KEEP_FREED=1`) 36.9 and 36.7 ms (045616, 050835), let go 36.9 (050226). The same, so it is not that; the runs
+crept from 36.5 to 36.9 ms over the hour, the drift between hours seen before. The preset keeps letting it go.
 Pictures with half floats (045005): the cell's window the same as without them (014524, our engine), the yard's
 cutscene right. So `VICTORY_NATIVE_FP16=1` goes into the move's preset, as a small gain.
 
