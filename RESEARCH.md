@@ -1742,6 +1742,12 @@ On 0.5.0, the same morning:
 - `VICTORY_STEP_KINDS` ported (upstream had already done most of it its own way: only the list of the places of the
   shaders' writes and the filter of the flights' writes were left). Swapped every 8 s in one run (094825): 36.12 ms
   with it, 36.27 without, lower in 9 of 15 pairs. Small and kept on, as on our engine.
+- 1.5 GB of the game's memory on the card (`VICTORY_CARD_WINDOWS_MB=1536`) against the preset's 1 GB, by turns
+  (100806 to 102633): 36.2 and 36.1 ms against 37.9 and 36.8, 1.2 ms less on average and less in both pairs. But the
+  card then stands at 100 % of what Windows gives it (7,375 of 7,328 MB, buffers 1,883 MB for 1,527) and moves
+  textures out all the time, where with 1 GB it stays at 87 %. Fine in this room; on a street, with more textures,
+  it may not be. Pictures right in the diner and at the cell's window (103300, textures sharp). Not in the preset
+  until a longer run, and a street, say so.
 
 **What would change it:**
 
