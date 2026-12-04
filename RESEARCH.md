@@ -1792,9 +1792,14 @@ On 0.5.0, the same morning:
   is free of everything, and that line stops them at about 1,650 MB and 1,410 MB. So 250 MB more gave 1 ms, as the
   lab says. Pictures right at the cell's window (142116). In the 0.5.0 copy's preset since then. Where the room
   is: the texture blocks hold 2,368 MB in 74 blocks of 32 MiB, and about 1 GB of that is free inside them on average
-  (66 to 1,848 MB over the run); 20 blocks hold no texture in use. Blocks of 16 MiB are measured next. This driver
-  has tight alignment (tier 1, asked through the player; VIctory-xmem PR 459 places textures with it), which would
-  leave less in each piece.
+  (66 to 1,848 MB over the run); 20 blocks hold no texture in use. Blocks of 16 MiB against 32, both with 2 GB, by
+  turns (142730 to 144557): 36.5 and 35.6 ms against 35.5 and 35.6, windows on the card 1,732 and 1,740 MB against
+  1,732 and 1,632. Smaller blocks free no room the windows can use; 32 MiB stays. This driver has tight alignment
+  (tier 1, asked through the player). After VIctory-xmem PR 459, textures in the blocks now ask for it
+  (`VICTORY_POOL_TIGHT`, on; `0` gives the 64 KiB pieces back) and take the piece the host names. By turns, both
+  with 2 GB (150047 to 151910): 35.2 and 35.5 ms against 35.7 and 36.0 off, 0.5 ms less in both pairs, windows on
+  the card 1,800 and 1,808 MB against 1,748 and 1,668. About 100 MB more of them for 0.5 ms, close to the lab's
+  4 ms a GB. No device errors; pictures right at the cell's window (145436). The best frame so far, 28.4 fps.
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 
