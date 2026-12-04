@@ -1865,7 +1865,13 @@ On 0.5.0, the same morning:
   35.3 ms against 35.4, 35.6 and 34.9; textures repacked 9,500 to 12,900 against 10,100 to 15,400. One fast run in
   three, as without it. Set aside; the switch is upstream's and stays as the preset has it. Over the evening about
   one run in three is fast whatever is switched (batch buffers, threads, the windows' line, the idle threads), so the
-  state is decided by something none of those touch.
+  state is decided by something none of those touch. Free memory of the PC at the end does not split them either
+  (fast 510 to 1,412 MB, slow 608 to 1,332).
+- Where the threads run, swapped inside one run (`VICTORY_AB=15,VICTORY_LANE_CORE,VICTORY_TITLE_FREE`, two runs,
+  203625 and 204402, both slow ones): next to its neighbours in each cycle the submitting thread on a core of its
+  own is 0.1 to 0.2 ms ahead, and the title's threads on any processor (instead of the 14 the console names, 7 of
+  this Xeon's cores) 0.3 to 0.4 ms behind. Neither moves a run out of its slow state, so where the threads are put
+  is not what decides it. Both stay off. The phases also creep down over a run (36 to 34.7 ms over 5 minutes).
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 
