@@ -1822,8 +1822,26 @@ On 0.5.0, the same morning:
   the textures from filling the card before the windows come. The card is at 94 to 97 % of its budget at the end,
   and over it for 4 moments of the load where the old preset had 9 to 18. 3 GB adds 100 MB of windows and nothing
   else. 32.4 and 32.8 ms are 30.9 and 30.5 frames a second, the first runs over 30; the four runs of the preset
-  give 33.8 ms in the middle (29.6 fps), so 30 is reached in half the runs, not held. Pictures right at the cell's
-  window (172330). In the 0.5.0 copy's preset since then (cdb121a).
+  gave 33.8 ms in the middle (29.6 fps). Pictures right at the cell's window (172330). In the 0.5.0 copy's preset
+  since then (cdb121a). Three more runs of it the same evening (180343 to 182820): 35.4, 35.8 and 35.0, so seven
+  in all, 35.0 in the middle (28.6 fps), 2 of 7 over 30.
+- Fast and slow runs. With the same switches a run settles at 32.x or 35.x ms right after the load and keeps it to
+  the end. Draws (about 4,400), MB of windows on the card, dropped pipelines and title buffers turned down are the
+  same in both. The card's budget is passed at the load in both (100 to 102 %); windows held to 90 % instead of 97
+  (`VICTORY_CARD_WINDOWS_ROOM_PERCENT=90`, 175736 to 182820) gave 35.2, 35.9 and 32.8, one of the slow ones never
+  over the budget. What does differ is the threads that translate the game's lists (`VICTORY_THIN`, the line
+  "submitted before translated"), the last three lines of each run:
+
+  | Runs | Frame (ms) | Lists late a frame | ms late | Waiting for a thread (ms) | Translating, all threads (ms) |
+  |---|---|---|---|---|---|
+  | Fast (170419, 174801, 182210, 162049) | 32.1 to 33.2 | 25 to 30 | 37 to 43 | 0.3 to 1.1 | 205 to 225 |
+  | Slow (9 runs, 164555 to 182820) | 35.0 to 36.6 | 30 to 53 | 47 to 68 | 1.5 to 7.3 | 222 to 251 |
+
+  The same calls take more thread time in the slow runs, and lists wait longer for a thread. The card's clock
+  line says 99 % busy in both because work waiting on a list counts as queued. So the slow runs are bound by our
+  translating threads, and where the system puts them at the load decides it. The preset's thread counts (20
+  translating, 10, 8, 8, 6 and 12 in other pools: 64 of ours on 14 cores and 28 threads, beside the game's own)
+  come from upstream's preset and were never measured here; 12 and 28 translating threads are measured next.
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 

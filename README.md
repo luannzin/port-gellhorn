@@ -198,8 +198,10 @@ and 35.5 ms in two runs by turns against 36.8 and 36.1. Textures placed with the
 alignment instead of 64 KiB pieces leave about 100 MB more of it for the game's memory: 35.2 and 35.5
 ms against 35.7 and 36.0. The game's memory on the card then had its room taken by textures as the game
 played, so now the textures keep room for it, with 2.5 GB at most: 34.8, 32.4, 35.3 and 32.8 ms against
-36.2 and 36.1. Two of those four runs are over 30 frames a second (30.9 and 30.5); the middle of the four
-is 33.8 ms, 29.6 frames a second. 30 is reached in half the runs, not held yet.
+36.2 and 36.1. Seven runs of it so far: 32.4, 32.8, 34.8, 35.0, 35.3, 35.4 and 35.8 ms. Two are over 30
+frames a second (30.9 and 30.5); the middle one is 35.0 ms, 28.6 frames a second. A run is fast or slow
+from the load to its end, and the slow ones are the runs where my threads translating the game's
+command lists fall behind (twice as many lists late), not the card. That is what I am on now.
 
 ## What the runs found
 
