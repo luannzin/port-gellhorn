@@ -1529,6 +1529,24 @@ phases, the first round left out as it fell into the loading): `VICTORY_JOIN_BAR
 `VICTORY_TARGET_BARRIERS` +0.13, `VICTORY_JOIN_CLAMP_BARRIERS` +0.07. Nothing, as on the pinned base. The run as a
 whole: 35.2 ms a frame (28.4 frames a second), the lowest median so far.
 
+**Half floats alone in the game** (2026-12-04, 0.3.0 with ours rebuilt with the small fixes of section 11 step 1, the
+clean-up held at 63 in both sets so only `VICTORY_NATIVE_FP16=1` differs; a warm-up run first, 041629):
+
+| Run | Half floats | A frame |
+|---|---|---|
+| 042533 | On | 36.6 ms |
+| 043139 | Off | 36.7 ms |
+| 043745 | On | 36.5 ms |
+| 044355 | Off | 36.7 ms |
+
+0.15 ms a frame on average, ahead in each of the three neighbouring pairs (0.1, 0.2, 0.2 ms). Small and the same way
+three times, so a gain, but not the lab's 1 ms: the recorded frame is one frame, and the lab's own spread is about as
+large as what it showed. All four runs are 0.5 to 1 ms slower than 0.3.0's runs by turns an hour before (35.5 and
+36.0). The rebuild changed one thing that runs: freed memory is let go at once again, as the preset asks (0.3.0 had
+made keeping it fixed). Either that or the drift between hours (up to 1 ms) explains it; the first is measured next.
+Pictures with half floats (045005): the cell's window the same as without them (014524, our engine), the yard's
+cutscene right. So `VICTORY_NATIVE_FP16=1` goes into the move's preset, as a small gain.
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
