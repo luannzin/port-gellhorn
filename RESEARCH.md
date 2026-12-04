@@ -1757,6 +1757,30 @@ On 0.5.0, the same morning:
   114755): 36.5 and 35.4 ms against 36.7 and 35.7, 0.25 ms less. But the submit thread prepares 27.8 to 28.7 ms a
   frame for 19.9 to 20.8: 8 ms more for a quarter of one, and the prologue's cutscene is bound by that thread. Set
   aside again.
+- The game's memory that the card reads where it lies (`VICTORY_INPLACE=2`), on the card instead. In the game that is
+  74 windows of 352 MB, 3,535 title buffers of 201 MB, and renderer port 1's 174 MB block of constants and skinning.
+  First the lab, on a frame recorded in the first room on 0.5.0, each group's heaps put on the card
+  (`VICTORY_REPLAY_OPENED=card,list=<file>`; the lists by `heap-lists.ps1` from the frame's listing and what its
+  draws and dispatches bind):
+
+  | On the card | The frame | The card's work alone |
+  |---|---|---|
+  | Nothing, as in the game | 47.9 ms | 33.7 ms |
+  | The windows, without the 174 MB block | 43.6 | 30.9 |
+  | The windows and the block | 39.8 | 28.2 |
+  | All of it, title buffers too | 39.4 | 28.0 |
+
+  The title buffers give nothing; the windows and the block hold all of it. One group alone gave little (the block 2
+  ms, the others under 1), all together much more. The lab's frame also has copies that stand for the CPU's writes,
+  and those into memory in place the game never makes, so the card's work is the number to read: 2.8 ms for the
+  windows, 5.5 with the block. Then the game, by turns. Nothing in place (`VICTORY_INPLACE=0`: the windows become
+  copies, the first ones on the card) against the preset, 123509 to 125339: 36.7 and 35.7 ms against 36.5 and 36.4,
+  one pair each way. The submit thread prepares 27 ms a frame for 19 and no longer waits for anything; the card at
+  89 to 95 % of its budget. Only the windows out of place (`VICTORY_INPLACE_WINDOWS=0`, new, title buffers still in
+  place), 130217 to 132047: 36.6 and 37.1 against 36.3 and 35.6, 0.9 ms worse, the submit thread at 30 ms, the card
+  at 93 % moving textures out. What the card saves, the submit thread spends keeping the copies current: 8 to 11 ms
+  for 3 at most. Set aside until that upkeep is cheaper; the switch stays, on by default. The block was copied
+  before renderer port 1 put it in place, and that cost 3 to 4 frames a second on the submit thread (2026-12-02).
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 

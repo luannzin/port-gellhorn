@@ -191,7 +191,9 @@ ReVIctory 0.3.0 came out on 2026-12-03. With my changes merged into it, the firs
 0.5.0 came out the next morning. With my changes it runs the first room the same as 0.3.0 (37.15
 against 36.9 ms in four runs by turns), and it brings sound on threads of its own and the Series S
 through the PC's FSR. I am moving the patch onto 0.5.0, after the checks listed in
-[RESEARCH.md](RESEARCH.md), section 11. Until then the patch stays on 925ac0a.
+[RESEARCH.md](RESEARCH.md), section 11. Until then the patch stays on 925ac0a. On the 0.5.0 copy, with
+1.5 GB of the game's memory on the card instead of 1 GB, the first room takes 35.6 to 36.7 ms a frame
+(about 28 frames a second) in every run of the day since, and 36.2 over 15 minutes.
 
 ## What the runs found
 
@@ -501,7 +503,8 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 | The card kept awake between jobs | 19.0 for 19.1: nothing |
 | A build from a recorded run (profile-guided) | 21.1 to 22.1 for 21.1 to 21.9: nothing |
 | `VICTORY_KILL_CONTINUE` (killed pixels run on as helpers, after kyle41313's change in VIctory-xmem) | No difference to see in the bar, the cell or its window. Off |
-| `victory replay` for the card's time | It needs 8.6 to 9.5 GB of card memory for one frame: over the budget of an 8 GB card, so its times aren't the card's |
+| `victory replay` for the card's time, as it came | It needed 8.6 to 9.5 GB of card memory for one frame, over an 8 GB card's budget. With one list of views (`VICTORY_REPLAY_ONE_HEAP=1`) it fits, and it is the lab of [RESEARCH.md](RESEARCH.md) section 11 |
+| The game's memory on the card instead of read where it lies (`VICTORY_INPLACE=0`, or only its windows: `VICTORY_INPLACE_WINDOWS=0`) | In the lab the card's work falls from 33.7 to 30.9 ms. In the game the submit thread then needs 27 to 30 ms a frame for 19 to keep the copies current, and the frame stays the same or gets 0.9 ms worse |
 
 ## Frame generation
 
