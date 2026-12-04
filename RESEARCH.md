@@ -1750,7 +1750,8 @@ On 0.5.0, the same morning:
   whole run; a review of the logs corrected it.) Pictures right in the diner and at the cell's window (103300, textures
   sharp). Not in the preset until a longer run, and a street, say so. 1.25 GB against 1.5 GB, by turns (110417 to
   112242): 35.9 and 37.2 ms against 36.1 and 36.0. Over the day 1.5 GB had 36.0 to 36.2 in all four runs, and 1 GB 36.5
-  to 37.9: the half GB more makes the frame steadier as well as shorter.
+  to 37.9: the half GB more makes the frame steadier as well as shorter. 15 minutes with 1.5 GB (115513): 36.2 ms over
+  the last 10, the card at 85 %, no device error. In the 0.5.0 copy's preset since then; a street is still to see.
 - On top of the 1.5 GB, the game's buffers from 64 KB up as copies on the card again (`VICTORY_CARD_BUFFERS_MIN_KB=64`,
   `VICTORY_CARD_BUFFERS_MB=1024`; set aside on 2026-12-03 "until the submit thread has room"), by turns (112926 to
   114755): 36.5 and 35.4 ms against 36.7 and 35.7, 0.25 ms less. But the submit thread prepares 27.8 to 28.7 ms a
