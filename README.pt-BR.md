@@ -21,7 +21,7 @@ Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tel
 |---|---|
 | Menus, com o teclado | Funciona |
 | Cena do prólogo | Funciona, devagar: 8 a 16 quadros por segundo |
-| Primeira sala jogável | Funciona: cerca de 22 quadros por segundo |
+| Primeira sala jogável | Funciona: cerca de 25 quadros por segundo (22 na versão 0.1.1) |
 | Geração de quadros FSR | Funciona: até 40 quadros por segundo na tela |
 | Som e saves | Funcionam |
 | Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 quadros por segundo na primeira sala |

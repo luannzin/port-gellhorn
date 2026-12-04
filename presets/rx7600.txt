@@ -62,6 +62,10 @@ VICTORY_CARD_WINDOWS_MB=1024
 VICTORY_INPLACE=2
 # This card only: textures seen in two formats are kept once. Measured: 76 copies a frame gone, the same frame rate.
 VICTORY_ALIAS_CAST=1
+# This card only: the list of views in half the size, which fits the card here. Measured: 39 to 41 ms a frame for 43.8.
+VICTORY_VIEW_HEAP=small
+# Windows is not asked about memory the game leaves alone. Measured: 34.6 ms of the submit thread for 36.5.
+VICTORY_ASK_SLEEP=1
 
 # --- Picture ---
 

@@ -2780,6 +2780,21 @@ index 9cd9ca4..41bf438 100644
          ms(1),
          ms(2),
          ms(3),
+diff --git a/crates/victory-gpu/src/indirect/batch.rs b/crates/victory-gpu/src/indirect/batch.rs
+index 37aea36..8b2b470 100644
+--- a/crates/victory-gpu/src/indirect/batch.rs
++++ b/crates/victory-gpu/src/indirect/batch.rs
+@@ -502,6 +502,10 @@ impl Table {
+ /// precise) 156 of the 218 passes came right after a barrier call of the
+ /// title's.
+ pub(crate) fn join_barriers() -> bool {
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = crate::ab::pick("VICTORY_JOIN_CLAMP_BARRIERS") {
++        return on;
++    }
+     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     *ON.get_or_init(|| std::env::var_os("VICTORY_JOIN_CLAMP_BARRIERS").is_some_and(|v| v == "1"))
+ }
 diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
 index f3cb140..93a3d28 100644
 --- a/crates/victory-gpu/src/inplace.rs
@@ -8828,10 +8843,10 @@ index 719805d..2ccca57 100644
          let p = build(
 diff --git a/scripts/play-rx7600.ps1 b/scripts/play-rx7600.ps1
 new file mode 100644
-index 0000000..5b80ab8
+index 0000000..ebb6e49
 --- /dev/null
 +++ b/scripts/play-rx7600.ps1
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,112 @@
 +# play.ps1 with the settings of one small PC: Radeon RX 7600 (8 GB), Xeon E5-2680 v4
 +# (14 cores, 28 threads, all alike), 16 GB of RAM, Windows 10.
 +#   scripts\play-rx7600.ps1 -Exe <the title's executable> -Log
@@ -8920,6 +8935,16 @@ index 0000000..5b80ab8
 +    # copies a frame gone, about 100 fewer barriers, 72 MB of copy buffers (play-20261203-022057
 +    # against 022803, the same 22 fps). Pictures right in the bar, the cell and at the window (024831).
 +    VICTORY_ALIAS_CAST        = '1'
++    # The list of views, 64 MB for 128: it fits the 256 MB of the card the processor can write to without
++    # Resizable BAR, where the longer one lay in the PC's memory. 39.2 to 41.1 ms a frame in the first room in
++    # four runs for 43.8 the same evening (play-20261203-203307 to 211816, no frame generation). Another set of
++    # translations: -Shaders and -WarmAll make them. Pictures right in the diner, the cell and at the window
++    # (213939). On a card with Resizable BAR the longer one fits: leave this out there.
++    VICTORY_VIEW_HEAP         = 'small'
++    # Memory the game has not written for 2 s is made read-only and Windows is not asked about it until a write
++    # wakes it: 34.6 ms of the submit thread for 36.5, less in all 15 pairs of play-20261203-211816. Pictures
++    # right (213939).
++    VICTORY_ASK_SLEEP         = '1'
 +    # No light added by the stand-in for the traced indirect light (play.ps1 sets 0.8), only its
 +    # bounds on missed reflections, glass and haze. Swapped every 20 s through the prologue's
 +    # cutscene (play-20261202-005820): at 0.8 the rooms filled with a bright haze and lamp-lit

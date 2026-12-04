@@ -12,8 +12,8 @@ ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your
 for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
-frames a second. Now it renders about **22 frames a second** in the first room and 8 to 16 in the
-prologue's cutscene. FSR frame generation shows about double that, **up to 40**, with the HUD kept
+frames a second. Now it renders about **25 frames a second** in the first room (22 in release 0.1.1)
+and 8 to 16 in the prologue's cutscene. FSR frame generation shows about double that, **up to 40**, with the HUD kept
 out of the made frames. This repository is what got it there: one patch on top of a pinned
 ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
 failed too.
@@ -43,7 +43,7 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 |---|---|---|
 | Menus, with the keyboard | Works | Every run below starts through them |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right |
-| The first playable room | Works | About 22 frames a second rendered |
+| The first playable room | Works | About 25 frames a second rendered, 22 in release 0.1.1 |
 | FSR frame generation, FSR 3.1 and 4 | Works | Up to 40 frames a second shown |
 | Sound | Works | 97 to 100 % of real time in the cutscene |
 | Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
@@ -179,8 +179,8 @@ WelcomeToVice is now a reference here: it comes from the same family of forks an
 profile and the same amount of RAM. Which of its tricks are here, and which gave nothing, is in
 [RESEARCH.md](RESEARCH.md), section 9d.
 
-A frame here still takes a third more than 30 frames a second allow, on both sides at once: the
-thread that hands the game's work to the card needs 34 to 38 ms, and the card about 45. The card's
+A frame here still takes 6 ms more than 30 frames a second allow (39.5 for 33.3), on both sides at
+once: the thread that hands the game's work to the card needs about 35 ms, and the card 39. The card's
 time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 960x540 instead of
 1280x720 (44 % fewer pixels) the card's 51 ms of then came down to 46 only, so most of it does not
 follow the picture's size. In the prologue's cutscene the card waits for the processor instead, 20
@@ -431,12 +431,12 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   `VICTORY_VEHICLE_LOD_BIAS`, `VICTORY_WORLD_DIST_SCALE`, `detail.rs`, off; the places in the game
   were found by ToLIManl's VIctory-Hydra ecbd78be7, and that they must be held by itsachudknocklife's
   VIctory-xmem df5e808). No gain in the first room, which has little to cut. Not tried on a street.
-- **A list of views that fits** (`VICTORY_VIEW_HEAP=small`, `descriptor/host.rs`). The processor writes
+- **A list of views that fits** (`VICTORY_VIEW_HEAP=small`, on in the script, `descriptor/host.rs`). The processor writes
   the list of views, so the driver wants it in the part of the card's memory the processor can write,
   256 MB without Resizable BAR. A list of 128 MB did not fit there with the rest and lay in the PC's
   memory. Half as large it fits, and the frame is 3 to 4 ms shorter. It is another set of translations
   (`-Shaders`, then `-WarmAll`). The log says where each list lies.
-- **Memory that sleeps** (`VICTORY_ASK_SLEEP=1`, `watch/quiet.rs`). Memory the game has not written for
+- **Memory that sleeps** (`VICTORY_ASK_SLEEP=1`, on in the script, `watch/quiet.rs`). Memory the game has not written for
   2 seconds is made read-only and Windows is not asked about it until a write wakes it. Two tests write
   from four threads while it sleeps and wakes, and no write is lost.
 - **A lab for one frame** (`lab.rs`, `replay/`). ReVIctory's own replay of a recorded frame was repaired
@@ -501,7 +501,7 @@ compared at full size yet.
 
 ## Known problems
 
-- **About 22 frames a second rendered** in the first room and 8 to 16 in the prologue's cutscene,
+- **About 25 frames a second rendered** in the first room and 8 to 16 in the prologue's cutscene,
   not 30; up to 40 shown only with frame generation.
 - **The picture is below the consoles'.** It is the Series S profile at 1280x720, upscaled, and
   the title's ray-traced light has no structures to hit (see Light and air).
