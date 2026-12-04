@@ -54,7 +54,7 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | 30 frames a second rendered | Open | Not reached on this PC |
 | The open world and the story after the prologue | Not tested | The measurements stop at the first room |
 
-Each change to the layer's code comes with unit tests: 636 in the graphics part, 332 in the shader
+Each change to the layer's code comes with unit tests: 734 in the graphics part, 332 in the shader
 translator, 43 in the texture formats and 50 in the system part passed at the last commit that changed
 it (`cargo test`). Those that draw run on the RX 7600 itself.
 
@@ -123,6 +123,8 @@ Each row adds to the one above it. Every figure is from that run's own log, per 
 | A small copy that made the submit thread wait for the card is done on the card (play-20261202-220154, the measuring build) | 20.4 to 21.9 | 46 to 49 ms | 38 to 43 ms | 93 to 100 % |
 | Command lists share their memory, and spare memory is kept (play-20261202-224207, the measuring build) | **21.0 to 22.8** | **44 to 48 ms** | 34 to 38 ms | 93 to 100 % |
 | Textures seen through another format are read in place, not copied (play-20261203-022057, the measuring build; 22.1 in the same hour's run without it) | 21.9 to 22.5 | 44 to 46 ms | 36 to 38 ms | 93 to 100 % |
+| The list of views fits the part of the card the processor can write (play-20261203-204028 to 211816, the measuring build, no frame generation; 22.8 in the same evening's run without it) | **24.3 to 25.5** | **39.2 to 41.1 ms** | 36 to 37 ms | 98 to 99 % |
+| Memory the game leaves alone sleeps (swapped every 8 s inside play-20261203-211816) | 25.1, the card being the limit | 39.8 ms | **34.6 ms**, 36.5 without | 98 to 99 % |
 
 Two of the middle rows (152458 and 153918) are from a PC that was in other use for part of the day.
 The step "stays on the card" was also swapped on and off every 10 seconds in one run
@@ -214,6 +216,8 @@ Found from 2026-12-01 to 2026-12-03, each from the log or the pictures of a run.
 | Spare memory was thrown away every second and made again | 13,000 waits in a run, 26 s | 4,000 waits, 12 s |
 | Textures the game sees through two formats were copied from one to the other | 76 copies a frame, 671 barriers, 72 MB of the card | None, 565 to 581 barriers; every command timed, the card's frame went from 55.1 to 52.6 ms |
 | Straight bright and dark lines on the cell's window | In every picture | Gone, most likely with the BC7 fix |
+| Without Resizable BAR the list of views lies in the PC's memory, and the card reads every view over the bus: 1,000 ns for one view behind another, 170 ns on the card | 43.8 ms a frame | 39.2 to 41.1 ms with a list of 64 MB that fits (`VICTORY_VIEW_HEAP=small`) |
+| Windows is asked 110 times a frame which memory was written, over 840 MB, and most of it never changes | Submit thread 36.5 ms | 34.6 ms, when quiet memory sleeps (`VICTORY_ASK_SLEEP=1`) |
 
 Packing and the game's memory on the card go together: one makes the room, the other fills it. With
 the game's memory read in place the card is the limit in the cell: 93 to 100 % busy, while the submit
@@ -310,7 +314,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Sixty-three files of ReVIctory changed or added, 3,428 lines added and 606 taken out, with
+Sixty-eight files of ReVIctory changed or added, 4,957 lines added and 646 taken out, with
 ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
@@ -427,6 +431,18 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   `VICTORY_VEHICLE_LOD_BIAS`, `VICTORY_WORLD_DIST_SCALE`, `detail.rs`, off; the places in the game
   were found by ToLIManl's VIctory-Hydra ecbd78be7, and that they must be held by itsachudknocklife's
   VIctory-xmem df5e808). No gain in the first room, which has little to cut. Not tried on a street.
+- **A list of views that fits** (`VICTORY_VIEW_HEAP=small`, `descriptor/host.rs`). The processor writes
+  the list of views, so the driver wants it in the part of the card's memory the processor can write,
+  256 MB without Resizable BAR. A list of 128 MB did not fit there with the rest and lay in the PC's
+  memory. Half as large it fits, and the frame is 3 to 4 ms shorter. It is another set of translations
+  (`-Shaders`, then `-WarmAll`). The log says where each list lies.
+- **Memory that sleeps** (`VICTORY_ASK_SLEEP=1`, `watch/quiet.rs`). Memory the game has not written for
+  2 seconds is made read-only and Windows is not asked about it until a write wakes it. Two tests write
+  from four threads while it sleeps and wakes, and no write is lost.
+- **A lab for one frame** (`lab.rs`, `replay/`). ReVIctory's own replay of a recorded frame was repaired
+  for an 8 GB card, and small test programs measure what one kind of work costs.
+- **The clean-up of idle textures has a thread of its own** (`host.rs`). It held up the thread that gives
+  back places in the list of views, and 51 to 295 tables a frame found none.
 - **More in the log**: how much of the submit thread's time is presenting, and profiles of the
   processor's threads with function names.
 - **An early start for the copies the card will read** (`VICTORY_SUBMIT_PREP=pre`, `host/prep.rs`,

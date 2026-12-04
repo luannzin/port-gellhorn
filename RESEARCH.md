@@ -1230,6 +1230,117 @@ it has run. Checked here: ReVIctory's 54671d1, which the base has, declares such
 (`VICTORY_INPLACE_TELL`, on), so readers on the CPU are held off until the card has run them. That project does not have
 this commit's change. Nothing to fix here. This was read in the code; no run was made for it.
 
+### A lab for one frame: what the card's 36.6 ms are made of (2026-12-03, evening)
+
+ReVIctory can record one frame of the game and play it again without the game (`base\docs\replay.md`). Here that is a
+lab: one change at a time on the same frame, and the same test twice differs by about 0.15 ms. The frame is from the
+first room, Series S, frame generation off. Two things had to be repaired first:
+
+- The recorder mixed up buffers whose addresses Windows used a second time. Upstream repaired the same thing that day
+  in its own way (b86df54, 7b1244d).
+- The player made 16 copies of the list of views, and 14 of them lay in the PC's memory, which the card reads slowly.
+  `VICTORY_REPLAY_ONE_HEAP=1` now plays with one list on the card, and the processor writes the changed entries between
+  submissions, as in the game. **Numbers from before this repair (37 to 38.9 ms) are with slow lists.** They compare
+  with each other, not with the new ones.
+
+The frame takes 36.6 ms of the card, and the card is the limit in the game too (96 to 99 % busy).
+
+**The list of views (found here, not read anywhere).** Without Resizable BAR the processor reaches only 256 MB of the
+card's memory, and the list of views has to lie there because the processor writes it. At 128 MB the driver puts it in
+the PC's memory instead. A program of our own (`lab_small_commands`) measured what that costs: one view read behind
+another takes 1,000 ns there and 170 ns on the card. `VICTORY_VIEW_HEAP=small` makes the list 64 MB, and it fits.
+
+| | Normal list | Small list |
+|---|---|---|
+| The lab's frame | 38.5 ms | 36.6 ms |
+| Where it lies, as measured at start | The PC's memory | The card's memory |
+
+In the game, the same evening and the same room: 43.8 ms a frame with the normal list (run 203307), and with the small
+one 40.2, 41.1, 39.2 and 39.8 ms (204028, 205803, 210523, 211816). A run differs from the next by 1 ms and the evening
+drifts by 2 to 3, so the lab's number is the better one.
+
+The small list first lost tables. It has 262,144 places for tables that are made afresh, and in about 8 of 60 log lines
+51 to 295 tables a frame found no place. Two causes:
+
+- The game's own list has 1,245,184 entries, and the small one has room for 786,432 of them. An earlier note here said
+  that the game uses 720,000. That is wrong. A count by position (run 205803) shows tables read from entry 327,680 up to
+  the end, the last 13 parts of 65,536 entries in turn. What lies past the cut is made afresh: 8,400 tables and 44,000
+  places a frame, for 5,000 and 19,500 with the normal list.
+- The places were given back late. One thread gives them back, and the same thread ran a clean-up that takes long. With
+  the clean-up on a thread of its own, no table was lost in the whole run, and 100,000 to 118,000 places were held
+  instead of 160,000 to 260,000.
+
+**Where the waits are.** A frame has 1,009 waits for the card's own work. Every wait for a shader costs about 7 us, some
+7 ms together. A wait of the game's own is often split from a wait of the layer's that comes right behind it.
+
+| Waits a frame | What they are |
+|---|---|
+| 381 | Changes of state alone. 145 of them belong to the layer's limit on the arguments of indirect calls |
+| 363 | The game's own groups, 146 of them with changes of state |
+| 120 | Game groups with changes of state and waits for written buffers |
+| 97 | Changes of state and waits for every written buffer |
+| 27 | A wait for every written buffer alone |
+
+Leaving out those 145 in the lab takes 0.75 to 1.4 ms off the frame (the arguments are then a frame old, so it is a
+measure and not a change to ship). Upstream tried to leave out such a limit's dispatch and its wait, and water tiles
+became stale on an RX 9070 XT. The dispatch alone is still to try.
+
+**Ceilings**: what would be gained at most if a thing cost nothing, from the lab. Some overlap, so they do not add up.
+
+| What | At most |
+|---|---|
+| The game's memory on the card instead of read over the bus | 4.6 ms (written blocks 0.9, blocks only read 1.25, the 174 MB block 1.3) |
+| A second queue for compute | 4.2 ms |
+| The limit on arguments of indirect calls | 2.6 ms, of which its waits 0.75 to 1.4 |
+| Joins between the game's submissions | 0.8 to 3 ms |
+| Upload buffers on the card | 1.5 ms |
+| The old multiply rule (zero times anything is zero) | 0.7 ms |
+| The 32 MB table of strides on the card | Nothing (0.3 or less) |
+
+**The other side: the submit thread.** It works about 39 ms a frame, so it has to lose 5 to 6 for 30 frames a second.
+About 31 ms of other threads' work stands in one lock of Windows, the one for a program's own memory:
+
+| A frame | How often | Time, all threads |
+|---|---|---|
+| Asking Windows which memory was written | 110 times, 843 MB, plus 94 askings that Windows refuses | 16.4 ms |
+| Making memory read-only to see the next write | 232 blocks | 8.7 ms |
+| The faults of those writes | 235 to 242 | 9.2 to 13.3 ms |
+
+Measured apart from the game (`lab_write_watch`, 834 MB in 110 askings): nothing written 2.2 ms on an idle PC and 4.3 to
+4.5 with 26 threads busy. 621 written pages far apart cost 8.1 to 8.4 ms, the same pages together 4.7 to 5.0. So an
+asking costs about 5 us for every MB, and about 30 us more if it finds a page, because all processors have to be told.
+
+**Memory that sleeps (our own idea).** Most of what is asked about never changes. Counted in run 205803, if memory that
+was quiet for 2 seconds were made read-only and not asked about again until a write wakes it: of 112 askings and 843 MB
+a frame, 51 askings and 750 MB would be left out, and 0.00 to 0.03 MiB a frame would wake. Built as
+`VICTORY_ASK_SLEEP` (`watch/quiet.rs`) and swapped every 8 s in the first room (run 211816, 15 pairs):
+
+| A frame | Without | With |
+|---|---|---|
+| The frame | 39.8 ms | 39.8 ms: the card is the limit |
+| The submit thread works | 36.5 ms | 34.6 ms, less in all 15 pairs (1.0 to 3.3) |
+| Of that, planning what to refresh | 6.8 ms | 5.5 ms |
+| Of that, asking | 8.9 ms | 8.6 ms |
+| Not asked | | 29 askings and 590 MB, almost nothing wakes |
+
+So a megabyte less asked is worth much less in the game than the 5 us measured apart from it, and the larger gain is in
+the planning, which no longer looks at what sleeps.
+
+**The faults.** A book of every fault (run 205803, 120 frames): 250 to 265 faults a frame, and 190 to 204 of them are in
+216 to 235 blocks of 64 KB that fault in at least every second frame. Opening the neighbours of a block that faults does
+not pay: 2 blocks at a time saves 53 faults and opens 150 to 170 for nothing. Leaving a block open that faulted in both
+of the last two frames does: right 111 to 122 times a frame, wrong 18 to 20 times. `VICTORY_GUARD_HOT` does something
+like it, by time. Swapped every 8 s (run 212536, `=200`, 15 pairs) it cuts the faults from 242 to 148 a frame, and the
+submit thread works 0.7 ms **more**: a block left open has to be asked about and compared. The faults are paid by the
+game's own threads, which have room, and the submit thread has none. So fewer faults are not a goal for themselves.
+
+**Several switches in one run.** `VICTORY_AB=6,A,B,C` goes through all combinations of three switches, and each
+switch's own part is read out of all of them. Within a run, pairs differ from each other by 0.1 to 0.3 ms in the frame,
+where two runs differ by 1 ms or more. So a gain of 0.2 ms can be seen, and one start of the game measures several things.
+
+**A dear dispatch that reads over the bus.** `CS_ScreenProbes_ActivateRays` is one dispatch of 920 groups and takes
+1.5 ms. Its result, a list of 44 KB, and some of what it reads lie in the PC's memory, read in place.
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
@@ -1253,6 +1364,14 @@ each has a place where it may gain.
 | `VICTORY_GUARD_HOT=60` with card buffers from 64 KB, 1 GB of them | Together 19.9 and 21.5 frames a second (runs 030407, the PC busy, and 031727) for 22.0 without (031047) | Alone, `VICTORY_GUARD_HOT=60` cut the page faults from 245 to 185 a frame: worth a run without the buffers |
 | Copies into textures seen through other formats (`VICTORY_PLACED_COPIED`, VIctory-xmem 914276d6, 685 lines) | Read, not tried: the print on the prison suit is there without it | Prints, tattoos or jersey numbers are missing somewhere |
 | Unchanged 256-byte blocks not copied again (MiniVI 383) | Read, not ported: with `VICTORY_INPLACE=2` the copies it filters are 2.7 to 3.1 MB a frame in the cell (022057), 3.1 to 3.6 ms over all threads | A place where "title buffers in the PC's memory" or "windows outside buffers" in the log copy much more, or a run without `VICTORY_INPLACE` |
+| `VICTORY_CARD_BUFFERS_MIN_KB=64` alone, with the small list | 42.6 ms for 42.0 and 42.6 without (2026-12-03): the same frame, but about 3 ms moved from the card to the submit thread | The card is the limit and the submit thread has room |
+| The table of strides on the card | 38.48 and 38.53 for 38.48 and 39.19 ms in the lab: nothing | Shaders that read many strides take long, in another place |
+| The game's copies done where they stand (upstream 1ee967b8) | Not ported: 0 to 0.5 such copies a frame in the first room | "copies at their place" in the log is more than a few |
+| Every dispatch timed in the game (`VICTORY_RT_STAMPS=all`) | Built, and its own cost is larger than what it looks for. Taken out again | A pass takes long in one call |
+| No wait between joined parts of a submission where the game has none (`VICTORY_JOIN_DRY`, ReVIctory b90eeea) | Built and swapped every 8 s in the first room (run 210523, 13 pairs): 7.6 waits a frame left out, 39.2 ms a frame with and without. Taken out again, so that nothing waits less than it should for no gain | A place where the card stands still at those waits, or a newer engine, which has it |
+| `VICTORY_GUARD_HOT=200` | Swapped every 8 s in the first room (run 212536): 94 faults a frame fewer, the submit thread 0.7 ms slower, the frame 0.3 ms slower | The game's own threads are the limit, for example in a crowd |
+| Opening the neighbours of a block that faults | Counted, not built: for every 53 faults saved, 150 to 170 blocks opened for nothing | The game writes its memory in long runs |
+| `VICTORY_CARD_INDEX` ([pull request 2](https://github.com/luannzin/port-gellhorn/pull/2)) | Its code speeds up a search that runs 0 times a frame in the first room (counted in run 205803) | The counter "ranges compared at most (card_before)" is not 0, for example in the city |
 | Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
 ## 10. Sources

@@ -829,10 +829,22 @@ index 7e2e39b..757e970 100644
  
  /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size.
 diff --git a/crates/victory-gpu/src/copystat.rs b/crates/victory-gpu/src/copystat.rs
-index f2765af..2486986 100644
+index f2765af..ad04dd9 100644
 --- a/crates/victory-gpu/src/copystat.rs
 +++ b/crates/victory-gpu/src/copystat.rs
-@@ -494,10 +494,12 @@ fn own_realloc(old_size: usize, new_size: usize) {
+@@ -54,6 +54,11 @@ pub(crate) enum C {
+     DynamicAsked,
+     DynamicRefused,
+     DynamicNs,
++    /// The slots of those tables.
++    DynamicSlots,
++    /// Declared ranges times looked-at ones (`Host::card_before` compares
++    /// them, at most these).
++    CardCompares,
+     /// Marker texts for device-removed data (`HostList::note`).
+     NoteNs,
+     /// Ranges given to shaders (steps), their snapshots, and the bytes
+@@ -494,10 +499,12 @@ fn own_realloc(old_size: usize, new_size: usize) {
  /// none) and its bytes. The memory map lists the process's big allocations
  /// by size without saying whose they are (run 65: one of 544 MB, one of
  /// 401 MB, two of 174 MB, two of 115 MB); the sizes here say which of them
@@ -849,7 +861,7 @@ index f2765af..2486986 100644
  
  /// A block of [`BIG`] bytes or more was made at `at`, or released there.
  fn big(at: *mut u8, size: usize, made: bool) {
-@@ -522,7 +524,11 @@ fn big(at: *mut u8, size: usize, made: bool) {
+@@ -522,7 +529,11 @@ fn big(at: *mut u8, size: usize, made: bool) {
  fn big_blocks() -> String {
      let mut sizes: Vec<u64> = BIG_BYTES.iter().map(|b| b.load(Relaxed)).filter(|&b| b != 0).collect();
      sizes.sort_unstable_by(|a, b| b.cmp(a));
@@ -862,7 +874,7 @@ index f2765af..2486986 100644
      if text.is_empty() { "none".into() } else { text.join(", ") }
  }
  
-@@ -982,7 +988,7 @@ fn commit_parts(private: u64, local: u64, shared: u64, named: [u64; 2], allocato
+@@ -982,7 +993,7 @@ fn commit_parts(private: u64, local: u64, shared: u64, named: [u64; 2], allocato
  fn log_commit(private: u64, card: [u64; 4], windows: u64) {
      use std::sync::atomic::Ordering::Relaxed;
      let mb = |v: u64| v as f64 / (1 << 20) as f64;
@@ -871,7 +883,7 @@ index f2765af..2486986 100644
      let own_preludes = crate::host::OWN_PRELUDES.load(Relaxed);
      let pooled = crate::host::preludes::counts();
      let named = if crate::ledger::on() { crate::ledger::totals() } else { [0, 0] };
-@@ -992,7 +998,7 @@ fn log_commit(private: u64, card: [u64; 4], windows: u64) {
+@@ -992,7 +1003,7 @@ fn log_commit(private: u64, card: [u64; 4], windows: u64) {
          "memory, what the commit holds: {:.0} MB private = the card's own memory in use {:.0} MB (it counts against \
           the commit too) + the PC's memory the card uses {:.0} MB + the rest {:.0} MB; of the card's own, the ledger \
           names {:.0} MB; of the PC's, the ledger names {:.0} MB (windows of title memory {:.0} MB among them), command \
@@ -880,7 +892,7 @@ index f2765af..2486986 100644
           pooled for preludes, with {} lists kept, of {} allocators and {} lists made; VICTORY_PRELUDE_POOL), and \
           {:.0} MB is not named; of the \
           rest our own allocations are {:.0} MB (the title's heaps and the driver's own are the others: the memory map \
-@@ -1224,7 +1230,7 @@ fn log_memory() {
+@@ -1224,7 +1235,7 @@ fn log_memory() {
           lists were made; twins of depth textures: {:.0} MB; host copies of \
           placed textures whose title memory is not mapped any more (estimate): {:.0} MB, of \
           them still shown by a descriptor slot {:.0} MB; the pipeline library's mapped file \
@@ -889,6 +901,25 @@ index f2765af..2486986 100644
          views[6],
          views[7],
          views[3],
+@@ -1542,7 +1553,7 @@ pub(crate) fn log(frames: f64) {
+     tracing::info!(
+         "recording per frame ({frames:.0} frames): {:.0} list calls {:.1} ms (all recording \
+          threads); {:.1} ms waiting for pipelines; dynamic slots: {:.0} tables asked, {:.0} \
+-         refused, {:.1} ms searching; notes {:.1} ms; shader-written ranges: {:.0} steps in \
++         refused, {:.1} ms searching, {:.0} slots asked, {} held at most; {:.0} ranges compared at most (card_before); notes {:.1} ms; shader-written ranges: {:.0} steps in \
+          {:.1} submissions, snapshots {:.1} ms, {:.1} MB compared back; sparse reads {:.1} ms; \
+          guards {:.1} ms; {:.1} MB copied whole (memory not watched); {:.1} frame waits \
+          sleeping {:.1} ms (all threads); ranges of shaders that cannot store to buffers: \
+@@ -1553,6 +1564,9 @@ pub(crate) fn log(frames: f64) {
+         c[C::DynamicAsked as usize],
+         c[C::DynamicRefused as usize],
+         c[C::DynamicNs as usize] / 1e6,
++        c[C::DynamicSlots as usize],
++        crate::descriptor::host::DYNAMIC_HELD.swap(0, std::sync::atomic::Ordering::Relaxed),
++        c[C::CardCompares as usize],
+         c[C::NoteNs as usize] / 1e6,
+         c[C::GpuWrites as usize],
+         c[C::BackSubmissions as usize],
 diff --git a/crates/victory-gpu/src/cores.rs b/crates/victory-gpu/src/cores.rs
 index f90970b..94e16a4 100644
 --- a/crates/victory-gpu/src/cores.rs
@@ -935,10 +966,126 @@ index f90970b..94e16a4 100644
  
  /// Whether the title's threads run on any processor (`VICTORY_TITLE_FREE=1`;
 diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
-index 45fea35..bcef9bb 100644
+index 45fea35..4d7074c 100644
 --- a/crates/victory-gpu/src/descriptor/host.rs
 +++ b/crates/victory-gpu/src/descriptor/host.rs
-@@ -6947,7 +6947,14 @@ fn make_twinned(
+@@ -2824,6 +2824,39 @@ pub(crate) fn near_heaps(va: u64) -> String {
+     text
+ }
+ 
++/// The CPU addresses host heaps start at, samplers' or not ([`heaps_place`]).
++static CPU_STARTS: Mutex<Vec<(usize, bool)>> = Mutex::new(Vec::new());
++
++/// Where the heap at CPU address `start` lies, from the time the CPU takes to
++/// read 512 bytes of it: some 15 us over the bus from the card's memory, under
++/// 5 from the PC's, where the driver puts a heap that finds no room in the
++/// part of the card's memory the CPU can write (`crate::lab`: the card then
++/// takes 950 ns for a view in it, not 150).
++pub(crate) fn heap_place(start: usize) -> String {
++    let mut bytes = [0u8; 512];
++    // The least of five: a thread may lose its core in one.
++    let least = (0..5)
++        .filter_map(|_| {
++            let reading = std::time::Instant::now();
++            crate::host::read_into(start as *const u8, &mut bytes).then(|| reading.elapsed())
++        })
++        .min();
++    let Some(least) = least else {
++        return "not read".to_owned();
++    };
++    let us = least.as_secs_f64() * 1e6;
++    let place = if us > 9.0 { "the card's memory" } else { "the PC's memory (slow)" };
++    format!("512 bytes in {us:.1} us, {place}")
++}
++
++/// [`heap_place`] of every host heap.
++pub(crate) fn heaps_place() -> String {
++    let starts = CPU_STARTS.lock().unwrap_or_else(|e| e.into_inner());
++    let all: Vec<String> =
++        starts.iter().map(|&(start, sampler)| format!("{} {start:#x}: {}", if sampler { "samplers" } else { "views" }, heap_place(start))).collect();
++    all.join("; ")
++}
++
+ /// The host's limit for shader-visible view heaps on resource binding
+ /// tiers 1 and 2; tier 3 hardware may take more.
+ const PORTABLE_VIEWS: u32 = 1_000_000;
+@@ -2836,7 +2869,20 @@ const UNCAPPED_VIEWS: u32 = 1 << 21;
+ 
+ /// Where the raw twins of the title's slots start in a heap that has them
+ /// ([`raw_twins`]): past every slot a title's heap and the dynamic ones take.
+-const RAW_TWINS: u32 = 1 << 21;
++///
++/// `VICTORY_VIEW_HEAP=small`: half of that, the whole heap 64 MB for 128. The
++/// host writes view heaps, so the driver wants them in the part of the card's
++/// memory the host can write, 256 MB without Resizable BAR: on an RX 7600
++/// there, no heap above 64 MB lay in it, and one view read behind another took
++/// 1,000 ns in those, 170 ns in smaller ones (`crate::lab`). The title's slots
++/// past 786,431 are left out then: the retail game's tables lie in 327,680 to
++/// 1,245,183, the last 459,000 in turn, so half of those are made afresh
++/// (8,400 tables a frame for 5,000, at most 120,000 dynamic slots held).
++fn raw_twins_start() -> u32 {
++    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let small = *SMALL.get_or_init(|| std::env::var("VICTORY_VIEW_HEAP").is_ok_and(|v| v.trim() == "small"));
++    if small { 1 << 20 } else { 1 << 21 }
++}
+ 
+ /// Whether view heaps keep a raw twin of every buffer view of the title's
+ /// slots, which shaders read that pick buffers by an index they compute
+@@ -2878,13 +2924,14 @@ pub(crate) fn probe_view_limit() {
+             };
+             made.is_ok()
+         };
+-        let twins = raw_twins() && fits(2 * RAW_TWINS);
++        let start = raw_twins_start();
++        let twins = raw_twins() && fits(2 * start);
+         if twins {
+-            victory_shader::emit::set_raw_views(RAW_TWINS);
++            victory_shader::emit::set_raw_views(start);
+         }
+         // (The twins lie past the null slot.)
+         let views = if twins {
+-            RAW_TWINS
++            start
+         } else if fits(UNCAPPED_VIEWS) {
+             UNCAPPED_VIEWS
+         } else {
+@@ -3026,6 +3073,8 @@ impl HostHeap {
+             )
+         };
+         tracing::debug!(count, sampler, "host descriptor heap");
++        CPU_STARTS.lock().unwrap_or_else(|e| e.into_inner()).push((cpu, sampler));
++        tracing::info!("host heaps made: {}", heaps_place());
+         // For the policy's "rest" (`crate::vram::tick`): a view heap is made
+         // for 2^21 slots, twice that with raw twins, whatever the title's
+         // count; the driver keeps shader-visible heaps in the card's memory.
+@@ -3211,6 +3260,11 @@ fn lane() -> usize {
+     crate::list::thin::lane().min(LANES - 1)
+ }
+ 
++/// The most dynamic slots taken at one time since the last line
++/// (`copystat`), whole chunks of a lane counted whole.
++#[cfg(feature = "diagnostics")]
++pub(crate) static DYNAMIC_HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
+ /// Dynamic slots a translating thread takes at a time ([`HostHeap::dynamic_chunked`]).
+ const CHUNK: u32 = 1024;
+ 
+@@ -3308,7 +3362,13 @@ impl HostHeap {
+         #[cfg(feature = "diagnostics")]
+         let started = std::time::Instant::now();
+         #[cfg(feature = "diagnostics")]
+-        crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
++        {
++            use crate::copystat::{C, add};
++            add(C::DynamicAsked, 1);
++            add(C::DynamicSlots, u64::from(n));
++            let held = self.dynamic - self.free.load(std::sync::atomic::Ordering::Relaxed).min(self.dynamic);
++            DYNAMIC_HELD.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
++        }
+         let lane = lane();
+         if lane > 0
+             && n <= CHUNK / 4
+@@ -6947,7 +7007,14 @@ fn make_twinned(
                      }
                  }
                  let mut desc = desc.as_ref().map(srv_desc);
@@ -1154,7 +1301,7 @@ index e381c9c..05f51a2 100644
          once!(info, picture = ?size, buffer = ?buffer, "FidelityFX frame generation: the HUD-less picture (taken before the title's UI composite) goes with the generated frames; the title's UI is kept out of interpolation");
          Resource {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index bddd385..ba01216 100644
+index bddd385..4e1f945 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -677,7 +677,9 @@ fn sweep() {
@@ -1168,7 +1315,35 @@ index bddd385..ba01216 100644
          trim_spare_chunks();
      }
      // Under the commit floor (`crate::commit`): the spare things this module
-@@ -1594,8 +1596,7 @@ fn trim_batch_buffers() {
+@@ -702,7 +704,7 @@ fn sweep() {
+     crate::pool::room(memory);
+     crate::vram::tick(memory);
+     crate::pipeline::trim_library();
+-    // On `victory-later` (`VICTORY_SWEEP_ASIDE`, on; `0`: here): over the
++    // On a thread of its own (`VICTORY_SWEEP_ASIDE`, on; `0`: here): over the
+     // policy's line every sweep went through every idle texture and its
+     // pool block, a tenth of the submitting thread's time in a profile
+     // while streaming. Each takes only what no list and no slot holds, as
+@@ -717,10 +719,16 @@ fn sweep() {
+     };
+     if crate::toggled!("VICTORY_SWEEP_ASIDE") {
+         if !SWEEPING.swap(true, Ordering::AcqRel) {
+-            later(move || {
++            let sweep = move || {
+                 go();
+                 SWEEPING.store(false, Ordering::Release);
+-            });
++            };
++            // Not on `victory-later`: lists' slots wait there to be given back,
++            // and ran out behind a long sweep. (No thread to be had: the next
++            // second's sweep tries again.)
++            if std::thread::Builder::new().name("victory-sweep".into()).spawn(sweep).is_err() {
++                SWEEPING.store(false, Ordering::Release);
++            }
+         }
+     } else {
+         go();
+@@ -1594,8 +1602,7 @@ fn trim_batch_buffers() {
  
  /// A host command list and its allocator, always used together.
  pub(crate) struct HostList {
@@ -1178,7 +1353,7 @@ index bddd385..ba01216 100644
      pub(crate) list: rec::Rec,
      /// Work for submission time, in recorded order.
      deferred: Mutex<Deferred>,
-@@ -1712,10 +1713,7 @@ const STAMPS: u32 = 4096;
+@@ -1712,10 +1719,7 @@ const STAMPS: u32 = 4096;
  #[cfg(feature = "diagnostics")]
  type Note = (String, Option<(u64, u64)>);
  
@@ -1190,7 +1365,7 @@ index bddd385..ba01216 100644
  
  /// What a list does with a depth texture that has a colour twin
  /// ([`crate::resource::Twin`]). Lists are recorded on many threads and run
-@@ -2344,8 +2342,9 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
+@@ -2344,8 +2348,9 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
  /// lists put a few constants or a rectangle's corners there, and every
  /// list that did took 4 MiB of the PC's memory for it.
  const SCRATCH_FIRST: u64 = 256 << 10;
@@ -1202,7 +1377,7 @@ index bddd385..ba01216 100644
  /// The same with [`keep_freed`].
  const SPARE_KEPT: u64 = 1 << 30;
  
-@@ -2452,8 +2451,8 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
+@@ -2452,8 +2457,8 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
      drop(freed);
  }
  
@@ -1213,7 +1388,7 @@ index bddd385..ba01216 100644
  fn trim_spare_chunks() {
      let freed: Vec<(Chunk, u64)> = {
          let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-@@ -2706,6 +2705,15 @@ struct CardPlan {
+@@ -2706,6 +2711,15 @@ struct CardPlan {
      /// With [`relay`]: the number of the send to copies in the card's memory
      /// that the submission ran behind ([`QUEUE_ORDER`]).
      sent_as: u64,
@@ -1229,7 +1404,7 @@ index bddd385..ba01216 100644
      /// With [`upcheck`]: the look at what it sent up.
      looks: Option<upcheck::Looks>,
      /// With [`send`]: the memory its sends come from.
-@@ -2714,6 +2722,10 @@ struct CardPlan {
+@@ -2714,6 +2728,10 @@ struct CardPlan {
      up: Option<upq::Slot>,
  }
  
@@ -1240,7 +1415,7 @@ index bddd385..ba01216 100644
  /// One piece of submission-time work, in recorded order.
  enum Step {
      /// A copy into title memory (destination, source, bytes): the title's
-@@ -2798,6 +2810,10 @@ struct Deferred {
+@@ -2798,6 +2816,10 @@ struct Deferred {
      /// Whether the indirect-work budget is zeroed for this recording (a
      /// step on the CPU, or in the list for the card's copy).
      budget_zeroed: bool,
@@ -1251,7 +1426,7 @@ index bddd385..ba01216 100644
      /// The indirect scratch buffer (`HostList::indirect_args`, by its
      /// interface pointer) that a clamp in this recording left readable as
      /// indirect arguments; 0 if none. It stays readable until the next
-@@ -2878,6 +2894,7 @@ impl Deferred {
+@@ -2878,6 +2900,7 @@ impl Deferred {
          self.back_wanted.clear();
          self.texture_backs.clear();
          self.budget_zeroed = false;
@@ -1259,7 +1434,7 @@ index bddd385..ba01216 100644
          self.indirect_readable = 0;
      }
  }
-@@ -3071,6 +3088,17 @@ fn relay_copy() -> bool {
+@@ -3071,6 +3094,17 @@ fn relay_copy() -> bool {
      *ON.get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY").is_some_and(|v| v == "1"))
  }
  
@@ -1277,7 +1452,7 @@ index bddd385..ba01216 100644
  /// Told when something joins [`LINE`], for the thread that lands flights
  /// ([`relay`]); [`LINE_MOVED`] stays the word for the thread that looks at
  /// what queues hold.
-@@ -3190,6 +3218,29 @@ fn late_writes() -> bool {
+@@ -3190,6 +3224,29 @@ fn late_writes() -> bool {
  /// (address, end).
  type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
  
@@ -1307,7 +1482,7 @@ index bddd385..ba01216 100644
  /// What [`Host::submit`] hands back for a submission it sent and did not
  /// wait for.
  struct Sent {
-@@ -3383,6 +3434,8 @@ fn acquire_flight_guards(
+@@ -3383,6 +3440,8 @@ fn acquire_flight_guards(
      if !prep::wanted() {
          return Vec::new();
      }
@@ -1316,7 +1491,7 @@ index bddd385..ba01216 100644
      let mut seen: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>> = Default::default();
      let mut guards = Vec::new();
      if let Some(whole) = whole {
-@@ -4483,6 +4536,7 @@ fn late_line(frames: f64) {
+@@ -4483,6 +4542,7 @@ fn late_line(frames: f64) {
          );
      }
      early::log(frames);
@@ -1324,7 +1499,7 @@ index bddd385..ba01216 100644
      card_steps::log(frames);
      crate::port::log(frames);
      crate::port_cbv::log(frames);
-@@ -4962,13 +5016,11 @@ impl Host {
+@@ -4962,13 +5022,11 @@ impl Host {
      fn make_list(&self) -> windows::core::Result<HostList> {
          // SAFETY: plain object creation.
          unsafe {
@@ -1340,7 +1515,7 @@ index bddd385..ba01216 100644
                  None,
              )?;
              let prelude = OnceLock::new();
-@@ -5008,8 +5060,7 @@ impl Host {
+@@ -5008,8 +5066,7 @@ impl Host {
                  hudless: std::sync::atomic::AtomicBool::new(false),
                  prepared: std::sync::atomic::AtomicU64::new(0),
                  prep: Mutex::new(None),
@@ -1350,13 +1525,15 @@ index bddd385..ba01216 100644
                  deferred: Mutex::default(),
                  scratch: Mutex::default(),
                  states: Mutex::default(),
-@@ -5175,10 +5226,14 @@ impl Host {
+@@ -5175,10 +5232,16 @@ impl Host {
          }
          // The ranges this submission's shaders may write, per copy.
          let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
 -        let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
 +        let mut declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
 +        declared.retain(|(shadow, _)| !card_keeps(shadow));
++        #[cfg(feature = "diagnostics")]
++        crate::copystat::add(crate::copystat::C::CardCompares, (declared.len() * picked.looked.len()) as u64);
          // (Of a copy with a declared range here, that says it.)
 -        let looked: Vec<&crate::picked::Range> =
 -            picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).collect();
@@ -1368,7 +1545,7 @@ index bddd385..ba01216 100644
          // With the relay: the order of the queue is held from here until
          // what is taken is on the queue, and the taking is numbered.
          let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
-@@ -5197,6 +5252,12 @@ impl Host {
+@@ -5197,6 +5260,12 @@ impl Host {
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
          let work = work.as_mut()?;
@@ -1381,7 +1558,7 @@ index bddd385..ba01216 100644
          // A copy whose shader writes are declared for the first time gets
          // its bytes from before, whole.
          let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
-@@ -5213,33 +5274,32 @@ impl Host {
+@@ -5213,33 +5282,32 @@ impl Host {
              }
          }
          let mut used: Vec<(bool, Prelude)> = Vec::new();
@@ -1430,7 +1607,7 @@ index bddd385..ba01216 100644
                      }
                      // Every copy first, then one barrier call, then every
                      // pass: a wait between each copy and its pass had the
-@@ -5252,10 +5312,10 @@ impl Host {
+@@ -5252,10 +5320,10 @@ impl Host {
                          // the copy queue; the sends come from there.
                          if looks.is_none() && upq::on() {
                              let (memory, used) = own.source();
@@ -1443,7 +1620,7 @@ index bddd385..ba01216 100644
                      }
                      // With `upq`: the PC's bytes come into a buffer of ours
                      // on the copy queue, and this list copies them from
-@@ -5273,7 +5333,7 @@ impl Host {
+@@ -5273,7 +5341,7 @@ impl Host {
                                  }
                              }
                          }
@@ -1452,7 +1629,7 @@ index bddd385..ba01216 100644
                              let (card, offset, _, bytes) = ranges[i];
                              list.CopyBufferRegion(card, card_offsets[i] + offset, bounce, at, bytes);
                          });
-@@ -5310,9 +5370,9 @@ impl Host {
+@@ -5310,9 +5378,9 @@ impl Host {
                      if !sent.is_empty() {
                          list.ResourceBarrier(&sent);
                      }
@@ -1465,7 +1642,7 @@ index bddd385..ba01216 100644
                      for (shadow, ranges) in &dirty {
                          let (Some((_, Some(before), _)), size) = (shadow.card_sides(), shadow.card_hash_size()) else {
                              continue;
-@@ -5349,26 +5409,37 @@ impl Host {
+@@ -5349,26 +5417,37 @@ impl Host {
                          }
                      }
                      list.Close()?;
@@ -1513,7 +1690,7 @@ index bddd385..ba01216 100644
          };
          // Each byte once, as the copy-back joins the declared ranges. The
          // results go behind those of plans still in the air.
-@@ -5486,13 +5557,14 @@ impl Host {
+@@ -5486,13 +5565,14 @@ impl Host {
      /// when nothing of ours is on the card, so the compare's results start
      /// from the beginning again.
      fn card_done(&self, plan: CardPlan) {
@@ -1531,7 +1708,7 @@ index bddd385..ba01216 100644
              upq::give_back(slot);
          }
          let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
-@@ -6828,6 +6900,8 @@ impl Host {
+@@ -6828,6 +6908,8 @@ impl Host {
              batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
          }
          stage.next("submit: the lists' steps");
@@ -1540,7 +1717,7 @@ index bddd385..ba01216 100644
          let valid_fills = turn_prep.as_ref().map(|tp| &tp.valid_fills);
          #[cfg_attr(not(feature = "diagnostics"), allow(clippy::unused_enumerate_index))]
          for (_run, list) in runs.iter().enumerate() {
-@@ -6835,13 +6909,13 @@ impl Host {
+@@ -6835,13 +6917,13 @@ impl Host {
              firsts.push(lists.len());
              #[cfg(feature = "diagnostics")]
              let preluding = std::time::Instant::now();
@@ -1556,7 +1733,7 @@ index bddd385..ba01216 100644
              }
              #[cfg(feature = "diagnostics")]
              marks.push((
-@@ -6851,7 +6925,7 @@ impl Host {
+@@ -6851,7 +6933,7 @@ impl Host {
                      _ => crate::copystat::Timed::Title(_run),
                  },
              ));
@@ -1565,7 +1742,7 @@ index bddd385..ba01216 100644
          }
          batch.fill();
          stage.next("submit: the last refreshes");
-@@ -6910,7 +6984,7 @@ impl Host {
+@@ -6910,7 +6992,7 @@ impl Host {
              shadow.writing(*at, *len);
          }
          let declared = declared_writes(runs);
@@ -1574,7 +1751,7 @@ index bddd385..ba01216 100644
          // The sends are taken: from here on the references hold what the
          // copies in the lists put.
          for (shadow, at, bytes) in batch.placed.drain(..) {
-@@ -6972,9 +7046,12 @@ impl Host {
+@@ -6972,9 +7054,12 @@ impl Host {
                  // declared. Its lists go to the queue, in this order among
                  // the others, on the send stage's thread.
                  send_stage::hand(send_stage::Job {
@@ -1587,7 +1764,7 @@ index bddd385..ba01216 100644
                      lists,
                      cuts,
                      value: *submitted,
-@@ -7585,8 +7662,7 @@ impl HostList {
+@@ -7585,8 +7670,7 @@ impl HostList {
                  self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
              }
          }
@@ -1597,7 +1774,7 @@ index bddd385..ba01216 100644
              fail(format_args!(
                  "a host command list did not close ({e}): a command recorded into it was invalid"
              ));
-@@ -7616,7 +7692,7 @@ impl HostList {
+@@ -7616,7 +7700,7 @@ impl HostList {
  
      /// Stable identity of this host list across moves into `Detached` (R2).
      pub(crate) fn id(&self) -> usize {
@@ -1606,7 +1783,7 @@ index bddd385..ba01216 100644
      }
  
      /// Attaches an R2 `SubmissionPrep` (and this list's cut part index) to this
-@@ -7681,7 +7757,7 @@ impl HostList {
+@@ -7681,7 +7765,7 @@ impl HostList {
              crate::flash::ran(self);
          }
          #[cfg(feature = "diagnostics")]
@@ -1615,7 +1792,7 @@ index bddd385..ba01216 100644
          #[cfg(feature = "diagnostics")]
          self.rt_ran();
          self.changed_something();
-@@ -7722,15 +7798,8 @@ impl HostList {
+@@ -7722,15 +7806,8 @@ impl HostList {
                  give_batch_buffers(buffers);
              }
          }
@@ -1633,7 +1810,7 @@ index bddd385..ba01216 100644
          #[cfg(feature = "diagnostics")]
          crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
      }
-@@ -8056,8 +8125,16 @@ impl HostList {
+@@ -8056,8 +8133,16 @@ impl HostList {
      /// title-written textures refreshed on this submission (`uploads`), it
      /// records `CopyTextureRegion` right before the list runs.
      /// `submission`: the number of the submission it runs in ([`preludes`]
@@ -1652,7 +1829,7 @@ index bddd385..ba01216 100644
          const COPY_DEST: u32 = 0x400;
          const COPY_SOURCE: u32 = 0x800;
          let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
-@@ -8180,6 +8257,8 @@ impl HostList {
+@@ -8180,6 +8265,8 @@ impl HostList {
              self.keep(&old.texture);
          }
          let has_copying = !copying.is_empty();
@@ -1661,7 +1838,7 @@ index bddd385..ba01216 100644
          barriers.extend(states.iter().filter_map(|(key, (first, last, copy))| {
              let real = copy.state.swap(*last, Ordering::Relaxed);
              let real = if has_copying {
-@@ -8187,12 +8266,21 @@ impl HostList {
+@@ -8187,12 +8274,21 @@ impl HostList {
              } else {
                  real
              };
@@ -1685,7 +1862,7 @@ index bddd385..ba01216 100644
          // From the pool shared by every list (`VICTORY_PRELUDE_POOL`): open
          // already; else the list's own, reset here.
          let pooled = preludes::on().then(|| {
-@@ -8251,7 +8339,7 @@ impl HostList {
+@@ -8251,7 +8347,7 @@ impl HostList {
          if pooled.is_some() {
              preludes::recorded(submission, list.clone());
          }
@@ -1694,7 +1871,7 @@ index bddd385..ba01216 100644
      }
  
      /// Notes what the command about to be recorded does, as a marker
-@@ -8879,6 +8967,32 @@ impl HostList {
+@@ -8879,6 +8975,32 @@ impl HostList {
          self.deferred().copies.push(Step::Host(Box::new(work), (from, from + len)));
      }
  
@@ -1727,7 +1904,7 @@ index bddd385..ba01216 100644
      /// Brings a texture's staging buffer up to date when the list is
      /// submitted and records its upload on the prelude if changed, keeping
      /// both staging and host texture alive until the list is reset.
-@@ -9093,11 +9207,19 @@ impl HostList {
+@@ -9093,11 +9215,19 @@ impl HostList {
          // buffer changed so `self.prelude` uploads them on this exact submission.
          batch.refresh_textures();
          let mut uploads = Vec::new();
@@ -1748,7 +1925,7 @@ index bddd385..ba01216 100644
          #[cfg(feature = "diagnostics")]
          SPLIT[18].fetch_add(finishing.elapsed().as_nanos() as u64, Ordering::Relaxed);
          uploads
-@@ -11189,8 +11311,6 @@ struct Meter {
+@@ -11189,8 +11319,6 @@ struct Meter {
      copy_stats_frames: u64,
      drawn: u64,
      logged: std::time::Instant,
@@ -1757,7 +1934,7 @@ index bddd385..ba01216 100644
  }
  
  impl Meter {
-@@ -11204,7 +11324,6 @@ impl Meter {
+@@ -11204,7 +11332,6 @@ impl Meter {
              copy_stats_frames: 0,
              drawn: crate::draw::drawn(),
              logged: now,
@@ -1765,7 +1942,7 @@ index bddd385..ba01216 100644
          }
      }
  
-@@ -11420,14 +11539,15 @@ impl Meter {
+@@ -11420,14 +11547,15 @@ impl Meter {
                  if crate::resource::held_only() {
                      let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                      let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
@@ -1784,7 +1961,7 @@ index bddd385..ba01216 100644
                           ({missed} written again first); {} uploads left \
                           out as the host copy held those bytes (VICTORY_TEXTURE_SAME=0: made); {} MB of texture blocks free; \
                           {} looks for textures to let go, {:.2} ms each, the longest {:.1}",
-@@ -11531,18 +11651,8 @@ impl Meter {
+@@ -11531,18 +11659,8 @@ impl Meter {
                      }
                  }
          });
@@ -1805,7 +1982,7 @@ index bddd385..ba01216 100644
          // Setting the text waits for the window's thread (a title thread,
          // which may not pump for a while), so a thread of ours does it and
          // presenting never waits; it takes the newest text when free.
-@@ -11937,7 +12047,10 @@ impl Host {
+@@ -11937,7 +12055,10 @@ impl Host {
                  let at = boxed.map(|(_, at)| at);
                  let (x, y) = at.unwrap_or((0, 0));
                  let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
@@ -1817,7 +1994,7 @@ index bddd385..ba01216 100644
                  fg.before_present(frame, (x, y, w, h), hudless, || settle_now(WHY_SYNC))
              });
              match p.framegen.as_mut() {
-@@ -12869,7 +12982,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+@@ -12869,7 +12990,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
          CreateWindowExW(
              WINDOW_EX_STYLE(0),
              CLASS,
@@ -2604,7 +2781,7 @@ index 9cd9ca4..41bf438 100644
          ms(2),
          ms(3),
 diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
-index f3cb140..1c47e80 100644
+index f3cb140..93a3d28 100644
 --- a/crates/victory-gpu/src/inplace.rs
 +++ b/crates/victory-gpu/src/inplace.rs
 @@ -109,19 +109,20 @@ pub(crate) fn tells() -> bool {
@@ -2634,8 +2811,787 @@ index f3cb140..1c47e80 100644
  }
  
  /// The most title memory in place at once, in bytes
+@@ -909,6 +910,8 @@ pub(crate) fn beside_page(page: usize) -> Option<(usize, [usize; 8])> {
+ /// one's state: a millisecond in the title's big blocks, so ask when a
+ /// copy is made, not when it is used).
+ pub(crate) fn private_whole(at: usize, len: usize) -> bool {
++    // (Asleep it is read-only, which the host refuses to open.)
++    crate::watch::quiet::wake(at, len);
+     // SAFETY: plain data filled in by the query.
+     let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+     // SAFETY: a valid out pointer of the right size.
+diff --git a/crates/victory-gpu/src/lab.rs b/crates/victory-gpu/src/lab.rs
+new file mode 100644
+index 0000000..51dcaf2
+--- /dev/null
++++ b/crates/victory-gpu/src/lab.rs
+@@ -0,0 +1,764 @@
++//! What one command, one wait and one read cost on this card, by where the
++//! data lies: numbers a frame's thousands of small commands can be held
++//! against. Ignored by default, needs no title files:
++//! `cargo test -p victory-gpu --release --lib lab:: -- --ignored --nocapture`.
++
++use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
++use windows::Win32::Graphics::Direct3D::ID3DBlob;
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
++use windows::Win32::Graphics::Dxgi::*;
++use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
++use windows::core::{Interface, PCSTR, s};
++
++const RUNS: usize = 25;
++/// Dispatches of a chain.
++const N: u32 = 2000;
++/// Bytes of the memory walked: more than any cache of the card's.
++const WALK: u64 = 64 << 20;
++/// Steps of a walk.
++const STEPS: u32 = 4096;
++
++const SHADERS: &str = r#"
++#define RS "RootConstants(num32BitConstants=4, b0), CBV(b1), SRV(t0), UAV(u0), DescriptorTable(SRV(t0, space=1, numDescriptors=unbounded, flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE))"
++cbuffer A : register(b0) { uint start; uint steps; uint out_at; uint groups_x; }
++cbuffer B : register(b1) { uint4 k[16]; }
++ByteAddressBuffer walk_in : register(t0);
++ByteAddressBuffer many[] : register(t0, space1);
++RWByteAddressBuffer result : register(u0);
++
++// Nothing but a store: the floor of a dispatch.
++[RootSignature(RS)] [numthreads(64, 1, 1)]
++void nothing(uint3 id : SV_DispatchThreadID) { result.Store(out_at + id.x * 4, start); }
++
++// One constant read, then the store.
++[RootSignature(RS)] [numthreads(64, 1, 1)]
++void constant(uint3 id : SV_DispatchThreadID) { result.Store(out_at + id.x * 4, k[start].x); }
++
++// A walk over pointers, one read after the other.
++[RootSignature(RS)] [numthreads(1, 1, 1)]
++void walk() {
++    uint at = start;
++    for (uint i = 0; i < steps; i++) at = walk_in.Load(at);
++    result.Store(out_at, at);
++}
++
++// A walk over views: each step reads another view of the heap, then the
++// index of the next one through it (always the same few KB of data).
++[RootSignature(RS)] [numthreads(1, 1, 1)]
++void views() {
++    uint at = start;
++    for (uint i = 0; i < steps; i++) at = many[NonUniformResourceIndex(at)].Load((i & 255) * 4) + at * 1664525u + 1013904223u & groups_x;
++    result.Store(out_at, at);
++}
++
++// The same without the data: only the sizes in the views are read, so any
++// heap's slots will do.
++[RootSignature(RS)] [numthreads(1, 1, 1)]
++void sizes() {
++    uint at = start;
++    for (uint i = 0; i < steps; i++) {
++        uint n;
++        many[NonUniformResourceIndex(at)].GetDimensions(n);
++        at = ((at + (n & out_at)) * 1664525u + 1013904223u) & groups_x;
++    }
++    result.Store(0, at);
++}
++
++// 16 bytes from scattered places, as many reads at once as the card wants.
++[RootSignature(RS)] [numthreads(64, 1, 1)]
++void scatter(uint3 id : SV_DispatchThreadID) {
++    uint at = id.x * 2654435761u + start;
++    uint4 sum = 0;
++    for (uint i = 0; i < steps; i++) { sum += walk_in.Load4((at >> 4 << 4) & groups_x); at = at * 1664525u + 1013904223u; }
++    if (sum.x + sum.y + sum.z + sum.w == 0x12345678) result.Store(out_at, sum.x);
++}
++"#;
++
++fn compile(entry: &str) -> Vec<u8> {
++    let entry = std::ffi::CString::new(entry).unwrap();
++    let mut code: Option<ID3DBlob> = None;
++    let mut errors: Option<ID3DBlob> = None;
++    // D3DCOMPILE_ENABLE_UNBOUNDED_DESCRIPTOR_TABLES | OPTIMIZATION_LEVEL3
++    // SAFETY: the source and names outlive the call.
++    let made = unsafe {
++        D3DCompile(SHADERS.as_ptr().cast(), SHADERS.len(), s!("lab"), None, None, PCSTR(entry.as_ptr().cast()), s!("cs_5_1"), (1 << 20) | (1 << 15), 0, &mut code, Some(&mut errors))
++    };
++    if let Err(e) = made {
++        // SAFETY: the compiler's text.
++        let text = errors.map(|b| unsafe { std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()).to_vec() });
++        panic!("{e}: {}", String::from_utf8_lossy(&text.unwrap_or_default()));
++    }
++    let code = code.unwrap();
++    // SAFETY: the blob's bytes.
++    unsafe { std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize()).to_vec() }
++}
++
++/// Where a buffer lies.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++enum Place {
++    Card,
++    /// The PC's memory, write-combined (an upload heap).
++    Upload,
++    /// The PC's memory, write-back (what copies of title memory are).
++    Back,
++    /// Memory of the process opened as a heap (the title's, read in place).
++    Opened,
++}
++
++struct Lab {
++    device: ID3D12Device,
++    adapter: IDXGIAdapter3,
++    queue: ID3D12CommandQueue,
++    allocator: ID3D12CommandAllocator,
++    list: ID3D12GraphicsCommandList,
++    fence: ID3D12Fence,
++    event: windows::Win32::Foundation::HANDLE,
++    stamps: ID3D12QueryHeap,
++    back: ID3D12Resource,
++    frequency: f64,
++    submitted: u64,
++    root: ID3D12RootSignature,
++}
++
++// SAFETY (all of the lab's unsafe blocks): plain D3D12 calls with valid
++// descriptions; everything named by a list lives until the list has run.
++impl Lab {
++    fn new() -> Option<Lab> {
++        let device = super::host::host()?.device.clone();
++        let code = compile("nothing");
++        unsafe {
++            let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()).ok()?;
++            let name = adapter.GetDesc1().ok()?.Description;
++            eprintln!("{}", String::from_utf16_lossy(&name).trim_end_matches('\0'));
++            let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
++            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
++            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
++            list.Close().ok()?;
++            let mut stamps: Option<ID3D12QueryHeap> = None;
++            device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut stamps).ok()?;
++            let frequency = queue.GetTimestampFrequency().ok()? as f64;
++            let root = device.CreateRootSignature(0, &code).ok()?;
++            let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
++            let event = CreateEventW(None, false, false, None).ok()?;
++            let back = buffer(&device, D3D12_HEAP_TYPE_READBACK, 16);
++            Some(Lab { device, adapter, queue, allocator, list, fence, event, stamps: stamps?, back, frequency, submitted: 0, root })
++        }
++    }
++
++    fn pipeline(&self, entry: &str) -> ID3D12PipelineState {
++        let code = compile(entry);
++        unsafe {
++            self.device
++                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
++                    pRootSignature: std::mem::transmute_copy(&self.root),
++                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
++                    ..Default::default()
++                })
++                .unwrap()
++        }
++    }
++
++    /// Records with `f`, runs it, and says the card's ms between its ends.
++    fn once(&mut self, f: &dyn Fn(&ID3D12GraphicsCommandList)) -> f64 {
++        unsafe {
++            self.allocator.Reset().unwrap();
++            self.list.Reset(&self.allocator, None).unwrap();
++            self.list.SetComputeRootSignature(&self.root);
++            self.list.EndQuery(&self.stamps, D3D12_QUERY_TYPE_TIMESTAMP, 0);
++            f(&self.list);
++            self.list.EndQuery(&self.stamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
++            self.list.ResolveQueryData(&self.stamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &self.back, 0);
++            self.list.Close().unwrap();
++            let sent = [Some(self.list.cast().unwrap())];
++            self.run(&sent, 1)
++        }
++    }
++
++    /// Sends `sent` in calls of `part` lists and says the card's ms between the
++    /// first and the last stamp.
++    fn run(&mut self, sent: &[Option<ID3D12CommandList>], part: usize) -> f64 {
++        unsafe {
++            for lists in sent.chunks(part) {
++                self.queue.ExecuteCommandLists(lists);
++            }
++            self.submitted += 1;
++            self.queue.Signal(&self.fence, self.submitted).unwrap();
++            self.fence.SetEventOnCompletion(self.submitted, self.event).unwrap();
++            WaitForSingleObject(self.event, INFINITE);
++            let mut data = std::ptr::null_mut();
++            self.back.Map(0, None, Some(&mut data)).unwrap();
++            let t = std::slice::from_raw_parts(data.cast::<u64>(), 2);
++            let ms = t[1].saturating_sub(t[0]) as f64 / self.frequency * 1e3;
++            self.back.Unmap(0, None);
++            ms
++        }
++    }
++
++    fn ms(&mut self, f: &dyn Fn(&ID3D12GraphicsCommandList)) -> f64 {
++        middle((0..RUNS).map(|_| self.once(f)).collect())
++    }
++
++    /// The median ms of `lists` lists, each recorded with `f`, sent in `calls`
++    /// calls with nothing between them.
++    fn many(&mut self, lists: usize, calls: usize, f: &dyn Fn(&ID3D12GraphicsCommandList)) -> f64 {
++        unsafe {
++            let made: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> = (0..lists)
++                .map(|i| {
++                    let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
++                    let list: ID3D12GraphicsCommandList = self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
++                    list.SetComputeRootSignature(&self.root);
++                    if i == 0 {
++                        list.EndQuery(&self.stamps, D3D12_QUERY_TYPE_TIMESTAMP, 0);
++                    }
++                    f(&list);
++                    if i + 1 == lists {
++                        list.EndQuery(&self.stamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
++                        list.ResolveQueryData(&self.stamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &self.back, 0);
++                    }
++                    list.Close().unwrap();
++                    (allocator, list)
++                })
++                .collect();
++            let sent: Vec<Option<ID3D12CommandList>> = made.iter().map(|(_, l)| Some(l.cast().unwrap())).collect();
++            middle((0..RUNS).map(|_| self.run(&sent, lists.div_ceil(calls))).collect())
++        }
++    }
++
++    /// MB of the card's own and of the PC's memory in use by this process.
++    fn used(&self) -> [f64; 2] {
++        [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL].map(|g| {
++            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
++            unsafe { self.adapter.QueryVideoMemoryInfo(0, g, &mut info).unwrap() };
++            info.CurrentUsage as f64 / (1 << 20) as f64
++        })
++    }
++
++    /// `bytes` at `place`, with `data` in them.
++    fn filled(&mut self, place: Place, data: &[u32]) -> ID3D12Resource {
++        let bytes = std::mem::size_of_val(data) as u64;
++        let put = |b: &ID3D12Resource| unsafe {
++            let mut at = std::ptr::null_mut();
++            b.Map(0, None, Some(&mut at)).unwrap();
++            std::ptr::copy_nonoverlapping(data.as_ptr(), at.cast::<u32>(), data.len());
++            b.Unmap(0, None);
++        };
++        match place {
++            Place::Upload => {
++                let b = buffer(&self.device, D3D12_HEAP_TYPE_UPLOAD, bytes);
++                put(&b);
++                b
++            }
++            Place::Back => {
++                let (b, at) = super::host::host().unwrap().shared_buffer(bytes).unwrap();
++                unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), at.cast::<u32>(), data.len()) };
++                b
++            }
++            Place::Opened => unsafe {
++                use windows_sys::Win32::System::Memory as mem;
++                let bytes = bytes.next_multiple_of(64 << 10);
++                let at = mem::VirtualAlloc(std::ptr::null(), bytes as usize, mem::MEM_COMMIT | mem::MEM_RESERVE, mem::PAGE_READWRITE);
++                std::ptr::copy_nonoverlapping(data.as_ptr(), at.cast::<u32>(), data.len());
++                let heap = super::inplace::open(&self.device, super::inplace::From::Part(at as usize, bytes as usize)).unwrap();
++                super::inplace::place(&self.device, &heap, 0, bytes).unwrap()
++            },
++            Place::Card => {
++                let b = buffer(&self.device, D3D12_HEAP_TYPE_DEFAULT, bytes);
++                let from = self.filled(Place::Upload, data);
++                self.once(&|l| unsafe { l.CopyBufferRegion(&b, 0, &from, 0, bytes) });
++                b
++            }
++        }
++    }
++}
++
++/// The median of the later two thirds of the runs (the card's clocks are up by
++/// then).
++fn middle(mut all: Vec<f64>) -> f64 {
++    all.drain(..all.len() / 3);
++    all.sort_by(f64::total_cmp);
++    all[all.len() / 2]
++}
++
++fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, bytes: u64) -> ID3D12Resource {
++    let mut made: Option<ID3D12Resource> = None;
++    unsafe {
++        device
++            .CreateCommittedResource(
++                &D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
++                D3D12_HEAP_FLAG_NONE,
++                &D3D12_RESOURCE_DESC {
++                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++                    Width: bytes,
++                    Height: 1,
++                    DepthOrArraySize: 1,
++                    MipLevels: 1,
++                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++                    Flags: if kind == D3D12_HEAP_TYPE_DEFAULT { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
++                    ..Default::default()
++                },
++                match kind {
++                    D3D12_HEAP_TYPE_UPLOAD => D3D12_RESOURCE_STATE_GENERIC_READ,
++                    D3D12_HEAP_TYPE_READBACK => D3D12_RESOURCE_STATE_COPY_DEST,
++                    _ => D3D12_RESOURCE_STATE_COMMON,
++                },
++                None,
++                &mut made,
++            )
++            .unwrap();
++    }
++    made.unwrap()
++}
++
++/// One cycle through all 256-byte lines of `bytes`, in a scattered order: the
++/// first word of each line is the offset of the next.
++fn cycle(bytes: u64) -> Vec<u32> {
++    let lines = (bytes / 256) as usize;
++    let mut order: Vec<u32> = (0..lines as u32).collect();
++    let mut seed = 0x9e37_79b9u32;
++    for i in (1..lines).rev() {
++        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
++        order.swap(i, (seed >> 8) as usize % (i + 1));
++    }
++    let mut data = vec![0u32; (bytes / 4) as usize];
++    for i in 0..lines {
++        data[order[i] as usize * 64] = order[(i + 1) % lines] * 256;
++    }
++    data
++}
++
++#[derive(Clone, Copy, Debug)]
++enum Wait {
++    None,
++    /// A null unordered access barrier.
++    Uav,
++    /// One global barrier, compute's writes before compute's reads.
++    Global,
++    /// One global barrier, everything before everything.
++    Everything,
++}
++
++fn wait(list: &ID3D12GraphicsCommandList, w: Wait) {
++    let global = |sync: D3D12_BARRIER_SYNC, before: D3D12_BARRIER_ACCESS, after: D3D12_BARRIER_ACCESS| unsafe {
++        let b = D3D12_GLOBAL_BARRIER { SyncBefore: sync, SyncAfter: sync, AccessBefore: before, AccessAfter: after };
++        list.cast::<ID3D12GraphicsCommandList7>().unwrap().Barrier(&[D3D12_BARRIER_GROUP {
++            Type: D3D12_BARRIER_TYPE_GLOBAL,
++            NumBarriers: 1,
++            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &b },
++        }]);
++    };
++    match w {
++        Wait::None => {}
++        Wait::Uav => unsafe {
++            list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
++        },
++        Wait::Global => global(D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS),
++        Wait::Everything => global(D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COMMON),
++    }
++}
++
++const PLACES: [Place; 4] = [Place::Card, Place::Upload, Place::Back, Place::Opened];
++
++#[test]
++#[ignore = "a measurement; see the module notes"]
++fn lab_small_commands() {
++    let Some(mut lab) = Lab::new() else {
++        eprintln!("no host GPU");
++        return;
++    };
++    let device = lab.device.clone();
++    let out = buffer(&device, D3D12_HEAP_TYPE_DEFAULT, 1 << 20);
++    let out_gpu = unsafe { out.GetGPUVirtualAddress() };
++    let per = |ms: f64, n: u32| ms * 1e3 / f64::from(n);
++    let [nothing, constant, walk, scatter, views] = ["nothing", "constant", "walk", "scatter", "views"].map(|e| lab.pipeline(e));
++
++    eprintln!("-- one dispatch of one group, {N} in a list, us each, by the wait behind each");
++    for w in [Wait::None, Wait::Uav, Wait::Global, Wait::Everything] {
++        let ms = lab.ms(&|l| unsafe {
++            l.SetPipelineState(&nothing);
++            l.SetComputeRootUnorderedAccessView(3, out_gpu);
++            for i in 0..N {
++                l.SetComputeRoot32BitConstants(0, 4, [i, 0, (i % 64) * 256, 0].as_ptr().cast(), 0);
++                l.Dispatch(1, 1, 1);
++                wait(l, w);
++            }
++        });
++        eprintln!("  {w:?}: {:.2}", per(ms, N));
++    }
++
++    eprintln!("-- the same {N} dispatches cut into lists of one call, and into calls of one list (us a list, from the first stamp to the last)");
++    for (lists, calls) in [(1usize, 1usize), (100, 1), (300, 1), (300, 16), (300, 300)] {
++        let each = N as usize / lists;
++        let ms = lab.many(lists, calls, &|l| unsafe {
++            l.SetPipelineState(&nothing);
++            l.SetComputeRootUnorderedAccessView(3, out_gpu);
++            for i in 0..each as u32 {
++                l.SetComputeRoot32BitConstants(0, 4, [i, 0, (i % 64) * 256, 0].as_ptr().cast(), 0);
++                l.Dispatch(1, 1, 1);
++                wait(l, Wait::Uav);
++            }
++        });
++        eprintln!("  {lists} lists in {calls} calls: {ms:.2} ms");
++    }
++
++    eprintln!("-- the same with a constant read first, 256 bytes further each, by where constants lie: no wait / a wait behind each");
++    let constants: Vec<u32> = (0..N * 64).collect();
++    for p in PLACES {
++        let b = lab.filled(p, &constants);
++        let gpu = unsafe { b.GetGPUVirtualAddress() };
++        let [a, c] = [Wait::None, Wait::Uav].map(|w| {
++            lab.ms(&|l| unsafe {
++                l.SetPipelineState(&constant);
++                l.SetComputeRootUnorderedAccessView(3, out_gpu);
++                for i in 0..N {
++                    l.SetComputeRootConstantBufferView(1, gpu + u64::from(i) * 256);
++                    l.SetComputeRoot32BitConstants(0, 4, [i % 16, 0, (i % 64) * 256, 0].as_ptr().cast(), 0);
++                    l.Dispatch(1, 1, 1);
++                    wait(l, w);
++                }
++            })
++        });
++        eprintln!("  {p:?}: {:.2} / {:.2}", per(a, N), per(c, N));
++    }
++
++    eprintln!("-- an indirect dispatch, its arguments 32 bytes further each, by where they lie: no wait / a wait behind each");
++    let signature = unsafe {
++        let arg = D3D12_INDIRECT_ARGUMENT_DESC { Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, ..Default::default() };
++        let mut sig: Option<ID3D12CommandSignature> = None;
++        device
++            .CreateCommandSignature(&D3D12_COMMAND_SIGNATURE_DESC { ByteStride: 32, NumArgumentDescs: 1, pArgumentDescs: &arg, NodeMask: 0 }, None, &mut sig)
++            .unwrap();
++        sig.unwrap()
++    };
++    for count in [1u32, 0] {
++        let arguments: Vec<u32> = (0..N).flat_map(|_| [count, 1, 1, 0, 0, 0, 0, 0]).collect();
++        for p in PLACES {
++            let b = lab.filled(p, &arguments);
++            let [a, c] = [Wait::None, Wait::Uav].map(|w| {
++                lab.ms(&|l| unsafe {
++                    l.SetPipelineState(&nothing);
++                    l.SetComputeRootUnorderedAccessView(3, out_gpu);
++                    for i in 0..N {
++                        l.SetComputeRoot32BitConstants(0, 4, [i, 0, (i % 64) * 256, 0].as_ptr().cast(), 0);
++                        l.ExecuteIndirect(&signature, 1, &b, u64::from(i) * 32, None, 0);
++                        wait(l, w);
++                    }
++                })
++            });
++            eprintln!("  {count} groups, arguments in {p:?}: {:.2} / {:.2}", per(a, N), per(c, N));
++        }
++    }
++
++    eprintln!("-- one read after another ({} MB, scattered), ns each; then many at once, GB a second of 16-byte reads", WALK >> 20);
++    let data = cycle(WALK);
++    for p in PLACES {
++        let b = lab.filled(p, &data);
++        let gpu = unsafe { b.GetGPUVirtualAddress() };
++        let one = lab.ms(&|l| unsafe {
++            l.SetPipelineState(&walk);
++            l.SetComputeRootShaderResourceView(2, gpu);
++            l.SetComputeRootUnorderedAccessView(3, out_gpu);
++            l.SetComputeRoot32BitConstants(0, 4, [0u32, STEPS, 0, 0].as_ptr().cast(), 0);
++            l.Dispatch(1, 1, 1);
++        });
++        const READS: u32 = 8;
++        const GROUPS: u32 = 2048;
++        let seed = std::cell::Cell::new(1u32);
++        let wide = lab.ms(&|l| unsafe {
++            seed.set(seed.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
++            l.SetPipelineState(&scatter);
++            l.SetComputeRootShaderResourceView(2, gpu);
++            l.SetComputeRootUnorderedAccessView(3, out_gpu);
++            l.SetComputeRoot32BitConstants(0, 4, [seed.get(), READS, 0, WALK as u32 - 16].as_ptr().cast(), 0);
++            l.Dispatch(GROUPS, 1, 1);
++        });
++        let gb = f64::from(GROUPS * 64 * READS * 16) / 1e9 / (wide / 1e3);
++        eprintln!("  {p:?}: {:.0} ns; {gb:.2} GB/s, {:.0} million reads a second", one * 1e6 / f64::from(STEPS), gb * 1e3 / 16.0);
++    }
++
++    eprintln!("-- heaps of views: where they lie (MB of the card's / the PC's memory they took) and one view read after another, ns each");
++    let small = lab.filled(Place::Card, &[0u32; 1024]);
++    const M: u32 = 1 << 20;
++    // The first ones each let go before the next; then eight kept together.
++    let alone = [1u32 << 10, 1 << 16, M, 2 * M, 5 * M / 2, 3 * M, 7 * M / 2, 4 * M].map(|c| (c, false));
++    let mut kept = Vec::new();
++    for (count, keep) in alone.into_iter().chain([(M, true); 8]) {
++        let mask = (1u32 << count.ilog2()) - 1;
++        let before = lab.used();
++        let heap: ID3D12DescriptorHeap = match unsafe {
++            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++                NumDescriptors: count,
++                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
++                NodeMask: 0,
++            })
++        } {
++            Ok(h) => h,
++            Err(e) => {
++                eprintln!("  {count} views: {e}");
++                continue;
++            }
++        };
++        let size = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) } as usize;
++        let start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
++        let filling = std::time::Instant::now();
++        for i in 0..count as usize {
++            unsafe {
++                device.CreateShaderResourceView(
++                    &small,
++                    Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
++                        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS,
++                        ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
++                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
++                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
++                            Buffer: D3D12_BUFFER_SRV { FirstElement: 0, NumElements: 1024, StructureByteStride: 0, Flags: D3D12_BUFFER_SRV_FLAG_RAW },
++                        },
++                    }),
++                    D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start.ptr + i * size },
++                )
++            };
++        }
++        let filled = filling.elapsed().as_secs_f64() * 1e9 / f64::from(count);
++        let after = lab.used();
++        let gpu = unsafe { heap.GetGPUDescriptorHandleForHeapStart() };
++        let seed = std::cell::Cell::new(7u32);
++        let one = lab.ms(&|l| unsafe {
++            seed.set(seed.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
++            l.SetDescriptorHeaps(&[Some(heap.clone())]);
++            l.SetPipelineState(&views);
++            l.SetComputeRootDescriptorTable(4, gpu);
++            l.SetComputeRootUnorderedAccessView(3, out_gpu);
++            l.SetComputeRoot32BitConstants(0, 4, [seed.get() & mask, STEPS, 0, mask].as_ptr().cast(), 0);
++            l.Dispatch(1, 1, 1);
++        });
++        // The same in 64 K views next to each other, at the heap's start and end.
++        let [low, high] = [0, count - (1 << 16).min(count)].map(|first| {
++            lab.ms(&|l| unsafe {
++                seed.set(seed.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
++                l.SetDescriptorHeaps(&[Some(heap.clone())]);
++                l.SetPipelineState(&views);
++                l.SetComputeRootDescriptorTable(4, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(first) * size as u64 });
++                l.SetComputeRootUnorderedAccessView(3, out_gpu);
++                let mask = count.min(1 << 16) - 1;
++                l.SetComputeRoot32BitConstants(0, 4, [seed.get() & mask, STEPS, 0, mask].as_ptr().cast(), 0);
++                l.Dispatch(1, 1, 1);
++            })
++        });
++        let ns = |ms: f64| ms * 1e6 / f64::from(STEPS);
++        eprintln!(
++            "  {count} views ({} MB): card {:+.1}, PC {:+.1}; a view made in {filled:.0} ns; {:.0} ns a step; in 64 K views at the start {:.0}, at the end {:.0}",
++            (count as usize * size) >> 20,
++            after[0] - before[0],
++            after[1] - before[1],
++            ns(one),
++            ns(low),
++            ns(high)
++        );
++        if keep {
++            kept.push(heap);
++        } else {
++            drop(heap);
++            std::thread::sleep(std::time::Duration::from_millis(300));
++        }
++    }
++    drop(kept);
++    std::thread::sleep(std::time::Duration::from_millis(300));
++
++    eprintln!("-- eight heaps of 32 MB, the last ones past the part of the card's memory the PC can write; ns a view's size read behind another, and a CPU read of the heap");
++    let sizes = lab.pipeline("sizes");
++    let heaps: Vec<ID3D12DescriptorHeap> = (0..8)
++        .map(|_| unsafe {
++            device
++                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++                    NumDescriptors: M,
++                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
++                    NodeMask: 0,
++                })
++                .unwrap()
++        })
++        .collect();
++    let times = |lab: &mut Lab, what: &str| {
++        let mut line = String::new();
++        for heap in &heaps {
++            let gpu = unsafe { heap.GetGPUDescriptorHandleForHeapStart() };
++            let seed = std::cell::Cell::new(7u32);
++            let ms = lab.ms(&|l| unsafe {
++                seed.set(seed.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
++                l.SetDescriptorHeaps(&[Some(heap.clone())]);
++                l.SetPipelineState(&sizes);
++                l.SetComputeRootDescriptorTable(4, gpu);
++                l.SetComputeRootUnorderedAccessView(3, out_gpu);
++                l.SetComputeRoot32BitConstants(0, 4, [seed.get() & (M - 1), STEPS, 0, M - 1].as_ptr().cast(), 0);
++                l.Dispatch(1, 1, 1);
++            });
++            let at = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr as *const u32;
++            let reading = std::time::Instant::now();
++            // (On AMD the handle is the mapping's address.)
++            let sum = (0..256u32).map(|i| unsafe { at.add(i as usize * 64).read_volatile() }).fold(0u32, u32::wrapping_add);
++            let cpu = reading.elapsed().as_nanos() / 256;
++            std::hint::black_box(sum);
++            line.push_str(&format!(" {:.0}/{cpu}", ms * 1e6 / f64::from(STEPS)));
++        }
++        eprintln!("  {what}:{line}");
++    };
++    times(&mut lab, "as made");
++    {
++        // (Their residency's priority cannot be set: E_INVALIDARG.)
++        let last: ID3D12Pageable = heaps[7].cast().unwrap();
++        unsafe {
++            device.Evict(&[Some(last.clone())]).unwrap();
++            std::thread::sleep(std::time::Duration::from_millis(300));
++            device.MakeResident(&[Some(last.clone())]).unwrap();
++        }
++        times(&mut lab, "the last let go of and fetched again");
++        let first: ID3D12Pageable = heaps[0].cast().unwrap();
++        unsafe {
++            device.Evict(&[Some(first.clone()), Some(last.clone())]).unwrap();
++            std::thread::sleep(std::time::Duration::from_millis(300));
++            device.MakeResident(&[Some(last)]).unwrap();
++            device.MakeResident(&[Some(first)]).unwrap();
++        }
++        times(&mut lab, "the first and the last let go of, the last fetched first");
++    }
++    drop(heaps);
++
++    eprintln!("-- how far apart reads of the card's own memory are: MB walked, ns a read (a table of pages too wide for its caches shows here)");
++    for mb in [1u64, 16, 64, 128, 512, 1024] {
++        let b = lab.filled(Place::Card, &cycle(mb << 20));
++        let gpu = unsafe { b.GetGPUVirtualAddress() };
++        let one = lab.ms(&|l| unsafe {
++            l.SetPipelineState(&walk);
++            l.SetComputeRootShaderResourceView(2, gpu);
++            l.SetComputeRootUnorderedAccessView(3, out_gpu);
++            l.SetComputeRoot32BitConstants(0, 4, [0u32, STEPS, 0, 0].as_ptr().cast(), 0);
++            l.Dispatch(1, 1, 1);
++        });
++        eprintln!("  {mb} MB: {:.0} ns", one * 1e6 / f64::from(STEPS));
++    }
++
++    eprintln!("-- the same place of the PC's memory read again and again: does the card keep it? us for 2,000 dispatches of 64 reads of one line, no wait / a wait behind each");
++    for p in PLACES {
++        let b = lab.filled(p, &cycle(1 << 20));
++        let gpu = unsafe { b.GetGPUVirtualAddress() };
++        let [a, c] = [Wait::None, Wait::Uav].map(|w| {
++            lab.ms(&|l| unsafe {
++                l.SetPipelineState(&scatter);
++                l.SetComputeRootShaderResourceView(2, gpu);
++                l.SetComputeRootUnorderedAccessView(3, out_gpu);
++                l.SetComputeRoot32BitConstants(0, 4, [0u32, 8, 0, 63].as_ptr().cast(), 0);
++                for _ in 0..N {
++                    l.Dispatch(1, 1, 1);
++                    wait(l, w);
++                }
++            })
++        });
++        eprintln!("  {p:?}: {:.2} / {:.2} us each", per(a, N), per(c, N));
++    }
++}
++
++/// What asking Windows for the pages written costs, as the first room asks:
++/// 110 askings a frame over 834 MB that find 621 pages. By how many pages were
++/// written and how they lie, whether they are reset, and what the process's
++/// other threads do meanwhile.
++#[test]
++#[ignore = "a measurement; see the module notes"]
++fn lab_write_watch() {
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use windows_sys::Win32::System::Memory::*;
++    const BYTES: usize = 834 << 20;
++    const ASKS: usize = 110;
++    const PAGE: usize = 4096;
++    const BLOCKS: usize = 304;
++    const BLOCK: usize = 64 << 10;
++    let take = |bytes: usize, kind: u32| {
++        // SAFETY: fresh memory of our own, kept to the end.
++        let at = unsafe { VirtualAlloc(std::ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | kind, PAGE_READWRITE) } as usize;
++        assert_ne!(at, 0, "no memory for the test");
++        for i in (0..bytes).step_by(PAGE) {
++            // SAFETY: inside it.
++            unsafe { ((at + i) as *mut u8).write_volatile(1) };
++        }
++        at
++    };
++    // (MEM_WRITE_WATCH, not in windows-sys.)
++    let watched = take(BYTES, 0x20_0000);
++    let guarded = take(BLOCKS * BLOCK, 0);
++    let per_ask = BYTES / ASKS / PAGE * PAGE;
++    for busy in [0usize, 10, 26] {
++        for protecting in [false, true] {
++            let stop = AtomicBool::new(false);
++            std::thread::scope(|s| {
++                for _ in 0..busy {
++                    s.spawn(|| {
++                        let mut own = vec![0u8; 1 << 20];
++                        while !stop.load(Ordering::Relaxed) {
++                            for b in own.iter_mut().step_by(64) {
++                                *b = b.wrapping_add(1);
++                            }
++                        }
++                    });
++                }
++                if protecting {
++                    // As the guards do: every block read-only and open again, 25 times a second.
++                    s.spawn(|| {
++                        while !stop.load(Ordering::Relaxed) {
++                            for b in 0..BLOCKS {
++                                let mut old = 0;
++                                let at = (guarded + b * BLOCK) as *const _;
++                                // SAFETY: our own memory, written by nobody else.
++                                unsafe {
++                                    VirtualProtect(at, BLOCK, PAGE_READONLY, &mut old);
++                                    VirtualProtect(at, BLOCK, PAGE_READWRITE, &mut old);
++                                }
++                            }
++                            std::thread::sleep(std::time::Duration::from_millis(20));
++                        }
++                    });
++                }
++                for (pages, together, reset) in [(0, false, true), (621, false, true), (621, true, true), (621, false, false), (7000, false, true), (7000, true, true)] {
++                    let gap = if together || pages == 0 { PAGE } else { BYTES / pages / PAGE * PAGE };
++                    let mut found = vec![0usize; per_ask / PAGE];
++                    let mut took = Vec::new();
++                    let mut seen = 0;
++                    for _ in 0..30 {
++                        for p in 0..pages {
++                            // SAFETY: inside the watched memory.
++                            unsafe { ((watched + p * gap) as *mut u8).write_volatile(1) };
++                        }
++                        let t = std::time::Instant::now();
++                        seen = 0;
++                        for a in 0..ASKS {
++                            let (mut count, mut granularity) = (found.len(), 0);
++                            // SAFETY: the answer holds `count` entries.
++                            let failed = unsafe {
++                                GetWriteWatch(
++                                    u32::from(reset), // WRITE_WATCH_FLAG_RESET
++                                    (watched + a * per_ask) as *const _,
++                                    per_ask,
++                                    found.as_mut_ptr().cast(),
++                                    &mut count,
++                                    &mut granularity,
++                                )
++                            };
++                            assert_eq!(failed, 0, "refused");
++                            seen += count;
++                        }
++                        took.push(t.elapsed().as_secs_f64() * 1e3);
++                    }
++                    took.sort_by(f64::total_cmp);
++                    eprintln!(
++                        "{busy:2} busy threads, {}protecting: {pages:4} pages {}, {}: {:.2} ms for {ASKS} askings ({seen} found), {:.2} at most",
++                        if protecting { "" } else { "not " },
++                        if together { "together" } else { "apart" },
++                        if reset { "reset" } else { "not reset" },
++                        took[took.len() / 2],
++                        took[took.len() - 1]
++                    );
++                }
++                stop.store(true, Ordering::Relaxed);
++            });
++        }
++    }
++}
 diff --git a/crates/victory-gpu/src/lib.rs b/crates/victory-gpu/src/lib.rs
-index 9697ccd..d091c3e 100644
+index 9697ccd..fc86959 100644
 --- a/crates/victory-gpu/src/lib.rs
 +++ b/crates/victory-gpu/src/lib.rs
 @@ -15,6 +15,9 @@
@@ -2648,6 +3604,24 @@ index 9697ccd..d091c3e 100644
  #[cfg(windows)]
  mod ambient;
  #[cfg(windows)]
+@@ -75,6 +78,8 @@ mod port_journal;
+ mod land;
+ #[cfg(windows)]
+ mod ledger;
++#[cfg(all(test, windows))]
++mod lab;
+ pub mod list;
+ mod live;
+ pub mod object;
+@@ -183,6 +188,8 @@ pub use late::landed as title_memory_landed;
+ #[cfg(windows)]
+ pub use texback::waiting_now as texback_waiting;
+ #[cfg(windows)]
++pub use watch::quiet::wake as title_memory_protecting;
++#[cfg(windows)]
+ pub use watch::{
+     kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
+     title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
 diff --git a/crates/victory-gpu/src/list.rs b/crates/victory-gpu/src/list.rs
 index e816660..ef14d69 100644
 --- a/crates/victory-gpu/src/list.rs
@@ -2827,6 +3801,49 @@ index 866c241..31c4bdd 100644
          ms(ROOM),
          ms(AT_PRESENT),
          ms(DRAINING),
+diff --git a/crates/victory-gpu/src/replay/edit.rs b/crates/victory-gpu/src/replay/edit.rs
+index 2489d9d..38928ba 100644
+--- a/crates/victory-gpu/src/replay/edit.rs
++++ b/crates/victory-gpu/src/replay/edit.rs
+@@ -36,19 +36,35 @@ pub fn skip_pipelines(cmds: Vec<Cmd>, psos: &HashSet<u32>) -> (Vec<Cmd>, u32) {
+ }
+ 
+ /// Drops unordered-access barriers, and enhanced global ones (waits for
+-/// work of kinds, as the host layer makes them); how many.
++/// work of kinds, as the host layer makes them); how many. With
++/// `VICTORY_REPLAY_NO_TRANSITIONS=1` also the transitions between what shaders
++/// write and what shaders or indirect calls read: no job waits for another's
++/// results, so the picture is wrong, and the time says what those waits cost.
++/// With `=8>512` (the states before and after) only those transitions, and no
++/// other barrier.
+ pub fn no_uav_barriers(cmds: Vec<Cmd>) -> (Vec<Cmd>, u32) {
++    const SHADERS: i32 = 8 | 64 | 128 | 512;
++    let wanted = std::env::var("VICTORY_REPLAY_NO_TRANSITIONS").unwrap_or_default();
++    let one: Option<(i32, i32)> = wanted.split_once('>').and_then(|(b, a)| Some((b.parse().ok()?, a.parse().ok()?)));
++    let shaders = |s: i32| s != 0 && s & !SHADERS == 0;
+     let mut dropped = 0;
+     let out = cmds
+         .into_iter()
+         .filter_map(|c| match c {
+             Cmd::Barriers { mut all } => {
+                 let n = all.len();
+-                all.retain(|b| !matches!(b, Barrier::Uav { .. }));
++                all.retain(|b| match b {
++                    Barrier::Uav { .. } => one.is_some(),
++                    Barrier::Transition { before, after, .. } => match one {
++                        Some(one) => (*before, *after) != one,
++                        None => !(wanted == "1" && shaders(*before) && shaders(*after)),
++                    },
++                    _ => true,
++                });
+                 dropped += (n - all.len()) as u32;
+                 (!all.is_empty()).then_some(Cmd::Barriers { all })
+             }
+-            Cmd::Enhanced { globals, buffers, textures } => {
++            Cmd::Enhanced { globals, buffers, textures } if one.is_none() => {
+                 dropped += globals.len() as u32;
+                 (!buffers.is_empty() || !textures.is_empty()).then_some(Cmd::Enhanced {
+                     globals: Vec::new(),
 diff --git a/crates/victory-gpu/src/replay/hook.rs b/crates/victory-gpu/src/replay/hook.rs
 index e18c3c3..8f7e504 100644
 --- a/crates/victory-gpu/src/replay/hook.rs
@@ -2873,11 +3890,415 @@ index e18c3c3..8f7e504 100644
          }
      }
  }
+diff --git a/crates/victory-gpu/src/replay/play.rs b/crates/victory-gpu/src/replay/play.rs
+index 9f8d70d..d7660d6 100644
+--- a/crates/victory-gpu/src/replay/play.rs
++++ b/crates/victory-gpu/src/replay/play.rs
+@@ -2,7 +2,7 @@
+ //! contents back, and runs the frame as often as asked, with its time on
+ //! the card and experiments on it (`super::edit`).
+ 
+-use std::collections::{BTreeMap, HashMap, HashSet};
++use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+ use std::fmt::Write as _;
+ use std::fs::File;
+ use std::os::windows::fs::FileExt;
+@@ -743,6 +743,33 @@ struct Version {
+     gpu: u64,
+ }
+ 
++/// What a version changes in a heap that all versions share
++/// (`VICTORY_REPLAY_ONE_HEAP=1`): written once the card is done with the
++/// version before. Version 0 puts back what the frame starts with.
++struct Patch {
++    version: usize,
++    to: ID3D12DescriptorHeap,
++    from: ID3D12DescriptorHeap,
++    slots: Vec<u32>,
++    kind: D3D12_DESCRIPTOR_HEAP_TYPE,
++    step: usize,
++}
++
++impl Patch {
++    /// # Safety
++    /// Nothing the card runs reads these slots.
++    unsafe fn write(&self, device: &ID3D12Device) {
++        // SAFETY: slots of live heaps.
++        unsafe {
++            let [to, from] = [&self.to, &self.from].map(|h| h.GetCPUDescriptorHandleForHeapStart().ptr);
++            let at = |start: usize, i: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + i * self.step };
++            for (k, &i) in self.slots.iter().enumerate() {
++                device.CopyDescriptorsSimple(1, at(to, i as usize), at(from, k), self.kind);
++            }
++        }
++    }
++}
++
+ pub struct Player {
+     pub folder: PathBuf,
+     frame: Frame,
+@@ -751,6 +778,8 @@ pub struct Player {
+     info: Option<ID3D12InfoQueue>,
+     frequency: f64,
+     objects: HashMap<u32, Object>,
++    /// Zeros in place of memory that is not there ([`Player::va`]).
++    nothing: ID3D12Resource,
+     _heaps: HashMap<u32, ID3D12Heap>,
+     roots: HashMap<u32, ID3D12RootSignature>,
+     pipelines: HashMap<u32, ID3D12PipelineState>,
+@@ -759,6 +788,7 @@ pub struct Player {
+     /// Descriptor heaps by id, in their versions; each submission's version.
+     descriptors: HashMap<u32, (Vec<Version>, u64)>,
+     version_of: Vec<usize>,
++    patches: Vec<Patch>,
+     /// Render target and depth views by what they are of.
+     targets: HashMap<Slot, D3D12_CPU_DESCRIPTOR_HANDLE>,
+     _target_heaps: Vec<ID3D12DescriptorHeap>,
+@@ -848,8 +878,10 @@ impl Player {
+             .map(|l| Cmd::all(&l.commands.0))
+             .collect::<std::result::Result<_, _>>()?;
+         let names = std::fs::read_to_string(folder.join("names.txt")).map_or_else(|_| HashMap::new(), |t| read_names(&t));
++        let nothing = gpu::buffer(&device, D3D12_HEAP_TYPE_DEFAULT, 64 << 20, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)?.0;
+         let mut player = Player {
+             folder,
++            nothing,
+             worker: Worker::new(&device, &queue)?,
+             device,
+             info,
+@@ -862,6 +894,7 @@ impl Player {
+             queries: HashMap::new(),
+             descriptors: HashMap::new(),
+             version_of: Vec::new(),
++            patches: Vec::new(),
+             targets: HashMap::new(),
+             _target_heaps: Vec::new(),
+             masters: Vec::new(),
+@@ -900,6 +933,9 @@ impl Player {
+             run(player)
+                 .and_then(|()| Ok(player.worker.idle()?))
+                 .map_err(|e| e.context(format!("loading the capture: {what}{}", player.lost())))?;
++            if let Some([budget, used, pc]) = player.memory() {
++                tracing::info!("replay: {what} done: {used} MB of the card's memory, budget {budget} MB; {pc} MB of the PC's");
++            }
+             steps.push((what, at.elapsed()));
+             Ok(())
+         };
+@@ -1049,8 +1085,12 @@ impl Player {
+ 
+     fn va(&self, va: &Va) -> u64 {
+         match va {
+-            Va::At { res, offset } => self.objects.get(res).map_or(0, |o| o.va + offset),
+-            _ => 0,
++            Va::At { res, offset } if self.objects.contains_key(res) => self.objects[res].va + offset,
++            Va::Null {} => 0,
++            // Memory the capture does not know, or could not be made again:
++            // zeros to read, as a shader at address 0 loses the card.
++            // SAFETY: a live buffer.
++            Va::At { .. } | Va::Unknown { .. } => unsafe { self.nothing.GetGPUVirtualAddress() },
+         }
+     }
+ 
+@@ -1096,16 +1136,37 @@ impl Player {
+         for h in &self.frame.heaps {
+             let desc = D3D12_HEAP_DESC {
+                 SizeInBytes: h.size,
+-                Properties: props(&h.props, only.is_empty() && used_by_buffers_only.contains(&h.id)),
++                Properties: if opened_on_card(h) {
++                    D3D12_HEAP_PROPERTIES {
++                        Type: D3D12_HEAP_TYPE_DEFAULT,
++                        ..Default::default()
++                    }
++                } else {
++                    props(&h.props, only.is_empty() && used_by_buffers_only.contains(&h.id))
++                },
+                 Alignment: h.alignment,
+                 Flags: heap_flags(h.flags),
+             };
++            if opened(h) {
++                use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
++                // SAFETY: fresh memory of our own, kept to the end.
++                let at = unsafe { VirtualAlloc(std::ptr::null(), h.size as usize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
++                let heap = crate::inplace::open(&self.device, crate::inplace::From::Region(at as usize)).with_context(|| format!("heap {}, opened", h.id))?;
++                self._heaps.insert(h.id, heap);
++                continue;
++            }
+             let mut heap: Option<ID3D12Heap> = None;
+             // SAFETY: plain creation.
+             unsafe { self.device.CreateHeap(&desc, &mut heap) }
+                 .with_context(|| format!("heap {}", h.id))?;
+             self._heaps.extend(heap.map(|heap| (h.id, heap)));
+         }
++        for (what, is) in [("opened on memory of ours", opened as fn(&wire::Heap) -> bool), ("of opened memory on the card", opened_on_card)] {
++            let sizes: Vec<u64> = self.frame.heaps.iter().filter(|h| is(h)).map(|h| h.size).collect();
++            if !sizes.is_empty() {
++                self.note(format!("{} heaps {what}, {} MB (VICTORY_REPLAY_OPENED)", sizes.len(), sizes.iter().sum::<u64>() >> 20));
++            }
++        }
+         let mut failed = 0;
+         let mut moves: BTreeMap<String, (u32, u64)> = BTreeMap::new();
+         for (index, r) in self.frame.resources.iter().enumerate() {
+@@ -1122,7 +1183,9 @@ impl Player {
+             // opened from title memory (renderer port 1) have the flag, and
+             // were refused ("parameter incorrect"), and the frame's work on
+             // them read nothing, or hung the card.
+-            desc.Flags &= !D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
++            if !matches!(&r.place, Place::Placed { heap, .. } if self.frame.heaps.iter().any(|h| h.id == *heap && opened(h))) {
++                desc.Flags &= !D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
++            }
+             let mut made: Option<ID3D12Resource> = None;
+             let clear: Option<D3D12_CLEAR_VALUE> = r.clear.map(|c| {
+                 // SAFETY: 20 bytes that were a clear value.
+@@ -1549,10 +1612,30 @@ impl Player {
+             self.version_of.push(versions.len() - 1);
+         }
+         let mut made = HashMap::new();
++        let mut patches: Vec<Patch> = Vec::new();
+         let mut full = 0;
+-        for h in &self.frame.descriptor_heaps {
++        // `VICTORY_REPLAY_SLOW=views` or `samplers`: heaps of that kind are made
++        // last, behind others that fill the part of the card's memory the CPU
++        // can write, so they lie in the PC's.
++        let slow = std::env::var("VICTORY_REPLAY_SLOW").ok().map(|v| v == "samplers");
++        let mut order: Vec<_> = self.frame.descriptor_heaps.iter().collect();
++        order.sort_by_key(|h| slow == Some(h.kind == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER.0));
++        let mut fillers: Vec<ID3D12DescriptorHeap> = Vec::new();
++        for h in order {
+             let sampler = h.kind == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER.0;
+             let kind = D3D12_DESCRIPTOR_HEAP_TYPE(h.kind);
++            if slow == Some(sampler) {
++                for count in [1u32 << 20; 8].into_iter().chain([1 << 15; 16]) {
++                    let d = D3D12_DESCRIPTOR_HEAP_DESC {
++                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++                        NumDescriptors: count,
++                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
++                        NodeMask: 0,
++                    };
++                    // SAFETY: plain creation.
++                    fillers.extend(unsafe { self.device.CreateDescriptorHeap(&d) }.ok());
++                }
++            }
+             let make = |flags| -> windows::core::Result<ID3D12DescriptorHeap> {
+                 let d = D3D12_DESCRIPTOR_HEAP_DESC {
+                     Type: kind,
+@@ -1609,8 +1692,25 @@ impl Player {
+                         }
+                     }
+                 }
++                // `VICTORY_REPLAY_ONE_HEAP=1`: the versions are written into one
++                // heap, one after the other ([`Patch`]): of 16 heaps of 64 MB
++                // only two lie where the game's one does.
++                let one = std::env::var("VICTORY_REPLAY_ONE_HEAP").is_ok_and(|v| v == "1");
++                let patch = |version: usize, to: &ID3D12DescriptorHeap, slots: Vec<u32>| -> Result<Patch> {
++                    let from = self.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                        Type: kind,
++                        NumDescriptors: slots.len().max(1) as u32,
++                        ..Default::default()
++                    })?;
++                    let p = Patch { version, to: to.clone(), from, slots, kind, step };
++                    let into = p.from.GetCPUDescriptorHandleForHeapStart().ptr;
++                    for (k, &i) in p.slots.iter().enumerate() {
++                        self.device.CopyDescriptorsSimple(1, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: into + k * step }, at(i), kind);
++                    }
++                    Ok(p)
++                };
+                 let mut all = Vec::new();
+-                for changes in &versions {
++                for (version, changes) in versions.iter().enumerate() {
+                     let mine: Vec<&(u32, u32, Slot)> =
+                         changes.iter().filter(|(id, _, _)| *id == h.id).collect();
+                     for (_, i, s) in &mine {
+@@ -1639,6 +1739,12 @@ impl Player {
+                         all.push(same);
+                         continue;
+                     }
++                    if one && let Some(Version { heap, gpu }) = all.last() {
++                        patches.push(patch(version, heap, mine.iter().map(|c| c.1).filter(|i| *i < h.count).collect())?);
++                        let same = Version { heap: ID3D12DescriptorHeap::clone(heap), gpu: *gpu };
++                        all.push(same);
++                        continue;
++                    }
+                     let heap = match make(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) {
+                         Ok(heap) => heap,
+                         // Room for no more of them: the changes go into the
+@@ -1670,6 +1776,12 @@ impl Player {
+                         kind,
+                     );
+                     let gpu = heap.GetGPUDescriptorHandleForHeapStart().ptr;
++                    tracing::info!("heap {} of {} {}: {}", h.id, h.count, if sampler { "samplers" } else { "views" }, crate::descriptor::host::heap_place(heap.GetCPUDescriptorHandleForHeapStart().ptr));
++                    if one {
++                        let later: BTreeSet<u32> =
++                            versions[version + 1..].iter().flatten().filter(|c| c.0 == h.id && c.1 < h.count).map(|c| c.1).collect();
++                        patches.push(patch(0, &heap, later.into_iter().collect())?);
++                    }
+                     all.push(Version { heap, gpu });
+                 }
+                 made.insert(h.id, (all, step as u64));
+@@ -1681,7 +1793,9 @@ impl Player {
+                 }
+             }
+         }
++        drop(fillers);
+         self.descriptors = made;
++        self.patches = patches;
+         if versions.len() > 1 {
+             self.notes.push(format!(
+                 "{} versions of the descriptor heaps (views replaced during the frame)",
+@@ -1813,7 +1927,7 @@ impl Player {
+         }
+         for (n, batch) in batches.iter().enumerate() {
+             let k = n % stagings.len();
+-            self.worker.wait(stagings[k].2)?;
++            self.worker.wait(stagings[k].2).with_context(|| format!("part {n} of {} of the contents", batches.len()))?;
+             let map = stagings[k].1;
+             let next = AtomicUsize::new(0);
+             let failed: std::sync::Mutex<Option<std::io::Error>> = std::sync::Mutex::default();
+@@ -3813,6 +3927,8 @@ impl Player {
+     fn send(&mut self, s: &Sends, o: &Options) -> Result<Vec<u64>> {
+         let cast = |l: &ID3D12GraphicsCommandList| l.cast::<ID3D12CommandList>().map(Some);
+         let mut submissions: Vec<Vec<Option<ID3D12CommandList>>> = Vec::new();
++        // Each one's version of the descriptor heaps.
++        let mut versions: Vec<usize> = Vec::new();
+         // What each list sent is, for `--wait-lists`.
+         let mut names: Vec<String> = Vec::new();
+         let mut place = 0;
+@@ -3846,6 +3962,7 @@ impl Player {
+                 _ => submissions.push(all),
+             }
+             open = true;
++            versions.resize(submissions.len(), self.version_of.get(i).copied().unwrap_or(0));
+         }
+         if o.join_parts > 0 {
+             // Rebuilt from the steps: per group, each submission's copies and
+@@ -3925,9 +4042,22 @@ impl Player {
+             bail!("the debug layer found errors in the lists made, so none was sent: {}", said.join("; "));
+         }
+         let mut sent = 0;
++        if !self.patches.is_empty() && (o.join_quiet || o.join_parts > 0 || o.one_submit) {
++            bail!("VICTORY_REPLAY_ONE_HEAP=1 goes with submissions sent one by one");
++        }
++        versions.resize(submissions.len(), versions.last().copied().unwrap_or(0));
++        let mut version = 0;
++        // SAFETY: the run before has finished (so has, below, what was sent).
++        self.patches.iter().filter(|p| p.version == 0).for_each(|p| unsafe { p.write(&self.device) });
+         // SAFETY: closed lists whose last run has finished.
+         unsafe {
+-            for all in &submissions {
++            for (n, all) in submissions.iter().enumerate() {
++                let next = if self.patches.is_empty() { 0 } else { versions[n] };
++                if next != version {
++                    self.worker.idle()?;
++                    self.patches.iter().filter(|p| p.version > version && p.version <= next).for_each(|p| p.write(&self.device));
++                    version = next;
++                }
+                 if !o.wait_lists {
+                     self.worker.queue.ExecuteCommandLists(all);
+                     if o.pace > 0.0 {
+@@ -4392,6 +4522,25 @@ fn heap_flags(recorded: i32) -> D3D12_HEAP_FLAGS {
+     D3D12_HEAP_FLAGS(recorded & !drop)
+ }
+ 
++/// Whether a heap is opened on memory of ours, as the host opened it on the
++/// title's (`VICTORY_REPLAY_OPENED=1`), and not made as a heap of the PC's.
++fn opened(h: &wire::Heap) -> bool {
++    h.flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER.0 != 0 && std::env::var("VICTORY_REPLAY_OPENED").is_ok_and(|v| v == "1")
++}
++
++/// Whether a heap opened from the title's memory lies on the card
++/// (`VICTORY_REPLAY_OPENED=card`, or only some of them: `card,list=<file of
++/// heap ids, one a line>`).
++fn opened_on_card(h: &wire::Heap) -> bool {
++    h.flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER.0 != 0
++        && std::env::var("VICTORY_REPLAY_OPENED").is_ok_and(|v| {
++            v == "card"
++                || v.strip_prefix("card,list=")
++                    .and_then(|file| std::fs::read_to_string(file).ok())
++                    .is_some_and(|t| t.lines().any(|l| l.trim().parse() == Ok(h.id)))
++        })
++}
++
+ /// Copies a resource into its copy to restore from (`save`), or back. A
+ /// texture's copy in `flat` is a buffer of its subresources as
+ /// `GetCopyableFootprints` lays them out.
 diff --git a/crates/victory-gpu/src/replay/record.rs b/crates/victory-gpu/src/replay/record.rs
-index 7adc6e0..b89ba21 100644
+index 7adc6e0..5f08f1e 100644
 --- a/crates/victory-gpu/src/replay/record.rs
 +++ b/crates/victory-gpu/src/replay/record.rs
-@@ -1950,7 +1950,13 @@ unsafe fn note(this: Ptr, cmd: impl FnOnce(&Recorder) -> Cmd) {
+@@ -331,8 +331,9 @@ pub(super) struct Recorder {
+     next: AtomicU32,
+     ids: Ids,
+     pub(super) resources: RwLock<HashMap<u32, Arc<Res>>>,
+-    /// Buffers by their GPU address: size and id.
+-    addresses: RwLock<BTreeMap<u64, (u64, u32)>>,
++    /// Buffers' sizes by GPU address and id: buffers placed in one heap may
++    /// have the same start, and one's end leaves the other.
++    addresses: RwLock<BTreeMap<(u64, u32), u64>>,
+     pub(super) descriptors: RwLock<Heaps>,
+     lists: RwLock<HashMap<usize, Arc<ListState>>>,
+     pub(super) heaps: Mutex<HashMap<u32, wire::Heap>>,
+@@ -512,12 +513,17 @@ impl Recorder {
+         if address == 0 {
+             return Va::Null {};
+         }
+-        match read(&self.addresses).range(..=address).next_back() {
+-            Some((&start, &(size, res))) if address - start < size => Va::At {
++        // Not only the last one before it: a short buffer may lie in a long
++        // one's memory (title memory in place).
++        // ponytail: 64 back; a longer look when one lies in front of more.
++        let all = read(&self.addresses);
++        let mut before = all.range(..=(address, u32::MAX)).rev().take(64);
++        match before.find(|&(&(start, _), &size)| address - start < size) {
++            Some((&(start, res), _)) => Va::At {
+                 res,
+                 offset: address - start,
+             },
+-            _ => Va::Unknown { address },
++            None => Va::Unknown { address },
+         }
+     }
+ 
+@@ -579,7 +585,7 @@ impl Recorder {
+             }
+         }
+         if va != 0 {
+-            write(&self.addresses).insert(va, (desc.width, id));
++            write(&self.addresses).insert((va, id), desc.width);
+         }
+         let res = Arc::new(Res {
+             id,
+@@ -622,10 +628,7 @@ impl Recorder {
+                 self.ids.remove(ptr, id);
+                 write(&self.resources).remove(&id);
+                 if va != 0 {
+-                    let mut all = write(&self.addresses);
+-                    if all.get(&va).is_some_and(|&(_, i)| i == id) {
+-                        all.remove(&va);
+-                    }
++                    write(&self.addresses).remove(&(va, id));
+                 }
+                 lock(&self.states).remove(id);
+                 lock(&self.names).remove(&id);
+@@ -1688,10 +1691,17 @@ unsafe extern "system" fn create_placed(
+             this, heap, offset, desc, state, clear, iid, out,
+         );
+         if let Some((r, p)) = made(hr, out) {
+-            // One opened from memory was not seen made.
+-            let heap = r.ids.get(heap as usize).unwrap_or_else(|| {
++            // One opened from memory was not seen made; nor is a heap's end,
++            // after which another may be at its place.
++            let d = borrow::<ID3D12Heap>(heap).GetDesc();
++            let known = r.ids.get(heap as usize);
++            let same = |id: &u32| {
++                lock(&r.heaps)
++                    .get(id)
++                    .is_some_and(|h| h.size == d.SizeInBytes)
++            };
++            let heap = known.filter(same).unwrap_or_else(|| {
+                 let id = r.id();
+-                let d = borrow::<ID3D12Heap>(heap).GetDesc();
+                 r.problem("a heap opened from existing memory: a replay makes one like it");
+                 lock(&r.heaps).insert(id, heap_of(id, &d));
+                 r.ids.set(heap as usize, id);
+@@ -1950,7 +1960,13 @@ unsafe fn note(this: Ptr, cmd: impl FnOnce(&Recorder) -> Cmd) {
  unsafe extern "system" fn list_close(this: Ptr) -> HRESULT {
      // SAFETY: as above.
      unsafe {
@@ -3943,11 +5364,86 @@ index d07a5e8..9a6a8be 100644
  /// A part of a chain: what was done, or waited for, from when to when.
  #[derive(Clone, Debug, PartialEq)]
  pub(super) struct Part {
+diff --git a/crates/victory-gpu/src/vram.rs b/crates/victory-gpu/src/vram.rs
+index 27f7b18..1078c59 100644
+--- a/crates/victory-gpu/src/vram.rs
++++ b/crates/victory-gpu/src/vram.rs
+@@ -862,6 +862,8 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
+     let percent = |part: u64| (part * 100).checked_div(budget).unwrap_or(0);
+     let rest = used.saturating_sub(known);
+     let rest_parts = rest_split(rest, used, crate::ledger::on().then(|| crate::ledger::totals()[0]));
++    #[cfg(feature = "diagnostics")]
++    tracing::info!("host heaps: {}", crate::descriptor::host::heaps_place());
+     tracing::info!(
+         "video memory policy (VICTORY_VRAM_POLICY): budget {} MB, aiming under {} MB ({}%; new textures made up to {}%, VICTORY_VRAM_GAP={}), in use {} MB ({}% of the budget), {} MB of the PC's shared with the card; ours: render targets, depth and textures the card writes {} MB; blocks of textures {} MB ({} of textures, {} given back and resting, {} empty blocks kept of {} {} MB, holes {} MB = {}% of the blocks in use, {} MB of them in blocks under half full); textures the title fills outside blocks {} MB; buffers' copies in the card's memory {} MB, ray tracing arenas {} MB, swap chain and upscaler contexts as measured {} MB; the rest (driver, pipelines, descriptor heaps, the layer's other buffers...) {} MB ({}); in the last {} looks: {} over the budget, {} over the line; {} textures let go {} MB, {} of them {} MB over the line, {} blocks given back to the system, {} budget changes said; textures kept first by residency priority (VICTORY_VRAM_PRIORITY): {} ({} refused)",
+         mb(budget),
 diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
-index e55ae08..ba855cf 100644
+index e55ae08..321e243 100644
 --- a/crates/victory-gpu/src/watch.rs
 +++ b/crates/victory-gpu/src/watch.rs
-@@ -1532,7 +1532,7 @@ static ANY_WRITE_BUCKET: [std::sync::atomic::AtomicU64; OUR_WRITE_BUCKETS] =
+@@ -30,6 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
+ use std::ops::{Bound, RangeBounds};
+ use std::sync::{Condvar, Mutex, RwLock};
+ 
++pub(crate) mod quiet;
++
+ /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
+ /// 4 KiB pages fold into it). Finer units made the checks of the world's
+ /// big buffers cost more than the copies they saved.
+@@ -913,6 +915,18 @@ fn spread_each<T: Send>(n: usize, each: impl Fn(usize) -> T + Sync) -> Vec<T> {
+ /// last asked, in order, each once, with their written parts; `None` if the range is not write-watched
+ /// memory of one reservation. The caller holds the range ([`Asking`]).
+ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
++    let Some(awake) = quiet::awake(first, last) else {
++        return kernel_asked(first, last);
++    };
++    // (Not refused: the kernel told of other memory of the reservation. If it
++    // is all the same, all of it counts as written: what was found of the
++    // others is forgotten by the kernel already.)
++    let of = |&(from, to): &(usize, usize)| kernel_asked(from, to).unwrap_or_else(|| (from..to).map(|page| (page, WHOLE)).collect());
++    Some(awake.iter().flat_map(of).collect())
++}
++
++/// [`kernel_written`] of all of it, asleep or not.
++fn kernel_asked(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
+     use windows_sys::Win32::System::Memory::GetWriteWatch;
+     const WRITE_WATCH_FLAG_RESET: u32 = 1;
+     FOUND.with(|found| {
+@@ -967,6 +981,7 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
+                 _ => pages.push((page, part)),
+             }
+         }
++        quiet::asked(first, last, &pages);
+         Some(pages)
+     })
+ }
+@@ -1049,7 +1064,7 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
+         .iter()
+         // Not view memory known by its bits: the kernel would refuse the
+         // asking (and, asked together with others, theirs).
+-        .filter(|r| r.0 < r.1 && !published(r.0, r.1) && !refused_as_view(r.0, r.1) && !gpu_only(r.0, r.1))
++        .filter(|r| !skipped_by_kernel(r.0, r.1))
+         .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)));
+     pieces.extend(asked_of);
+     if pieces.len() < 2 {
+@@ -1363,7 +1378,7 @@ fn ask_rest(ranges: &[(usize, usize)], held: bool) {
+     let mut held_ahead = Ahead::new();
+     held_ahead.set(std::mem::take(&mut ahead));
+     for &(start, end) in ranges {
+-        if start >= end || published(start, end) || refused_as_view(start, end) || gpu_only(start, end) {
++        if skipped_by_kernel(start, end) {
+             continue;
+         }
+         let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+@@ -1428,6 +1443,7 @@ fn alone(start: usize, end: usize, pages: usize, took: std::time::Duration) {
+ /// Diagnostics, for the frame lines: [`ALONE`] per frame, the busiest.
+ #[cfg(feature = "diagnostics")]
+ pub(crate) fn alone_line(frames: f64) {
++    quiet::line(frames);
+     let all = ALONE.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+     if all.is_empty() {
+         return;
+@@ -1532,7 +1548,7 @@ static ANY_WRITE_BUCKET: [std::sync::atomic::AtomicU64; OUR_WRITE_BUCKETS] =
  /// title's reads come by some ten thousand times a frame. The same answer for
  /// the whole run: what a guard begins it ends.)
  fn our_writes_noted() -> bool {
@@ -3956,7 +5452,58 @@ index e55ae08..ba855cf 100644
  }
  
  fn bump_write_buckets(table: &[std::sync::atomic::AtomicU64; OUR_WRITE_BUCKETS], first: usize, last: usize, epoch: u64) {
-@@ -5033,7 +5033,11 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
+@@ -1757,9 +1773,15 @@ pub(crate) fn merge_page_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize,
+ }
+ 
+ /// Whether `[start, end)` is skipped by kernel write-watch askings (empty,
+-/// already published by guards, known view memory, or GPU-only).
++/// already published by guards, known view memory, GPU-only, or shown by the
++/// runtime's table ([`crate::soft`], which answers for it and which the kernel
++/// refuses; `VICTORY_ASK_SOFT=0` asks all the same, as before).
+ pub(crate) fn skipped_by_kernel(start: usize, end: usize) -> bool {
+-    start >= end || published(start, end) || refused_as_view(start, end) || gpu_only(start, end)
++    start >= end
++        || published(start, end)
++        || refused_as_view(start, end)
++        || gpu_only(start, end)
++        || (crate::toggled!("VICTORY_ASK_SOFT") && crate::soft::involved(start, end))
+ }
+ 
+ /// Asks the kernel write watch about `ranges` (byte spans `(start, end)`)
+@@ -1778,7 +1800,7 @@ pub(crate) fn ask_early_ranges(ranges: &[(usize, usize)], stop: &std::sync::atom
+     let gen_before = our_write_gen();
+     let mut pieces: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+     for &(start, end) in ranges {
+-        if start < end && !published(start, end) && !refused_as_view(start, end) && !gpu_only(start, end) {
++        if !skipped_by_kernel(start, end) {
+             pieces.push((start / PAGE, end.div_ceil(PAGE)));
+         }
+     }
+@@ -3071,6 +3093,7 @@ fn placeholder(block: usize) -> bool {
+ /// The runtime gave the title memory at `[at, at + len)`, allocated or
+ /// committed: what was known of holes there is asked again.
+ pub fn title_memory_allocated(at: usize, len: usize) {
++    quiet::forget(at, len);
+     if len == 0 || !known_holes() {
+         return;
+     }
+@@ -4863,6 +4886,7 @@ fn unguard(g: &Guards, blocks: &[usize]) {
+ /// reads into its own memory.
+ pub fn writing(at: usize, len: usize) {
+     crate::soft::bytes_changed(at, len);
++    quiet::wake(at, len);
+     // The length is the title's (`fread`'s size times count, saturated).
+     let end = at.saturating_add(len);
+     let last = end.div_ceil(BLOCK);
+@@ -4914,6 +4938,7 @@ pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
+         }
+         #[cfg(test)]
+         in_flight(Step::WriteNoted);
++        quiet::wake(at, len);
+     }
+     if port_guard() {
+         let g = guards_timed_shared();
+@@ -5033,7 +5058,11 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
              return;
          }
      }
@@ -3969,7 +5516,7 @@ index e55ae08..ba855cf 100644
          let g = guards();
          let guarded = g.protected.range(at / BLOCK..end.div_ceil(BLOCK)).count() as u64;
          if pages {
-@@ -5395,8 +5399,10 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
+@@ -5395,18 +5424,27 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
  /// The title is about to free or decommit memory of its own,
  /// `[at, at + len)`, or with no length the whole allocation at `at`: what
  /// was noted of its blocks (guarded, clean, absent) would be taken for true
@@ -3982,7 +5529,10 @@ index e55ae08..ba855cf 100644
      if len != 0 {
          note_our_write(at, len);
      } else {
-@@ -5406,7 +5412,13 @@ pub fn title_memory_freed(at: usize, len: usize) {
+         note_global_our_write();
+     }
+     gpu_only_freed(at, len);
++    quiet::forget(at, len);
      // Title memory in place there (`crate::inplace`): let go first, so the
      // heap on its pages does not refuse the call. (Asked of Windows only
      // with something in place.)
@@ -3997,7 +5547,22 @@ index e55ae08..ba855cf 100644
      if len != 0 {
          forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
      } else if VIEWS.any(at / BLOCK, at / BLOCK + 1) {
-@@ -8505,7 +8517,7 @@ mod kernel_write_tests {
+@@ -5546,6 +5584,14 @@ pub(crate) fn install() {
+         {
+             return EXCEPTION_CONTINUE_EXECUTION;
+         }
++        // Memory asleep: awake now, and the write made again.
++        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
++            && r.NumberParameters >= 2
++            && r.ExceptionInformation[0] == WRITE
++            && quiet::fault(r.ExceptionInformation[1])
++        {
++            return EXCEPTION_CONTINUE_EXECUTION;
++        }
+         // A fault of our own copies (`crate::safecopy`): whatever it is, if
+         // it is not a block we guard, the copy fails and goes on from there.
+         let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
+@@ -8505,7 +8551,7 @@ mod kernel_write_tests {
                  match how {
                      "allocated" => title_memory_allocated(at, BLOCK),
                      "soft" => soft_page_mapped(at, BLOCK),
@@ -4006,6 +5571,440 @@ index e55ae08..ba855cf 100644
                  }
                  let _ = told.send(());
              });
+diff --git a/crates/victory-gpu/src/watch/quiet.rs b/crates/victory-gpu/src/watch/quiet.rs
+new file mode 100644
+index 0000000..24876ee
+--- /dev/null
++++ b/crates/victory-gpu/src/watch/quiet.rs
+@@ -0,0 +1,428 @@
++//! Quiet title memory sleeps (`VICTORY_ASK_SLEEP=1`, off by default).
++//!
++//! A frame asks the kernel about some 840 MB of write-watched title memory to
++//! find some 600 written pages of 4 KiB: 110 askings, 9 ms of the submitting
++//! thread. Most of what is asked is never written. Memory that no asking found
++//! written for [`QUIET`] is made read-only here and not asked about: until the
++//! title writes there, which faults, the answer is known. The first write wakes
++//! its MiB, and that is asked about as before.
++//!
++//! What an asking answers is what the kernel would have answered. A block is
++//! [`ASLEEP`] only once it is read-only and the kernel was asked (without its
++//! account being reset) and knew of no write; a write after that faults, and
++//! [`ASLEEP`] is cleared before the memory is writable again. So who finds the
++//! bit set asks before the write, like one who asks the kernel just before it.
++//!
++//! The kernel's own writes do not fault: the runtime tells of them first
++//! (`super::kernel_writing`), and what it frees, commits or protects itself
++//! ([`wake`], [`forget`]).
++
++use super::{BLOCK, Bits, kernel_left_alone_in};
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Mutex, MutexGuard, RwLock};
++use std::time::{Duration, Instant};
++
++/// What wakes together: 1 MiB, in blocks.
++const CHUNK: usize = (1 << 20) / BLOCK;
++/// How long memory is not found written before it sleeps, at first; twice as
++/// long after each write that wakes it, up to [`MOST`].
++const QUIET: Duration = Duration::from_secs(2);
++const MOST: Duration = Duration::from_secs(64);
++/// Blocks put to sleep by one asking, at most (8 MiB).
++const AT_ONCE: usize = 8 * CHUNK;
++/// Blocks asleep between two that are not, from which on the two are asked
++/// about apart (4 MiB: walking them takes the kernel some 20 us).
++const APART: usize = 4 * CHUNK;
++
++/// Read-only by our hand, or about to be: a write there faults and wakes it.
++static SHUT: Bits = Bits::new();
++/// Read-only, and not written since an asking: nothing to ask about.
++static ASLEEP: Bits = Bits::new();
++/// The allocations (blocks) that have memory asleep: an asking that reaches
++/// out of one may meet memory the kernel refuses to tell of, and is not cut.
++static PLACES: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
++
++struct Chunk {
++    /// Last found written, or first asked about.
++    since: Instant,
++    need: Duration,
++}
++
++/// By chunk. Held while [`SHUT`] and [`ASLEEP`] change; nothing of the title's
++/// is written with it held.
++static CHUNKS: Mutex<Option<HashMap<usize, Chunk>>> = Mutex::new(None);
++
++/// Since the last line: askings that were not made, 64 KiB blocks that were
++/// not asked about, blocks that fell asleep, chunks woken by a write, by the
++/// runtime; nanoseconds of making blocks read-only or writable.
++static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
++
++#[cfg(feature = "diagnostics")]
++pub(crate) fn line(frames: f64) {
++    let [whole, blocks, slept, woken, told, ns] = COUNTS.each_ref().map(|n| n.swap(0, Relaxed) as f64 / frames);
++    tracing::info!(
++        "quiet memory (VICTORY_ASK_SLEEP), per frame: {whole:.1} askings not made, {:.0} MB not asked about; {:.2} MB fell asleep, \
++         {woken:.2} MiB woken by a write and {told:.2} by the runtime, {:.2} ms changing protections",
++        blocks * (BLOCK >> 10) as f64 / 1024.0,
++        slept * (BLOCK >> 10) as f64 / 1024.0,
++        ns / 1e6,
++    );
++}
++
++fn on() -> bool {
++    #[cfg(test)]
++    if tests::ON.get() {
++        return true;
++    }
++    static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *SET.get_or_init(|| crate::switch::on("VICTORY_ASK_SLEEP")) && crate::toggled!("VICTORY_ASK_SLEEP")
++}
++
++fn quiet() -> Duration {
++    #[cfg(test)]
++    if tests::ON.get() {
++        return Duration::ZERO;
++    }
++    QUIET
++}
++
++fn chunks() -> MutexGuard<'static, Option<HashMap<usize, Chunk>>> {
++    CHUNKS.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// The runs of blocks of `[first, last)` to ask the kernel about; `None`:
++/// all of it at once, as if nothing slept.
++pub(super) fn awake(first: usize, last: usize) -> Option<Vec<(usize, usize)>> {
++    // (Switched off while it runs, what sleeps is asked about again.)
++    if !ASLEEP.any(first, last) || !on() {
++        return None;
++    }
++    let one = |&(from, to): &(usize, usize)| from <= first && last <= to;
++    if !PLACES.read().unwrap_or_else(|e| e.into_inner()).iter().any(one) {
++        return None;
++    }
++    let mut runs: Vec<(usize, usize)> = Vec::new();
++    let mut asleep = 0;
++    for block in first..last {
++        if ASLEEP.any(block, block + 1) {
++            asleep += 1;
++            continue;
++        }
++        match runs.last_mut() {
++            Some(run) if block - run.1 < APART => run.1 = block + 1,
++            _ => runs.push((block, block + 1)),
++        }
++    }
++    COUNTS[0].fetch_add(u64::from(runs.is_empty()), Relaxed);
++    COUNTS[1].fetch_add(asleep, Relaxed);
++    Some(runs)
++}
++
++/// The kernel was asked about blocks `[first, last)` and found `written` (block
++/// numbers, in order): what has been quiet long enough falls asleep.
++pub(super) fn asked(first: usize, last: usize, written: &[(usize, u16)]) {
++    if !on() {
++        return;
++    }
++    let now = Instant::now();
++    let mut guard = chunks();
++    let chunks = guard.get_or_insert_default();
++    let mut due: Vec<(usize, usize)> = Vec::new();
++    let mut left = AT_ONCE;
++    for chunk in first / CHUNK..last.div_ceil(CHUNK) {
++        let (from, to) = ((chunk * CHUNK).max(first), ((chunk + 1) * CHUNK).min(last));
++        if SHUT.all(from, to) {
++            continue;
++        }
++        let c = chunks.entry(chunk).or_insert(Chunk { since: now, need: quiet() });
++        let wrote = written.get(written.partition_point(|w| w.0 < from)).is_some_and(|w| w.0 < to);
++        if wrote {
++            c.since = now;
++        } else if now.duration_since(c.since) >= c.need && to - from <= left {
++            left -= to - from;
++            match due.last_mut() {
++                Some(run) if run.1 == from => run.1 = to,
++                _ => due.push((from, to)),
++            }
++        }
++    }
++    for (from, to) in due {
++        if !sleep(from, to) {
++            // Not now: looked at again after as long.
++            for chunk in from / CHUNK..to.div_ceil(CHUNK) {
++                if let Some(c) = chunks.get_mut(&chunk) {
++                    c.since = now;
++                }
++            }
++        }
++    }
++}
++
++/// Puts blocks `[from, to)` to sleep, if they can be ([`CHUNKS`] held).
++fn sleep(from: usize, to: usize) -> bool {
++    use windows_sys::Win32::System::Memory::{
++        GetWriteWatch, MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_READONLY, PAGE_READWRITE, VirtualProtect, VirtualQuery,
++    };
++    let (at, len) = (from * BLOCK, (to - from) * BLOCK);
++    // SAFETY: plain data filled in by the query.
++    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
++    // SAFETY: a valid out pointer of the right size.
++    let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
++    let whole = (info.BaseAddress as usize).saturating_add(info.RegionSize) >= at + len;
++    if n == 0 || info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || info.Protect != PAGE_READWRITE || !whole {
++        return false;
++    }
++    (from..to).for_each(|block| SHUT.set(block));
++    // After the bits: a write of the kernel's told of before is seen here, and
++    // one told of after this sees them and waits for the lock we hold.
++    let mut slept = kernel_left_alone_in(from, to).is_empty();
++    if slept {
++        let began = Instant::now();
++        let mut old = 0;
++        // SAFETY: committed memory, read-write until here.
++        slept = unsafe { VirtualProtect(at as *const _, len, PAGE_READONLY, &mut old) } != 0;
++        if slept {
++            // Written since the asking (or never asked about)? Its pages stay
++            // in the kernel's account, for the next asking.
++            let (mut page, mut count, mut unit) = (std::ptr::null_mut(), 1usize, 0u32);
++            // SAFETY: room for one page's address.
++            let failed = unsafe { GetWriteWatch(0, at as *const _, len, &mut page, &mut count, &mut unit) };
++            if failed != 0 || count != 0 {
++                // SAFETY: as above.
++                unsafe { VirtualProtect(at as *const _, len, PAGE_READWRITE, &mut old) };
++                slept = false;
++            }
++        }
++        COUNTS[5].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
++    }
++    if !slept {
++        (from..to).for_each(|block| SHUT.clear(block));
++        return false;
++    }
++    {
++        let mut places = PLACES.write().unwrap_or_else(|e| e.into_inner());
++        let base = info.AllocationBase as usize / BLOCK;
++        let end = (info.BaseAddress as usize + info.RegionSize) / BLOCK;
++        match places.iter_mut().find(|place| place.0 == base) {
++            Some(place) => place.1 = place.1.max(end),
++            None => places.push((base, end)),
++        }
++    }
++    (from..to).for_each(|block| ASLEEP.set(block));
++    COUNTS[2].fetch_add((to - from) as u64, Relaxed);
++    true
++}
++
++/// Wakes what sleeps of `chunk` ([`CHUNKS`] held). Whether anything did.
++fn wake_chunk(chunks: &mut HashMap<usize, Chunk>, chunk: usize) -> bool {
++    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
++    let blocks: Vec<usize> = SHUT.set_in(chunk * CHUNK, (chunk + 1) * CHUNK).collect();
++    if blocks.is_empty() {
++        return false;
++    }
++    let began = Instant::now();
++    blocks.iter().for_each(|&block| ASLEEP.clear(block));
++    for run in blocks.chunk_by(|a, b| a + 1 == *b) {
++        let (at, len) = (run[0] * BLOCK, run.len() * BLOCK);
++        let mut old = 0;
++        // SAFETY: blocks we made read-only.
++        unsafe {
++            if VirtualProtect(at as *const _, len, PAGE_READWRITE, &mut old) != 0 && !matches!(old, PAGE_READONLY | PAGE_READWRITE) {
++                // Not what we left there: other memory's now.
++                VirtualProtect(at as *const _, len, old, &mut old);
++            }
++        }
++    }
++    blocks.iter().for_each(|&block| SHUT.clear(block));
++    COUNTS[5].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
++    if let Some(c) = chunks.get_mut(&chunk) {
++        c.since = Instant::now();
++        c.need = (c.need * 2).min(MOST);
++    }
++    true
++}
++
++/// A write fault at `at`: whether it was memory asleep, and the write is to be
++/// made again.
++pub(super) fn fault(at: usize) -> bool {
++    let block = at / BLOCK;
++    if !SHUT.any(block, block + 1) {
++        return false;
++    }
++    let mut guard = chunks();
++    if wake_chunk(guard.get_or_insert_default(), block / CHUNK) {
++        COUNTS[3].fetch_add(1, Relaxed);
++    }
++    true
++}
++
++/// The kernel or the card's driver is about to write or lock `[at, at + len)`,
++/// or the title to change its protection: what sleeps there wakes, and stays
++/// awake for a while.
++pub fn wake(at: usize, len: usize) {
++    let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
++    if !SHUT.any(first, last) {
++        return;
++    }
++    let mut guard = chunks();
++    let chunks = guard.get_or_insert_default();
++    let shut: Vec<usize> = SHUT.set_in(first, last).map(|block| block / CHUNK).collect();
++    for run in shut.chunk_by(|a, b| a == b) {
++        if wake_chunk(chunks, run[0]) {
++            COUNTS[4].fetch_add(1, Relaxed);
++        }
++    }
++}
++
++/// The title frees or commits `[at, at + len)` (with no length the whole
++/// allocation at `at`): nothing is known of it any more.
++pub(super) fn forget(at: usize, len: usize) {
++    let block = at / BLOCK;
++    let of = |place: &&(usize, usize)| (place.0..place.1).contains(&block);
++    let Some((_, end)) = PLACES.read().unwrap_or_else(|e| e.into_inner()).iter().find(of).copied() else {
++        return;
++    };
++    let len = if len == 0 { (end - block) * BLOCK } else { len };
++    wake(at, len);
++    let gone = at / BLOCK / CHUNK..at.saturating_add(len).div_ceil(BLOCK).div_ceil(CHUNK);
++    if let Some(chunks) = chunks().as_mut() {
++        chunks.retain(|chunk, _| !gone.contains(chunk));
++    }
++    PLACES
++        .write()
++        .unwrap_or_else(|e| e.into_inner())
++        .retain(|place| place.0 * BLOCK != at || place.1 * BLOCK > at.saturating_add(len));
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::{PAGE, kernel_writing, writes};
++    use super::*;
++
++    thread_local! {
++        /// Memory sleeps at the second asking that finds nothing, on this thread.
++        pub(super) static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    }
++
++    fn watched(bytes: usize) -> usize {
++        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
++        const MEM_WRITE_WATCH: u32 = 0x20_0000;
++        super::super::install();
++        // SAFETY: fresh memory.
++        unsafe { VirtualAlloc(std::ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) as usize }
++    }
++
++    fn read_only(at: usize) -> bool {
++        use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, PAGE_READONLY, VirtualQuery};
++        // SAFETY: plain data filled in by the query, with its size.
++        unsafe {
++            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
++            VirtualQuery(at as *const _, &mut info, size_of_val(&info));
++            info.Protect == PAGE_READONLY
++        }
++    }
++
++    #[test]
++    fn quiet_memory_sleeps_and_a_write_wakes_its_mib() {
++        ON.set(true);
++        const BYTES: usize = 4 << 20;
++        let at = watched(BYTES);
++        let last_of = |page: usize| writes(at, at + BYTES, true).unwrap().1.iter().find(|w| w.0 == at / PAGE + page).map(|w| w.1);
++        for _ in 0..3 {
++            let _ = writes(at, at + BYTES, true);
++        }
++        assert!(read_only(at) && read_only(at + BYTES - 1), "asleep");
++        assert_eq!(last_of(20), None);
++        // SAFETY: our own memory.
++        unsafe { ((at + 20 * PAGE + 5) as *mut u8).write_volatile(7) };
++        assert!(!read_only(at + 20 * PAGE) && read_only(at), "its MiB alone is awake");
++        let first = last_of(20).expect("the write is told");
++        assert_eq!(last_of(20), Some(first), "and not told again");
++        assert_eq!(last_of(21), None);
++        // Another, after it fell asleep again.
++        for _ in 0..3 {
++            let _ = writes(at, at + BYTES, true);
++        }
++        std::thread::sleep(Duration::from_millis(2));
++        // SAFETY: as above.
++        unsafe { ((at + 20 * PAGE) as *mut u8).write_volatile(8) };
++        assert!(last_of(20).unwrap() > first);
++        // The kernel's writes are told of first.
++        for _ in 0..3 {
++            let _ = writes(at, at + BYTES, true);
++        }
++        let writing = kernel_writing(at + PAGE, 100);
++        assert!(!read_only(at + PAGE));
++        for _ in 0..3 {
++            let _ = writes(at, at + BYTES, true);
++        }
++        assert!(!read_only(at + PAGE), "left alone while the kernel writes");
++        drop(writing);
++        // Freed and there again: nothing known.
++        super::super::title_memory_freed(at, 0);
++        assert!(!read_only(at) && !ASLEEP.any(at / BLOCK, (at + BYTES) / BLOCK) && !SHUT.any(at / BLOCK, (at + BYTES) / BLOCK));
++        ON.set(false);
++    }
++
++    /// Four threads write pages at random while one asks and copies what it is
++    /// told was written: in the end its copy is the memory.
++    #[test]
++    fn no_write_into_memory_asleep_is_lost() {
++        const BYTES: usize = 8 << 20;
++        let at = watched(BYTES);
++        let stop = std::sync::atomic::AtomicBool::new(false);
++        std::thread::scope(|s| {
++            let asker = s.spawn(|| {
++                ON.set(true);
++                let mut copy = vec![0u64; BYTES / PAGE];
++                let mut seen = vec![0u64; BYTES / PAGE];
++                let mut round = || {
++                    for (page, asking) in writes(at, at + BYTES, true).unwrap().1 {
++                        let page = page - at / PAGE;
++                        if seen[page] < asking {
++                            seen[page] = asking;
++                            // SAFETY: our own memory; the writers store whole words.
++                            copy[page] = unsafe { ((at + page * PAGE) as *const u64).read_volatile() };
++                        }
++                    }
++                    copy.clone()
++                };
++                let mut rounds = 0;
++                while !stop.load(Relaxed) {
++                    round();
++                    rounds += 1;
++                }
++                (round(), rounds)
++            });
++            let writers: Vec<_> = (0..4u64)
++                .map(|n| {
++                    s.spawn(move || {
++                        let mut x = n + 1;
++                        for k in 0..4000u64 {
++                            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++                            // (Each its own pages.)
++                            let page = (x >> 33) as usize % (BYTES / PAGE / 4) * 4 + n as usize;
++                            // SAFETY: our own memory.
++                            unsafe { ((at + page * PAGE) as *mut u64).write_volatile(k + 1) };
++                            if k % 16 == 0 {
++                                std::thread::sleep(Duration::from_micros(200));
++                            }
++                        }
++                    })
++                })
++                .collect();
++            for w in writers {
++                w.join().unwrap();
++            }
++            stop.store(true, Relaxed);
++            let (copy, rounds) = asker.join().unwrap();
++            assert!(rounds > 10, "{rounds}");
++            for (page, &word) in copy.iter().enumerate() {
++                // SAFETY: our own memory.
++                assert_eq!(word, unsafe { ((at + page * PAGE) as *const u64).read_volatile() }, "page {page}");
++            }
++        });
++        assert!(COUNTS[2].load(Relaxed) > 0 && COUNTS[3].load(Relaxed) > 0, "some fell asleep and some were woken");
++    }
++}
 diff --git a/crates/victory-hle/Cargo.toml b/crates/victory-hle/Cargo.toml
 index 538a849..92397af 100644
 --- a/crates/victory-hle/Cargo.toml
@@ -4879,10 +6878,20 @@ index 29db201..c921391 100644
      /// is removed.
      #[test]
 diff --git a/crates/victory-hle/src/modules/xmem.rs b/crates/victory-hle/src/modules/xmem.rs
-index 345b30c..6375fc1 100644
+index 345b30c..29e2226 100644
 --- a/crates/victory-hle/src/modules/xmem.rs
 +++ b/crates/victory-hle/src/modules/xmem.rs
-@@ -354,6 +354,30 @@ pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
+@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Memory::{
+     MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
+     MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3,
+     MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT,
+-    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualQueryEx,
++    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect,
++    VirtualQueryEx,
+ };
+ use windows_sys::Win32::System::ProcessStatus::{
+     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
+@@ -354,6 +355,30 @@ pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
      }
  }
  
@@ -4913,7 +6922,7 @@ index 345b30c..6375fc1 100644
  /// The system allocator behind [`XMemAlloc`].
  pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
      if attributes & ALLOC_32BIT != 0 {
-@@ -368,6 +392,17 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
+@@ -368,6 +393,17 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
      let Some(layout) = layout(size, attributes) else {
          return std::ptr::null_mut();
      };
@@ -4931,7 +6940,7 @@ index 345b30c..6375fc1 100644
      // shortcut: the host heap's addresses lie above 2^40, unlike the
      // console's; nothing seen builds ray-tracing structures in this memory
      // (the title uses its GPU heap). Sub-allocate from a
-@@ -401,6 +436,10 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
+@@ -401,6 +437,10 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
              VirtualFree(address, 0, MEM_RELEASE);
              return;
          }
@@ -4942,7 +6951,7 @@ index 345b30c..6375fc1 100644
          let user = address.cast::<u8>();
          let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
          dealloc(
-@@ -3263,6 +3302,7 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
+@@ -3263,6 +3303,7 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
      const MEM_COALESCE_PLACEHOLDERS: u32 = 1;
      // Not under a page-mapping copy still to be done ([`map_aliases_later`]).
      wait_aliases();
@@ -4950,15 +6959,14 @@ index 345b30c..6375fc1 100644
      // Splitting and joining placeholders changes nothing they show.
      if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
          // The table of streamed pages forgets it first (`soft`; nothing to
-@@ -3270,10 +3310,23 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
+@@ -3270,10 +3311,31 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
          if !legacy::on() {
              soft::freed(address as usize, size);
          }
 -        victory_gpu::title_memory_freed(address as usize, size);
 +        in_place = victory_gpu::title_memory_freed(address as usize, size);
-     }
-     // SAFETY: the title's own arguments.
--    unsafe { VirtualFree(address, size, kind) }
++    }
++    // SAFETY: the title's own arguments.
 +    let mut done = unsafe { VirtualFree(address, size, kind) };
 +    // Memory that was in place is the card's until the last list that holds
 +    // its heap is done, a few frames: not the title's to see.
@@ -4968,14 +6976,31 @@ index 345b30c..6375fc1 100644
 +        std::thread::sleep(std::time::Duration::from_millis(5));
 +        // SAFETY: as above.
 +        done = unsafe { VirtualFree(address, size, kind) };
-+    }
+     }
 +    if done == 0 && in_place {
 +        tracing::warn!(address = format_args!("{address:p}"), size, kind, "title memory in place not freed in half a second");
 +    }
 +    done
++}
++
++/// The title's own `VirtualProtect`: what the GPU side made read-only there
++/// for being quiet is the title's again first.
++extern "system" fn title_virtual_protect(address: *const c_void, size: usize, protect: u32, old: *mut u32) -> BOOL {
++    victory_gpu::title_memory_protecting(address as usize, size);
+     // SAFETY: the title's own arguments.
+-    unsafe { VirtualFree(address, size, kind) }
++    unsafe { VirtualProtect(address, size, protect, old) }
  }
  
  pub(crate) fn module() -> HleModule {
+@@ -3281,6 +3343,7 @@ pub(crate) fn module() -> HleModule {
+         name: "xmem",
+         dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*"],
+         exports: vec![
++            crate::HleExport { name: "VirtualProtect", address: title_virtual_protect as *const () as usize },
+             crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
+             hle_export!(XMemAlloc),
+             hle_export!(XMemFree),
 diff --git a/crates/victory-loader/src/console_insn.rs b/crates/victory-loader/src/console_insn.rs
 index 1be130b..192fce0 100644
 --- a/crates/victory-loader/src/console_insn.rs
