@@ -193,7 +193,8 @@ against 36.9 ms in four runs by turns), and it brings sound on threads of its ow
 through the PC's FSR. I am moving the patch onto 0.5.0, after the checks listed in
 [RESEARCH.md](RESEARCH.md), section 11. Until then the patch stays on 925ac0a. On the 0.5.0 copy, with
 1.5 GB of the game's memory on the card instead of 1 GB, the first room takes 35.6 to 36.7 ms a frame
-(about 28 frames a second) in every run of the day since, and 36.2 over 15 minutes.
+(about 28 frames a second) in every run of the day since, and 36.2 over 15 minutes. With 2 GB it took 35.4
+and 35.5 ms in two runs by turns against 36.8 and 36.1, the best frames so far (28.2 frames a second).
 
 ## What the runs found
 
