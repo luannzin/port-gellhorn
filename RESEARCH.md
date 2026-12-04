@@ -1458,11 +1458,62 @@ loading):
 The rest of the 2.2 ms is the shaders themselves, which these two parts do not switch. Pictures right in the diner's
 cutscene, at the title card and at the cell's window (014524). It is on in the preset now.
 
-One run with screenshots (014302) stopped 22 s into the game's boot with the game's own crash report and no reason in
-it. The game has written seven such reports on this PC since 2026-12-01, without this switch. The next run with the
-same settings went its full length. An earlier run with it (011621)
-gave 40.4 ms with the submit thread at 28.1. Two helpers were working on this PC at the time. That is the most likely
-reason, but it is not proven.
+An earlier run with it (011621) gave 40.4 ms with the submit thread at 28.1. Two helpers were working on this PC at the
+time. That is the most likely reason, but it is not proven. One run with screenshots (014302) stopped 22 s into the
+game's boot with the game's own crash report and no reason in it. The game has written seven such reports on this PC
+since 2026-12-01, without this switch. The next run with the same settings went its full length.
+
+**What else the card's code shows, and what it does not.** A study on another port (victory-linux, issue 1, RX 7700 XT)
+found that about half of the code its translator adds goes into finding each texture and buffer: 30 to 45 scalar steps
+where the console needs one load, and many spilled scalar registers. ReVIctory finds them another way, and it does not
+show here: `CS_Gather_Classified_11` has 4 such spills (`v_readlane`/`v_writelane`) in 6,619 instructions,
+`CS_ScreenProbes_ActivateRays` 86 in 56,589. What fills the ray pass instead are chains of "is it case 42, 41, 40, ..."
+(5,303 compares and 5,114 jumps): a switch the compiler wrote out one case at a time, where the console jumps once.
+It is one pass of 0.8 ms, so it is worth a few tenths at most. Not followed yet.
+
+### ReVIctory 0.3.0 with our changes (2026-12-04, night)
+
+ReVIctory published 0.3.0 (77c9433, 46 commits after the one this patch is for) on the evening of 2026-12-03. Our
+changes merged onto it in a copy of its own (`C:\vt-pr\up3`, local), with its own shader cache and its own save folder,
+so the saves and cache of normal play were not touched. Its first start missed that file for a few seconds and wrote
+one file in the normal data folder (`temp\telemetrycache.dat`); the saves were not touched.
+
+**A fault found on the way.** Its first runs logged "no free dynamic descriptor slots: a table is not made". The memory
+clean-up of every second ran on the same thread that gives back the lists' slots, and the slots ran out behind it. It
+runs on a thread of its own now. Not offered upstream yet.
+
+**In the game, first room, runs one right after another:**
+
+| Run | Build | A frame | Frames a second |
+|---|---|---|---|
+| 235640 | Ours, then | 39.3 ms | 25.4 |
+| 005614 | 0.3.0 with ours, the same switches | 38.1 ms | 26.2 |
+| 030812 | Ours, with the constants switch | 37.5 ms | 26.7 |
+| 031422 | 0.3.0 with ours and the constants switch | 36.3 ms | 27.5 |
+| 032032 | The same, and 0.3.0's three shader switches (`VICTORY_NATIVE_FP16=1`, `VICTORY_FAST_MATH=1`, `VICTORY_SHADER_OPT=255`) | 36.0 ms | 27.8 |
+
+So 0.3.0 was faster in both pairs, by 1.2 ms against the run of ours right before it. Against other runs of ours the
+same night (36.6 ms in 013634) it is 0.3 to 0.7 ms, and both pairs ran ours first, so the size is not settled. Both
+builds drop the same ~250 draws of the ray tracing structures' builder, which this preset has off. Pictures right with
+all of it on (032707): the yard's cutscene, the title card, the cell's window.
+
+**0.3.0's shader switches in the lab** (one recorded frame, the card's time; runs of the same set differ by up to
+1 ms here, so this is a direction and no proof):
+
+| Shader set | The frame on the card |
+|---|---|
+| Ours on 0.3.0 | 35.92 ms |
+| Native half floats (`VICTORY_NATIVE_FP16=1`) | 34.93 ms |
+| `VICTORY_FAST_MATH=1` (no signed zeros, reciprocals allowed) | 35.42 ms |
+| Every clean-up pass (`VICTORY_SHADER_OPT=255`) | 35.66 ms |
+| All three | 35.37 ms |
+
+No single pass gained more than 0.1 ms with any of them: the gain is spread over many.
+
+**Three barrier switches of 0.3.0's own set**, swapped every 6 s in one run on 0.3.0 with all of the above (033446, 52
+phases, the first round left out as it fell into the loading): `VICTORY_JOIN_BARRIERS_MORE` +0.03 ms a frame,
+`VICTORY_TARGET_BARRIERS` +0.13, `VICTORY_JOIN_CLAMP_BARRIERS` +0.07. Nothing, as on the pinned base. The run as a
+whole: 35.2 ms a frame (28.4 frames a second), the lowest median so far.
 
 ### Set aside, and what would bring each back
 
@@ -1529,3 +1580,71 @@ each has a place where it may gain.
 - VIctory-Hydra pull request 25 (the lock behind a page fault): <https://github.com/ToLIManl/VIctory-Hydra/pull/25>
 - awesome-gta6-reverse-engineering, a list of these projects: <https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering>
 - 80.lv, launch-day sales (the game released 2026-11-19 on PS5 and Xbox Series): <https://80.lv/articles/report-gta-6-generated-nearly-usd2b-in-sales-by-launch-day>
+- victory-linux (29 fps on an RX 7700 XT; issue 1, the size of translated shaders): <https://github.com/Raptorbk45/victory-linux>, <https://github.com/Raptorbk45/victory-linux/issues/1>
+- ReVIctory 0.3.0: <https://github.com/ReTerryDavis/ReVIctory/commit/77c9433>
+
+## 11. The road (2026-12-04)
+
+The question: what to build the last 3 ms on. A frame in the first room is 36.0 to 37.5 ms now, the goal 33.3 ms
+(30 frames a second, no frame generation, the Series S profile). The card is the limit: busy 99 % of the frame.
+
+| Road | What it is | What it gave or gives here |
+|---|---|---|
+| A | ReVIctory as pinned (925ac0a), its slow parts redesigned | 40.0 to 39.3 ms with shared branches and the store beside the guard (235640). The night's larger step, 38.8 to 36.6 ms, is the constants switch, and that is ReVIctory's own renderer port 5 |
+| B | The newest ReVIctory (0.3.0) with our changes | Faster in two pairs of runs, by 0.3 to 1.2 ms depending on which run of ours it is set against (005614 against 235640, 031422 against 030812 and 013634). Both pairs ran ours first. Its three shader switches gave 0.3 ms more in one pair (032032), under the spread between runs |
+| C | Another base | No project shows a frame 30 % faster on hardware like this. The closest: victory-linux, 29 fps on an RX 7700 XT under Linux with an upscaler and lowered detail, a larger card; WelcomeToVice 31 on an RTX 5070; the ports on an RX 7600 9 to 14. All of them come from the same family of code |
+| D | Code of our own for the dearest passes | Not tried. The dearest pass takes 1.7 ms of 36, so no single pass gives the 3 ms, and a pass written anew draws its own picture unless it is exact |
+
+**The choice: B, and A on top of it.** B does not need to be faster: as fast, without a new fault, is enough, because
+staying on 925ac0a means a merge that grows with every upstream commit, and upstream's own work (port 5) gave the
+night's largest step. A is where our own gains come from, and it goes on in the same code. C has no candidate. D stays
+for one pass at a time, where the card's own code shows a waste the translator cannot remove (the chains of compares in
+`CS_ScreenProbes_ActivateRays` are the first).
+
+**Before the move**, each of these, in this order:
+
+1. The copy on 0.3.0 checked switch by switch against the preset; what it lacks ported. Done as a reading, not a
+   run (2026-12-04): of the preset's 79 settings, 74 are read the same way, 6 became fixed defaults with our value
+   (packed small textures among them), and 2 differ. 0.3.0 always keeps freed memory where the preset lets it go
+   (`VICTORY_KEEP_FREED=0`), and its default shader clean-up leaves out one pass ours has (63 for our 191). Three
+   switches of ours that are on by default are missing, all on the processor's side: `VICTORY_STEP_KINDS`,
+   `VICTORY_SYNC_ASIDE`, `VICTORY_PRELUDE_ASIDE` (about 450 lines, against code upstream rewrote). Also missing: a
+   check order in `place.rs` (2 lines) and the launcher's line that keeps FSR on the Series S profile. The small
+   ones are an hour; the three switches a day or two, each measured on 0.3.0 first, since upstream's own rewrite may
+   have made them worth less. Ported the same night, in source, not yet built or run: the freed memory read from
+   the setting again, the clean-up default back to 191, and the constants switch in the copy's `play-rx7600.ps1`
+   (the default changes the shaders' key, so their set is made again). Not ported, on purpose: the check order,
+   because upstream rewrote that loop around a short list of the steps that can read (a fast path of its own, so
+   the reorder may be worth nothing there); and the launcher's FSR line, because 0.3.0 now draws the Series S
+   through its own `prepare_fsr_series_s` and has a test that the launcher leaves FSR off for it. Our preset sets
+   `VICTORY_FSR_4K=quality` with `--console series-s` and runs; what the launcher should do there is a question
+   for the move, with a picture.
+2. Its changes committed, so the build that is measured is a commit.
+3. Runs in both orders, 0.3.0 and ours by turns, reading the card's time as well as the frame. If 0.3.0 leads by
+   0.5 ms or more both ways, it is faster; if not, the move is for upkeep, and the text says so.
+4. Pictures (done for one run, 032707: right in the yard's cutscene, at the title card and at the cell's window),
+   half an hour of play, the cutscene's cast, the sound's share of real time, an old save loading, frame generation.
+   Upstream changed sound, saves, frame generation and textures.
+5. The patch made on a clean 77c9433 and built from it. Upstream's three `bin/streamline` files are NVIDIA's; the patch
+   cannot carry their deletion as a plain diff, so `setup.ps1` and the launcher remove them before it is applied.
+6. `COMMIT` in `launcher\src\engine.rs` and `$commit` in `setup.ps1` changed together, with the README, in one commit.
+   Every player's engine is then rebuilt and its shaders made again. A release only with the owner's yes.
+
+Of 0.3.0's shader switches only `VICTORY_NATIVE_FP16` is clean to take: `VICTORY_FAST_MATH` lets the compiler drop
+the sign of a zero, which is why the multiply in AMD's shape above was taken out, and all three together were slower in
+the lab than half floats alone (35.37 against 34.93 ms).
+
+**What would change it:**
+
+- The copy on 0.3.0 shows a fault the pinned one does not (a lost device, a wrong picture): A until it is fixed.
+- A newer ReVIctory is faster again: B again, measured the same way.
+- A base is measured 30 % faster on an RDNA 2 or 3 card with 8 GB: C.
+- One pass is found to cost 3 ms or more: D for that pass.
+
+**Where the last 3 ms may come from**, each to be measured, none promised. The lab's ceilings (section "A lab for one
+frame") are the largest: the second queue for the game's compute (4.2 ms at most; two other projects lost time with
+it, because the layer's own steps put 25 to 30 waits between the queues), the limit on indirect arguments (2.6 ms at
+most; the dispatch alone, without its wait, is still to try), and the game's memory read over the bus (written blocks
+0.9 ms, blocks only read 1.25, the 174 MB block of constants and skinning 1.3; mapping that block's pages to the card's
+memory removed the device). Then half floats in the game alone, and the compare chains of the ray pass. Leaving out
+waits between joined parts gave nothing (`VICTORY_JOIN_DRY`).

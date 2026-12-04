@@ -180,10 +180,16 @@ profile and the same amount of RAM. Which of its tricks are here, and which gave
 [RESEARCH.md](RESEARCH.md), section 9d.
 
 A frame here still takes 3.3 ms more than 30 frames a second allow (36.6 for 33.3). The card is the
-limit: it is busy 99 % of the frame. The card's time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 960x540 instead of
+limit: it is busy 99 % of the frame. Its time has no single pass to cut: the costliest pass of a recorded
+frame takes 1.7 ms of about 36. At 960x540 instead of
 1280x720 (44 % fewer pixels) the card's 51 ms of then came down to 46 only, so most of it does not
 follow the picture's size. In the prologue's cutscene the card waits for the processor instead, 20
 to 60 ms a frame.
+
+ReVIctory 0.3.0 came out on 2026-12-03. With my changes merged into it, the first room ran 36.0 to
+36.3 ms a frame the same night, against 37.5 for this patch's engine in the run before. I am moving
+the patch onto it, after the checks listed in [RESEARCH.md](RESEARCH.md), section 11. Until then the
+patch stays on 925ac0a.
 
 ## What the runs found
 
