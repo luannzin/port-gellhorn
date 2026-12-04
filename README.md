@@ -179,7 +179,7 @@ WelcomeToVice is now a reference here: it comes from the same family of forks an
 profile and the same amount of RAM. Which of its tricks are here, and which gave nothing, is in
 [RESEARCH.md](RESEARCH.md), section 9d.
 
-A frame here still takes 6 ms more than 30 frames a second allow (39.5 for 33.3), on both sides at
+A frame here still takes 6 ms more than 30 frames a second allow (39.3 for 33.3), on both sides at
 once: the thread that hands the game's work to the card needs about 35 ms, and the card 39. The card's
 time has no single pass to cut: 1,317 kinds of work, the costliest 3.3 ms. At 960x540 instead of
 1280x720 (44 % fewer pixels) the card's 51 ms of then came down to 46 only, so most of it does not
@@ -188,7 +188,7 @@ to 60 ms a frame.
 
 ## What the runs found
 
-Found from 2026-12-01 to 2026-12-03, each from the log or the pictures of a run. The details are in
+Found from 2026-12-01 to 2026-12-04, each from the log or the pictures of a run. The details are in
 [RESEARCH.md](RESEARCH.md), section 9c.
 
 | Found | Before | Now |
@@ -218,6 +218,9 @@ Found from 2026-12-01 to 2026-12-03, each from the log or the pictures of a run.
 | Straight bright and dark lines on the cell's window | In every picture | Gone, most likely with the BC7 fix |
 | Without Resizable BAR the list of views lies in the PC's memory, and the card reads every view over the bus: 1,000 ns for one view behind another, 170 ns on the card | 43.8 ms a frame | 39.2 to 41.1 ms with a list of 64 MB that fits (`VICTORY_VIEW_HEAP=small`) |
 | Windows is asked 110 times a frame which memory was written, over 840 MB, and most of it never changes | Submit thread 36.5 ms | 34.6 ms, when quiet memory sleeps (`VICTORY_ASK_SLEEP=1`) |
+| The shader compiler does not know which jumps a whole group of threads takes together, so it keeps every thread's path apart. Read from the card's own code | One pass 140,925 instructions and 1.5 ms | 67,851 instructions and 0.8 ms, the same picture (`VICTORY_UNIFORM_BRANCH=1`) |
+| A single write of the game into guarded memory opens the whole block | 40.0 ms a frame | 39.5 ms, when such a write goes through a second view (`VICTORY_STORE_BESIDE=1`) |
+| The quality levels I had set "one step lower" were one step higher than the console's | 39.4 ms a frame | 39.2 ms with the console's own levels, so the line is gone |
 
 Packing and the game's memory on the card go together: one makes the room, the other fills it. With
 the game's memory read in place the card is the limit in the cell: 93 to 100 % busy, while the submit
@@ -439,6 +442,15 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
 - **Memory that sleeps** (`VICTORY_ASK_SLEEP=1`, on in the script, `watch/quiet.rs`). Memory the game has not written for
   2 seconds is made read-only and Windows is not asked about it until a write wakes it. Two tests write
   from four threads while it sleeps and wakes, and no write is lost.
+- **Branches the whole group takes** (`VICTORY_UNIFORM_BRANCH=1`, on in the script, `emit/lower.rs`). The Xbox's
+  compute shaders have jumps that 32 or 64 threads take as one. The translation now says so, with
+  `WaveActiveAnyTrue`. AMD's compiler then needs half the instructions for the worst program. It is another set
+  of translations (`-Shaders`, then `-WarmAll`).
+- **Writes beside the guards** (`VICTORY_STORE_BESIDE=1`, on in the script, `titlewrite.rs`). A single write of the
+  game that faults is done through a second view of the page, and the guard stays.
+- **Steps sorted as they come** (`VICTORY_STEP_KINDS`, on, `host.rs`). A command list's few special steps are noted
+  as they are added, and nobody searches 10,000 plain ones for them: 1.45 ms of the submit thread. ReVIctory 0.3.0
+  has the same idea, found on its own.
 - **A lab for one frame** (`lab.rs`, `replay/`). ReVIctory's own replay of a recorded frame was repaired
   for an 8 GB card, and small test programs measure what one kind of work costs.
 - **The clean-up of idle textures has a thread of its own** (`host.rs`). It held up the thread that gives
@@ -463,7 +475,7 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 | `lodScale` 0.5, `grassLod` 0.4, motion blur off in `settings.xml` | No change: the console build doesn't take them |
 | `VICTORY_OUTPUT=1280x720` | The game divides by zero when the world loads: its upscaler has tables for 1080p only |
 | Windows of title memory on a 1 MiB grid | 4,370 MB of copies over 2,402 MB of memory, and the device was lost at the limit on shared memory |
-| Quality levels lower than one step | No further gain. Global illumination at 0: 19.1 frames a second in the cell for 19.2. Above 2, or ambient lighting above 3, the game stops at start |
+| Other quality levels | In the first room 39.2 ms a frame with the console's own, 39.2 one step lower, 39.4 one step higher. Global light above 2, or ambient lighting above 3, and the game stops at start |
 | Windows of title memory in the card's memory, without packed textures | 101 to 104 % of the card's budget and 3 to 4 frames a second. With packed textures it works and is the default |
 | Copies of the game's memory cut to the length the game gives | 1.2 GB less and a card that idles more, but 4,700 copies instead of 803: 17.3 frames a second for 19.2 |
 | Texture pool at 1,536 MB | The story's loading screen holds 2.1 to 2.7 GB of textures. At 1,536 MB the game loads and drops the same ones without end (2,350 batches a second), which I first took for a stuck menu |

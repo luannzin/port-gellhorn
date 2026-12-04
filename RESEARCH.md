@@ -1341,6 +1341,91 @@ where two runs differ by 1 ms or more. So a gain of 0.2 ms can be seen, and one 
 **A dear dispatch that reads over the bus.** `CS_ScreenProbes_ActivateRays` is one dispatch of 920 groups and takes
 1.5 ms. Its result, a list of 44 KB, and some of what it reads lie in the PC's memory, read in place.
 
+### Reading the card's own code (2026-12-03, night)
+
+AMD's driver turns each shader into the card's own instructions and keeps them in a file on the disk
+(`%LOCALAPPDATA%\AMD\DxcCache\*.parc`). Its format is simple: entries that start with `NTRY`, blocks packed with LZ4,
+and in them one ELF file for each shader. A small unpacker of our own and the `llvm-objdump` that comes with Rust make
+it readable text. No new program, no driver change. I have not seen this done in the other ports I read.
+
+The Xbox brings its own machine code with the game, so the two can be laid side by side:
+
+| Shader | On the Xbox | On this card, as translated | What fills it |
+|---|---|---|---|
+| `CS_ScreenProbes_ActivateRays` | 333,760 bytes | 140,925 instructions | 59,220 moves between registers, 19,069 spills to memory |
+| `CS_Gather_Classified_11` | 20,224 bytes | 8,174 instructions | All 256 registers used, the rest spilled |
+| `CS_GatherRaymarchedLocalLightsClassified20` | 35,264 bytes | 15,508 instructions | The same |
+
+**Why it grows.** The Xbox has branches that the whole group of 32 or 64 lanes takes together. Our translation wrote
+them as ordinary branches. AMD's compiler cannot see that all lanes agree, so it keeps every lane's path apart: more
+registers alive, more moves, more spills. 6,468 of the jumps in the first shader were of that kind.
+
+**The change (`VICTORY_UNIFORM_BRANCH=1`, our own).** A branch on such a condition now goes through `WaveActiveAnyTrue`.
+The answer is the same, because all lanes have the same one. But now the compiler knows it. It is used where the card's
+groups cannot be larger than the Xbox's, which is nearly every compute shader.
+
+| `CS_ScreenProbes_ActivateRays` | Before | After |
+|---|---|---|
+| Instructions | 140,925 | 67,851 |
+| Moves | 59,220 | 11,012 |
+| Spills | 19,069 | 10,827 |
+| Jumps each lane decides for itself | 6,468 | 62 |
+| Time in the lab's frame | 1.49 ms | 0.77 to 0.80 ms |
+| The lab's whole frame, card busy | 36.94 ms | 35.4 to 36.4 ms |
+
+Its picture in the lab: the recorded frame writes 461 textures. With the old shaders run twice, one of them differs (it
+differs by itself from run to run). With the old and the new shaders, the same one differs and no other.
+
+The same in pixel shaders (6,815 branches) and mesh shaders (1,297): no pass changed by more than 0.03 ms. Not kept.
+
+**What the dear passes wait for.** In the lab every compute call was made a second time right behind itself
+(`VICTORY_REPLAY_TWICE=1`). What waits costs nothing the second time, what works costs the same again:
+
+| | Once | Twice | So |
+|---|---|---|---|
+| 2,531 direct calls | 12.8 ms | 20.0 ms | 7.2 ms work, 5.6 ms starting and waiting (2.2 us a call) |
+| 892 indirect calls | 5.9 ms | 17.7 ms | All of it is work |
+| `GenerateShaderBinOffsets` | 0.86 ms | 0.89 ms | All of it is waiting |
+
+So the dear passes are dear because of their code, and the code is what we translate.
+
+**Several small switches in one run** (run 223346, 50 changes of 6 s, 40.0 ms a frame; less is better):
+
+| Switch | The frame | The submit thread |
+|---|---|---|
+| `VICTORY_STORE_BESIDE` (a faulting store of a listed function goes through our own view of the page) | -0.48 ms (-0.02, -0.77, -0.65 in three thirds) | -0.32 ms |
+| `VICTORY_STEP_KINDS` (a list's steps sorted by kind when they are written down) | -0.44 ms (-0.80, -0.10, -0.42) | -1.45 ms |
+| `VICTORY_PRESENT_ASIDE` (the picture is shown by another thread) | +0.80 ms (2.23, 0.25, -0.06) | -1.38 ms |
+| `VICTORY_CLAMP_NEAR` | 0.05 ms | -0.25 ms |
+
+**In the game.** Run 235640 (`VICTORY_UNIFORM_BRANCH=1` and `VICTORY_STORE_BESIDE=1`, first room, 39 phases): 39.3 ms a
+frame, 39.4 by the log's lines. The run before it that evening without the first: 40.0 (223346). The submit thread's
+preparing: 21.4 ms for 25.1. Pictures of 234920 right in the diner, at the title card and at the cell's window. Three more switches swapped in the same run moved nothing: `VICTORY_JOIN_CLAMP_BARRIERS` -0.07 ms,
+`VICTORY_WIDE_PLAN` +0.17, `VICTORY_UP_QUEUE` (on already) -0.11.
+
+**A wrong note of ours: the quality levels.** The preset set eight of the game's quality levels "one step under the
+Series S". The levels go the other way. The log of a Series X run has the higher number in every level where the two
+consoles differ (sun shadows 2 for 1, textures 2 for 1, tessellation 2 for 0). And the table behind
+`globalIlluminationQuality`, read out of the game's file, has the cheap entry at 0 and dearer ones behind it. So the
+preset asked for more than the Series S does. In the first room it makes no difference:
+
+| Levels | Light, hair, particles, fog volume | Fog, water | A frame |
+|---|---|---|---|
+| The preset's until today (run 235640) | 2 | 5 | 39.4 ms |
+| The Series S's own (000646) | 1 | 4 | 39.2 ms |
+| One step lower (001156) | 0 | 3 | 39.2 ms |
+
+The line is out of the preset, so the console's own levels hold. On a street this may matter; nobody has measured it.
+
+**A bug of ours, found by a test that failed now and then: `VICTORY_ASK_SLEEP`.** The commits of 2026-12-03 with sleeping
+memory could crash the game. Two pieces of memory that lie side by side could sleep in the same MiB. A write woke both with one
+call, and Windows refuses a call that reaches over two pieces. The memory stayed closed and the write failed for good. The
+engine's test program crashed or failed in 17 of 24 runs of its memory tests; with each piece woken by its own call, in 0 of 40.
+No run of the game had met it. Nobody has played with it for long either, so whoever took `main` of 2026-12-03 should take this.
+
+One measuring rule came from this night: a run made while other programs read files on this PC is worth nothing
+(run 221554). In a quiet run pairs differ by 0.1 to 0.3 ms.
+
 ### Set aside, and what would bring each back
 
 Nothing on this list is thrown away. Each one gained little or nothing in the place where it was measured, and
@@ -1372,6 +1457,12 @@ each has a place where it may gain.
 | `VICTORY_GUARD_HOT=200` | Swapped every 8 s in the first room (run 212536): 94 faults a frame fewer, the submit thread 0.7 ms slower, the frame 0.3 ms slower | The game's own threads are the limit, for example in a crowd |
 | Opening the neighbours of a block that faults | Counted, not built: for every 53 faults saved, 150 to 170 blocks opened for nothing | The game writes its memory in long runs |
 | `VICTORY_CARD_INDEX` ([pull request 2](https://github.com/luannzin/port-gellhorn/pull/2)) | Its code speeds up a search that runs 0 times a frame in the first room (counted in run 205803) | The counter "ranges compared at most (card_before)" is not 0, for example in the city |
+| `VICTORY_PRESENT_ASIDE` | Run 223346: 1.4 ms off the submit thread, the frame 0.8 ms longer (2.2 in the first third, 0 in the last) | The submit thread is the limit and not the card |
+| `VICTORY_CLAMP_NEAR` | Run 223346: 0.05 ms. Taken out again | The checks of indirect arguments stand far from their calls, in another place |
+| `VICTORY_WIDE_PLAN` (wide batches planned when a list is closed) | Run 235640: the frame 0.17 ms longer. Off | A scene with many more indirect calls |
+| Compute shaders told to run in groups of 32 or of 64 (`VICTORY_CS_WAVE`), mesh shaders with one lane per vertex (`VICTORY_MESH_LANES`) | Tried in the lab on all shaders: nothing, or slower. Taken out again | A single pass of which the card's code shows half-empty groups |
+| A shader's scalar branches said to be shared in pixel and mesh shaders too | Lab: 0.03 ms at most | A place with many dear materials on screen |
+| Card buffers that sleep (`SLEEP_CARD`) | Built, set aside: nothing in the first room | Card buffers are asked about much |
 | Pages the processor took back four times stay in RAM (VIctory-xmem 79101044) | For a memory mode this patch does not have | Title memory on the card by page |
 
 ## 10. Sources

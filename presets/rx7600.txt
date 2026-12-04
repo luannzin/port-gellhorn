@@ -66,11 +66,13 @@ VICTORY_ALIAS_CAST=1
 VICTORY_VIEW_HEAP=small
 # Windows is not asked about memory the game leaves alone. Measured: 34.6 ms of the submit thread for 36.5.
 VICTORY_ASK_SLEEP=1
+# Single writes of the game into guarded memory take a short way. Measured: 0.5 ms a frame.
+VICTORY_STORE_BESIDE=1
 
 # --- Picture ---
 
-# One step under the Series S levels. Lower ones gave nothing more; higher ones of two of them stop the game.
-VICTORY_TITLE_QUALITY=globalIlluminationQuality=2,lightingQuality=2,ambientLightingQuality=2,hairQuality=2,particleQuality=2,volumetricsQuality=5,waterQuality=5,scatteringVolumeQuality=2
+# The card is told which jumps a group of threads takes as one. Measured: one pass 0.8 ms for 1.5, the same picture.
+VICTORY_UNIFORM_BRANCH=1
 # A lighter set of shaders. Measured: the card 77 to 84 % busy for 92 to 99. Shaders and pipelines are made for it.
 VICTORY_LEGACY_MUL=data
 # No added light, only its limits. Measured: the added light made haze and halos in the first cutscene.
