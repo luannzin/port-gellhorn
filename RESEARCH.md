@@ -1884,7 +1884,10 @@ On 0.5.0, the same morning:
   (13.1 ms against 22.2 in those runs with pictures). So the shirt breaks with both halves at once, or by chance.
   A second run of the whole set with pictures (222423) drew the shirt right, so it was chance, or a fault that
   comes seldom; it is watched in every run with pictures from now on. The memory half alone by turns (223034 to
-  230113): 31.6, 34.5 and 34.4 ms against 31.9, 35.1 and 36.1, ahead in each pair as the whole set was.
+  230113): 31.6, 34.5 and 34.4 ms against 31.9, 35.1 and 36.1, ahead in each pair as the whole set was. Its
+  pictures right again (230926). On in the preset (`VICTORY_RECOMP=ring,readback,sync,alloc,lod`, up5 0b7a89e).
+- The card's time in the programs that read title memory by address (`VICTORY_RT_STAMPS=1`, four runs 231536 to
+  233359, 33.5 to 36.1 ms): 0.22 to 0.24 ms a frame in each. Not where the slow runs' 3 ms is.
 - Where fast and slow runs part, from the evening's logs (a helper's reading, the numbers checked again): every count
   on the CPU's side is the same (4,465 to 4,468 draws, about 203 lists, preparing about 19 ms, 261 or 262 pipelines
   dropped), and the thread that hands lists over waits longer for the card in slow runs, from the first frames of the
