@@ -209,7 +209,12 @@ from the load to its end. The CPU does the same work in both kinds; in the slow 
 translating threads, where they run, keeping spare buffers, and upstream's split of big lists over
 threads (0.4 ms slower here), which parts of the game's memory got room on the card, going over the card's
 budget at the load, and the ray-tracing programs. Windows' own counters see the same work and the same
-memory in both kinds of run; the card just takes longer over it in the slow ones.
+memory in both kinds of run; the card just takes longer over it in the slow ones. On 2026-12-05 I turned on
+Resizable BAR in the BIOS. The processor still reached only 256 MB of the card until a newer driver went in
+(32.0.32029.2010 for 32.0.31041.1004); now it reaches all 7.98 GB. Three runs with both: 35.9, 33.9 and 35.2 ms,
+pictures right, so they changed nothing in the frame. The layer asks Direct3D 12 for heaps in the card's memory that
+the processor writes, and on this Windows 10 the answer is that they aren't supported, so its two ways to use
+Resizable BAR stay closed here.
 
 ## What the runs found
 

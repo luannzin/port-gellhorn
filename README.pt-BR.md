@@ -28,6 +28,12 @@ Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tel
 | 30 quadros por segundo de verdade | Ainda não |
 | Mundo aberto, e a história depois do prólogo | Não testado |
 
+Numa cópia de trabalho sobre o ReVIctory 0.5.0, a primeira sala leva 34,3 ms por frame no meio de oito testes (29,2
+frames por segundo), e 31,6 ms no melhor. Em 2026-12-05 liguei o Resizable BAR na BIOS e, com um driver mais novo, o
+processador passou a ver os 7,98 GB da placa. Três testes assim deram 35,9, 33,9 e 35,2 ms: nada mudou no frame. O
+ReVIctory pede ao Direct3D 12 memória da placa que o processador escreve, e neste Windows 10 a resposta é que não tem
+suporte, então os dois caminhos dele pro Resizable BAR ficam fechados aqui.
+
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 
 ## Como usar

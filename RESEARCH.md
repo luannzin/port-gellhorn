@@ -1930,6 +1930,17 @@ On 0.5.0, the same morning:
   22 values loaded again for each case. Making them a choice without jumps would win 0.24 ms at most. The frame is
   a long tail: 2,531 dispatches take 12.5 ms and 3,291 indirect mesh draws 5.4, and no pipeline takes more than 1.1.
   So the shaders' code is no longer where the last 3 ms are.
+- Resizable BAR (2026-12-05). The owner turned on Above 4G Decoding and the ReBAR option of the board's modded BIOS;
+  GPU-Z shows BAR0 at 8,192 MB. Windows and the driver still kept a window of 256 MB that the processor can reach,
+  until the driver was installed again, 32.0.31041.1004 to 32.0.32029.2010; since then Vulkan shows all 7.98 GB of
+  the card's memory visible to the processor. The 0.5.0 copy's preset (the first room, Series S, no frame generation)
+  with both, three runs (151444, 152658, 153307): 35.9, 33.9 and 35.2 ms, against a middle of 34.3 in the eight runs
+  of the night before without them. So Resizable BAR and the new driver change nothing in the frame. The first run
+  after the driver change (150834) had 88.4 ms, with 244 pipelines still being made by the new driver; not counted.
+  Pictures right in 152051 (frame 29562: the inmate's shirt and the room). The layer asks Direct3D 12 for upload heaps
+  in the card's memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`) and gets `supported=false` on this Windows 10 19045 with
+  Resizable BAR on (154021, 35.1 ms), so both of its Resizable BAR paths stay closed here. The full list of views
+  (the preset keeps the small one, made for the 256 MB window) is still to measure with it.
 
 
 **What would change it:**
