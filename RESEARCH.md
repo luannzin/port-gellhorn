@@ -1882,6 +1882,9 @@ On 0.5.0, the same morning:
   right (214354: descriptor tables, binding and lookups, `pics32-v5c`; 215004: the constants ring, memory classes,
   locks, the bump allocator and LOD scales, `pics32-v5m`), and the preparing time falls with the second half only
   (13.1 ms against 22.2 in those runs with pictures). So the shirt breaks with both halves at once, or by chance.
+  A second run of the whole set with pictures (222423) drew the shirt right, so it was chance, or a fault that
+  comes seldom; it is watched in every run with pictures from now on. The memory half alone by turns (223034 to
+  230113): 31.6, 34.5 and 34.4 ms against 31.9, 35.1 and 36.1, ahead in each pair as the whole set was.
 - Where fast and slow runs part, from the evening's logs (a helper's reading, the numbers checked again): every count
   on the CPU's side is the same (4,465 to 4,468 draws, about 203 lists, preparing about 19 ms, 261 or 262 pipelines
   dropped), and the thread that hands lists over waits longer for the card in slow runs, from the first frames of the
@@ -1889,6 +1892,10 @@ On 0.5.0, the same morning:
   about 3 ms more work or waiting on the card, fixed at the load. The first suspect is which windows of title memory
   got the card: they go there first come until the 2.5 GB are used, and the totals agree while which ones may not.
   A line a minute now names the windows left in the PC's memory that lists asked for in the last second.
+  In six runs with it (two fast, four slow) the windows the card reads from the PC's memory are 560 MB in both fast
+  ones and 464 to 784 MB in the slow ones: no line between them. Their addresses change from run to run (the two
+  fast runs share 15 of 133), so a list by address names nothing. Moments over the card's budget do not split
+  them either (98 % or more: 2 to 26 lines in fast runs, 0 to 13 in slow ones).
 - Upstream's split of a big list over several translating threads (`VICTORY_THIN_SPLIT`, ReVIctory PR #51, taken
   onto 0.5.0 as it was merged; upstream measured 30.9 to 35.0 fps on an RX 6800 with a Xeon E5-2696 v3), swapped
   every 15 s in two runs (`VICTORY_AB=15,VICTORY_THIN_SPLIT`): in 220136, a fast run, the phases with it 32.1 to
