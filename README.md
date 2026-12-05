@@ -200,9 +200,11 @@ ms against 35.7 and 36.0. The game's memory on the card then had its room taken 
 played, so now the textures keep room for it, with 2.5 GB at most: 34.8, 32.4, 35.3 and 32.8 ms against
 36.2 and 36.1. Seven runs of it so far: 32.4, 32.8, 34.8, 35.0, 35.3, 35.4 and 35.8 ms. Two are over 30
 frames a second (30.9 and 30.5); the middle one is 35.0 ms, 28.6 frames a second. A run is fast or slow
-from the load to its end. Why is what I am on now: not the number of my translating threads (12,
-20 and 28 each gave both kinds), and the slow runs make more short-lived buffers and move more
-textures around.
+from the load to its end. The CPU does the same work in both kinds; in the slow ones the card takes about
+3 ms more a frame from the first frames in the room. Not the cause, each tried: the number of my
+translating threads, where they run, keeping spare buffers, and upstream's split of big lists over
+threads (0.4 ms slower here). What I am testing now is which parts of the game's memory got room on the
+card at the load, first come, first placed.
 
 ## What the runs found
 

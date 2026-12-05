@@ -1872,6 +1872,30 @@ On 0.5.0, the same morning:
   own is 0.1 to 0.2 ms ahead, and the title's threads on any processor (instead of the 14 the console names, 7 of
   this Xeon's cores) 0.3 to 0.4 ms behind. Neither moves a run out of its slow state, so where the threads are put
   is not what decides it. Both stay off. The phases also creep down over a run (36 to 34.7 ms over 5 minutes).
+- The title's hot functions replaced by ReVIctory's native ones (`VICTORY_RECOMP=1`: descriptor tables, the
+  constants ring, memory classes, locks, binding, lookups, a bump allocator, LOD scales), by turns (205846 to
+  212924, all slow runs): 34.3, 35.4 and 35.7 ms against 35.3, 35.8 and 36.2, ahead in each pair. The title's
+  preparing time falls from 20 to 21 ms to 12 to 14, and the translating threads' busy time rises from 5 to 8.5 ms,
+  so the work moves to them and the frame gains far less than the title saves. The pictures are wrong: the inmate
+  shirt in the cell is noise instead of orange with its letters, from the first room frame to the last
+  (`pics32-v5o`, against `pics32-v5k`). Off until the part that breaks it is found. Each half alone draws the shirt
+  right (214354: descriptor tables, binding and lookups, `pics32-v5c`; 215004: the constants ring, memory classes,
+  locks, the bump allocator and LOD scales, `pics32-v5m`), and the preparing time falls with the second half only
+  (13.1 ms against 22.2 in those runs with pictures). So the shirt breaks with both halves at once, or by chance.
+- Where fast and slow runs part, from the evening's logs (a helper's reading, the numbers checked again): every count
+  on the CPU's side is the same (4,465 to 4,468 draws, about 203 lists, preparing about 19 ms, 261 or 262 pipelines
+  dropped), and the thread that hands lists over waits longer for the card in slow runs, from the first frames of the
+  room on: late in the run 25 to 26 ms a frame in 170419 (fast), 28 to 29 in 173547 (slow). So the slow state is
+  about 3 ms more work or waiting on the card, fixed at the load. The first suspect is which windows of title memory
+  got the card: they go there first come until the 2.5 GB are used, and the totals agree while which ones may not.
+  A line a minute now names the windows left in the PC's memory that lists asked for in the last second.
+- Upstream's split of a big list over several translating threads (`VICTORY_THIN_SPLIT`, ReVIctory PR #51, taken
+  onto 0.5.0 as it was merged; upstream measured 30.9 to 35.0 fps on an RX 6800 with a Xeon E5-2696 v3), swapped
+  every 15 s in two runs (`VICTORY_AB=15,VICTORY_THIN_SPLIT`): in 220136, a fast run, the phases with it 32.1 to
+  33.1 ms against 31.9 to 32.9 without; in 220917, a slow one, 34.3 to 35.3 against 34.1 to 35.2, each phase with it
+  0.2 to 0.8 ms behind its neighbours. Here the lists are not what the frame waits for, so splitting them only adds
+  work. The pictures are right (`pics32-v5s`). Set aside, off. The two runs also show again that the state is fixed
+  for the run whatever is switched in it.
 - The card's own code of the dearest passes again, now with the constants switch (`isa.ps1 -Exe -Capture`, a frame
   recorded on 0.5.0, each pass timed on its own):
 
