@@ -39,6 +39,10 @@ pros render targets e a janela em tela cheia sem borda não deram nada, medidos 
 upstream peguei duas correções de imagem (um céu que ficava preto por um frame e um cache de valores dos shaders);
 imagens certas com elas.
 
+De 41 testes entre a noite de 2026-12-04 e 2026-12-05, 5 foram rápidos (31,6 a 32,6 ms) e 32 lentos (34,3 a 36,2):
+o lento é o normal, e nenhuma linha do log separa os dois. Como eu testo, o que aprendi e a lista do que falta
+tentar estão em [playbook/](playbook/README.md), em inglês.
+
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 
 ## Como usar
