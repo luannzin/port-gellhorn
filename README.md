@@ -98,7 +98,7 @@ cargo build --locked --release
 
 | | |
 |---|---|
-| Graphics card | Radeon RX 7600, 8 GB, driver 32.0.31041.1004, on PCIe 3.0 x8, no Resizable BAR |
+| Graphics card | Radeon RX 7600, 8 GB, driver 32.0.32029.2010, on PCIe 3.0 x8, Resizable BAR on since 2026-12-05 (off before) |
 | Processor | Xeon E5-2680 v4, 14 cores and 28 threads, every core alike |
 | Memory | 16 GB DDR4-2400 in two of the board's four channels |
 | System | Windows 10 22H2 (19045), game on an NVMe drive |
@@ -214,7 +214,11 @@ Resizable BAR in the BIOS. The processor still reached only 256 MB of the card u
 (32.0.32029.2010 for 32.0.31041.1004); now it reaches all 7.98 GB. Three runs with both: 35.9, 33.9 and 35.2 ms,
 pictures right, so they changed nothing in the frame. The layer asks Direct3D 12 for heaps in the card's memory that
 the processor writes, and on this Windows 10 the answer is that they aren't supported, so its two ways to use
-Resizable BAR stay closed here.
+Resizable BAR stay closed here. They would not help much anyway: what keeps the last 460 to 880 MB of the game's
+memory off the card is room on the card, and those heaps take the same room. The bigger list of views that
+Resizable BAR now allows, dropping the top level of big textures, a smaller room kept for render targets and a
+frameless full-screen window each gave nothing, measured with their own counters. From upstream's 0.6.0 I took two
+picture fixes (a sky that went black for single frames, and a shader value cache); pictures right with them.
 
 ## What the runs found
 

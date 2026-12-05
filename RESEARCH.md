@@ -15,9 +15,9 @@ make it as stable and as fast as this hardware allows.
 
 | Part | Value | Why it matters |
 |---|---|---|
-| GPU | AMD Radeon RX 7600, 8 GB, RDNA3, driver 32.0.31041.1004 | Native wave64 and mesh shaders, so the GPU qualifies. 8 GB forces the Series S profile. FSR 4 is RDNA4 only, so use FSR 3.1. |
+| GPU | AMD Radeon RX 7600, 8 GB, RDNA3, driver 32.0.31041.1004 (32.0.32029.2010 since 2026-12-05) | Native wave64 and mesh shaders, so the GPU qualifies. 8 GB forces the Series S profile. FSR 4 is RDNA4 only, so use FSR 3.1. |
 | GPU link | PCIe 3.0 x8 to the CPU | The card reports Gen4 x8, but that is the link to AMD's switch on the card; Xeon E5 v4 root ports are Gen3. About 7.9 GB/s, so every CPU-to-GPU copy is expensive. |
-| BAR | 256 MB window at `0xE0000000`, no Resizable BAR | No large CPU-visible VRAM and no D3D12 GPU upload heaps. |
+| BAR | 256 MB window at `0xE0000000`, no Resizable BAR; since 2026-12-05 Resizable BAR on, 8 GB | All VRAM CPU-visible to the driver, but no D3D12 GPU upload heaps on Windows 10 (see section 11). |
 | CPU | Intel Xeon E5-2680 v4, 14 cores / 28 threads, AVX2 | Meets the AVX2 requirement. Single-thread speed is weak (see 5.4). |
 | RAM | 16 GB (15.8 GB usable) | ReVIctory asks for 32 GB minimum and recommends 64 GB. |
 | Page file | `C:\pagefile.sys`, 6,798 MB | Commit limit is about 22.6 GB, but a run commits about 30 GB (see 5.2). |
@@ -134,7 +134,7 @@ or move the project to a short folder.
   on Windows can place GPU memory at a chosen CPU address. The closest options don't fit:
   - `ID3D12Device3::OpenExistingHeapFromAddress1`: the GPU reads system RAM over PCIe, which
     is slow on our PCIe 3.0 x8 link.
-  - GPU upload heaps: these need Resizable BAR and Windows 11, and we have neither.
+  - GPU upload heaps: these need Resizable BAR and Windows 11; we have the first since 2026-12-05, not the second.
 - **The other patches are also for the Linux/Wine stack only:**
   - `vkd3d.patch`: descriptor copies, and it always allows large descriptor heaps (upstream
     only allows them with Resizable BAR);
@@ -1939,8 +1939,40 @@ On 0.5.0, the same morning:
   after the driver change (150834) had 88.4 ms, with 244 pipelines still being made by the new driver; not counted.
   Pictures right in 152051 (frame 29562: the inmate's shirt and the room). The layer asks Direct3D 12 for upload heaps
   in the card's memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`) and gets `supported=false` on this Windows 10 19045 with
-  Resizable BAR on (154021, 35.1 ms), so both of its Resizable BAR paths stay closed here. The full list of views
-  (the preset keeps the small one, made for the 256 MB window) is still to measure with it.
+  Resizable BAR on (154021, 35.1 ms), so both of its Resizable BAR paths stay closed here. The layer loads the Agility
+  SDK 1.621, so that is not the reason: Microsoft gives these heaps only from Windows 11 build 26080, and a custom heap
+  in the card's memory with a processor page property is the same feature behind the same gate. A way around it on
+  Windows 10 (memory made in Vulkan and opened in Direct3D 12) is unlikely to open, and would not pay here anyway:
+  the lab put all window copies on the card for about 4 ms of the card's work a GB, and what keeps the last 460 to
+  880 MB of windows in the PC's memory is room on the card (94 to 97 % of its budget), which these heaps would take
+  just the same. So room on the card is the lever, not the way the bytes get there.
+- The full list of views with Resizable BAR (`VICTORY_VIEW_HEAP` unset; the preset keeps the small one made for the
+  256 MB window). It needs its own set of translations: the first two runs without them were 54.0 and 55.8 ms with 377
+  and 43 pipelines still being made, not counted. Made beforehand, one pair (162207, 162814): 35.0 ms against 31.9,
+  and the time preparing a frame 11.7 against 12.0 ms, though the full list was to save that side work. The pair with
+  pictures 43.2 against 42.9 ms. No gain on its own counter or the frame; set aside, the small list stays.
+- From upstream's 0.6.0 onto the 0.5.0 copy: the fix for the sky going black for single frames with the title's
+  buffers in place at level 2, as the preset has (ReVIctory PR #128, taken whole), and the guard that keeps a cached
+  float from standing for a DPP or SDWA move (PR #135, the one place 0.5.0 has; 158 of 25,985 translations change, so
+  the translator's version is now 17). Pictures right with both (170659). Then three things that each should leave more
+  of the card for the windows, one run each against the preset in the same set (164222 to 170052), with the counters
+  that should move:
+
+  | Run | Frame (ms) | Textures the card had no room for (made at a few levels) | Windows left in the PC's memory |
+  |---|---|---|---|
+  | Preset | 33.7 | 4,861, 66 MB | 648 MB |
+  | Top level dropped from big texture copies (`VICTORY_TEXTURE_MIP_DROP=1`, upstream 17d8931, windows to 3 GB) | 34.8 | 2,402, 35 MB | 740 MB |
+  | Room kept for render targets 1.5 GB instead of 3 (`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1536`) | 34.9 | 6,578, 141 MB | 772 MB |
+  | The window over the whole screen without a frame (`VICTORY_BORDERLESS=1`), so Windows need not compose it | 35.0 | 0 | 876 MB |
+
+  The dropped level halves the textures made small, so it does free room, but the windows do not take it: they reach
+  their cap while the world loads, and later ones stay in the PC's memory. Pictures right and a little softer
+  (frame 28402). Set aside until windows can take room later in a run. The smaller room for targets settles as upstream
+  PR #143 means it to (our targets stop at about 1.3 GB, under half of 3 GB, so the room never settled), but both
+  counters get worse: that room is what keeps textures from filling the card before the windows come. Not taken, and
+  #143 not either. A frameless window gives nothing that shows over a run's spread; the composing it saves is a small
+  copy. Upstream's other news (the indirect-argument limit off in release builds, said to save 2 ms on an RX 9070 XT;
+  geometry on the card in VIctory-xmem PR 611; the 174 MB block kept on the card in another port) is listed for later.
 
 
 **What would change it:**

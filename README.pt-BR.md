@@ -32,7 +32,12 @@ Numa cópia de trabalho sobre o ReVIctory 0.5.0, a primeira sala leva 34,3 ms po
 frames por segundo), e 31,6 ms no melhor. Em 2026-12-05 liguei o Resizable BAR na BIOS e, com um driver mais novo, o
 processador passou a ver os 7,98 GB da placa. Três testes assim deram 35,9, 33,9 e 35,2 ms: nada mudou no frame. O
 ReVIctory pede ao Direct3D 12 memória da placa que o processador escreve, e neste Windows 10 a resposta é que não tem
-suporte, então os dois caminhos dele pro Resizable BAR ficam fechados aqui.
+suporte, então os dois caminhos dele pro Resizable BAR ficam fechados aqui. Nem ajudariam muito: o que deixa os
+últimos 460 a 880 MB da memória do jogo fora da placa é espaço na placa, e essa memória ocupa o mesmo espaço. A lista
+de views maior que o Resizable BAR agora permite, tirar o nível mais alto das texturas grandes, guardar menos espaço
+pros render targets e a janela em tela cheia sem borda não deram nada, medidos pelos próprios contadores. Do 0.6.0 do
+upstream peguei duas correções de imagem (um céu que ficava preto por um frame e um cache de valores dos shaders);
+imagens certas com elas.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 
