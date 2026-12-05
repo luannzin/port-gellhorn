@@ -1888,6 +1888,13 @@ On 0.5.0, the same morning:
   pictures right again (230926). On in the preset (`VICTORY_RECOMP=ring,readback,sync,alloc,lod`, up5 0b7a89e).
 - The card's time in the programs that read title memory by address (`VICTORY_RT_STAMPS=1`, four runs 231536 to
   233359, 33.5 to 36.1 ms): 0.22 to 0.24 ms a frame in each. Not where the slow runs' 3 ms is.
+- The preset with the memory half, five more runs (234240 to 000716): 34.3, 33.5, 31.6, 35.0 and 34.3 ms. With the
+  three of the pairs, eight runs: 31.6, 31.6, 33.5, 34.3, 34.3, 34.4, 34.5, 35.0; the middle 34.3 ms, 29.2 frames a
+  second (35.0 before it). Windows' own counters over these runs (`tools\gpu-watch.ps1`, GPU Engine and GPU Process
+  Memory, a minute's average in the room): the 3D engine 96 to 98 % busy, the copy engine 3.5 to 4.1 %, compute
+  none, 6.8 to 7.2 GB of the game's memory on the card and 4.9 to 5.1 GB in the PC's memory, in the fast run
+  (235503) as in the others. So Windows sees the same work placed the same way; the card takes longer over it in a
+  slow run. What is left to look at is inside the card: its clocks, and what the driver set up at the load.
 - Where fast and slow runs part, from the evening's logs (a helper's reading, the numbers checked again): every count
   on the CPU's side is the same (4,465 to 4,468 draws, about 203 lists, preparing about 19 ms, 261 or 262 pipelines
   dropped), and the thread that hands lists over waits longer for the card in slow runs, from the first frames of the

@@ -202,12 +202,14 @@ played, so now the textures keep room for it, with 2.5 GB at most: 34.8, 32.4, 3
 frames a second (30.9 and 30.5); the middle one is 35.0 ms, 28.6 frames a second. ReVIctory also replaces
 some of the game's own functions with native ones; the half that handles the game's memory, constants and
 locks takes the game's preparing time from 19 to 12 ms and gave 31.6, 34.5 and 34.4 ms against 31.9, 35.1
-and 36.1 by turns, pictures right, so it is on now (the other half once drew a shirt wrong). A run is fast or slow
+and 36.1 by turns, pictures right, so it is on now (the other half once drew a shirt wrong). Eight runs with
+it: 31.6, 31.6, 33.5, 34.3, 34.3, 34.4, 34.5 and 35.0 ms, the middle 34.3 (29.2 frames a second). A run is fast or slow
 from the load to its end. The CPU does the same work in both kinds; in the slow ones the card takes about
 3 ms more a frame from the first frames in the room. Not the cause, each tried: the number of my
 translating threads, where they run, keeping spare buffers, and upstream's split of big lists over
-threads (0.4 ms slower here). What I am testing now is which parts of the game's memory got room on the
-card at the load, first come, first placed.
+threads (0.4 ms slower here), which parts of the game's memory got room on the card, going over the card's
+budget at the load, and the ray-tracing programs. Windows' own counters see the same work and the same
+memory in both kinds of run; the card just takes longer over it in the slow ones.
 
 ## What the runs found
 
