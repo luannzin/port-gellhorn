@@ -10,6 +10,26 @@ How every step ends: the measured result in RESEARCH.md, the row's status in bac
 and README.pt-BR.md, the GitHub description if the headline number moved, a push to main, and a release when the
 step changed what users get. Progress is noted in progress.md as it happens.
 
+## The engine moves to larp-amd (2026-12-06, afternoon)
+
+The owner's decision, after the survey and a day of small ports: the engine base moves from ReVIctory to CNF
+larp's AMD channel (gamingwithhomie/larp `origin/amd-test`, pinned at 2a5bc74, GPL-3.0-or-later). larp has the
+three pieces our ReVIctory engine lacks, each weeks of work here: the heap feed (no page guards, no CPU diffing),
+host ray tracing (interiors lit right), and every pipeline made at the menu (no pipeline hitches in play). Its
+small fixes ported one by one gave almost nothing on this PC (AVX2 0.006 ms a frame; its early list 93 % inside
+ours). The owner wants results, many helpers at once, and no long run campaigns.
+
+| Step | What | Who | State |
+|---|---|---|---|
+| L1 | larp built from source on this PC after an audit of its build scripts and binaries (no NVIDIA file loaded or shipped, no prebuilt exe); a run script with this PC's settings (Series S, FSR quality, frame generation off, 8 GB, the 33.3 ms cap, City1); one boot and its numbers | helper | under way (`C:\vt-pr\larp-amd`) |
+| L2 | Our own engine work that larp lacks, ported onto larp, one commit each (inventory first: crash fixes, hitch counter, keyboard and mouse, Series S and 8 GB settings) | helper | under way (`C:\vt-pr\larp-ours`, `gellhorn-port`) |
+| L3 | Launcher and setup on larp: the variables mapped to `LARP_*`, setup builds larp at the pinned commit with `patches\larp-rx7600.patch`, players' saves and settings kept, NVIDIA files left out, the crash-choice test restated, README draft | helper | under way (`wt-pg-larp`, `larp-base`) |
+| L4 | Join L1 to L3, one boot each in the city and the house (frame, hitch counts, pictures), the owner's play | lead, owner | after L1 to L3 |
+| L5 | Release 0.3.0 on larp (with keyboard and mouse, so 0.2.1 folds into it) | lead | after L4 |
+
+Parked on the ReVIctory engine: `up6`, `smooth1` (the smoothness switches, the sweep without a drain),
+`diff-avx2`, `early-list`, the interior stand-in tuning (N3 to N6, N8). They stay in C:\vt-pr\up5 for reference.
+
 ## What changed on 2026-12-06
 
 The owner played the open world on the up5 diagnostics build (2026-12-05, about 22:00 to 23:40), the 1080p

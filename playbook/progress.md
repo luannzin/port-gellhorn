@@ -184,3 +184,8 @@ RESEARCH.md and backlog.md as well.
   lab recordings in `C:\victory-captures` (21.7 GB).
 - `smooth1` rebuilt with the sweep; the smoothness runs started in the city at the 33.3 ms cap: `sm-even`, `sm-sweep`,
   `sm-pw1`, `sm-hot`, `sm-cap50`, `sm-pw2`, `sm-cold`.
+- **Owner's decision: the engine moves to larp-amd** (plan.md, "The engine moves to larp-amd"). The smoothness and
+  interior runs on the ReVIctory engine stopped before they ran (the house's `house-alpha1` and `house-hot` had
+  finished, `house-ab-amb` ran, not scored). Three helpers started: larp built and booted on this PC (L1), our own
+  engine work ported onto larp (L2), the launcher and setup on larp (L3). Base: gamingwithhomie/larp
+  `origin/amd-test` at 2a5bc74, 226 commits ahead of iceboerg00/larp-amd's fork base.
