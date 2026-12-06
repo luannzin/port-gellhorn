@@ -22,7 +22,7 @@ ours). The owner wants results, many helpers at once, and no long run campaigns.
 | Step | What | Who | State |
 |---|---|---|---|
 | L1 | larp built from source on this PC after an audit of its build scripts and binaries (no NVIDIA file loaded or shipped, no prebuilt exe); a run script with this PC's settings (Series S, FSR quality, frame generation off, 8 GB, the 33.3 ms cap, City1); one boot and its numbers | helper | under way (`C:\vt-pr\larp-amd`) |
-| L2 | Our own engine work that larp lacks, ported onto larp, one commit each (inventory first: crash fixes, hitch counter, keyboard and mouse, Series S and 8 GB settings) | helper | under way (`C:\vt-pr\larp-ours`, `gellhorn-port`) |
+| L2 | Our own engine work that larp lacks, ported onto larp, one commit each (inventory first: crash fixes, hitch counter, keyboard and mouse, Series S and 8 GB settings) | helper | done: range allocator fix, hitch counts, save profiles (6ff41ff, fefa914, 22f1d1c) |
 | L3 | Launcher and setup on larp: the variables mapped to `LARP_*`, setup builds larp at the pinned commit with `patches\larp-rx7600.patch`, players' saves and settings kept, NVIDIA files left out, the crash-choice test restated, README draft | helper | under way (`wt-pg-larp`, `larp-base`) |
 | L4 | Join L1 to L3, one boot each in the city and the house (frame, hitch counts, pictures), the owner's play | lead, owner | after L1 to L3 |
 | L5 | Release 0.3.0 on larp (with keyboard and mouse, so 0.2.1 folds into it) | lead | after L4 |

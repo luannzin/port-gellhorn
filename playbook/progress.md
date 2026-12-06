@@ -189,3 +189,16 @@ RESEARCH.md and backlog.md as well.
   finished, `house-ab-amb` ran, not scored). Three helpers started: larp built and booted on this PC (L1), our own
   engine work ported onto larp (L2), the launcher and setup on larp (L3). Base: gamingwithhomie/larp
   `origin/amd-test` at 2a5bc74, 226 commits ahead of iceboerg00/larp-amd's fork base.
+- L1 under way: larp built from source on this PC; its first boot started at 13:53 (larp makes every pipeline at the
+  menu on a first run).
+- L2 done (helper, `C:\vt-pr\larp-ours`, branch `gellhorn-port`, release build and 61 + 105 + 35 targeted tests
+  pass, not run in the game). larp already has, by its own names: larp #103's guard, key prompts
+  (`LARP_PROMPTS=keys`), mouse capture and raw mouse, keyboard driving (`LARP_KEYBOARD_DRIVING`), the Series S with
+  1920x1080 pinned, data and cache folders (`LARP_DATA_DIR`, `LARP_CACHE_DIR`), the save read that ignores a failed
+  delete. Moot on larp: ReVIctory's memory-path switches, the stand-in light. Ported, one commit each: the range
+  allocator fix (xmem #466, ReVIctory #153; on by default, `LARP_RANGE_ALLOCATOR_FIX=0` off; 6ff41ff), the hitch
+  counts on larp's 5 s present line (fefa914), and `LARP_SAVE_PROFILE` so the launcher's save profiles carry over
+  (a bad name stops the start instead of writing into the main saves; 22f1d1c). Left for after the first numbers:
+  the SSE4a replacement (count larp's emulated instructions first), sound decoding off the mixer thread, thread
+  priorities, the uniform-branch translator change. Risks named for 8 GB: larp's 2,500 MB stream budget against
+  the 2 GB pool that froze our prologue; `LARP_KEPT_MIPS_MB` growing (larp #889), 512 suggested.
