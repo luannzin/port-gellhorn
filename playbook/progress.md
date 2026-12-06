@@ -29,6 +29,12 @@ RESEARCH.md and backlog.md as well.
   helper merges it with the new patch and runs the preset test against a 0.5.0 base.
 - `city-ab-cores` (020103): the submitting thread on its own core, the title's threads anywhere, both: 44.6, 44.5
   and 45.0 ms against 43.3 with neither. Nothing; set aside as in the cell.
+- `city-ab-hot` (023728): `VICTORY_GUARD_HOT=60` 0.5 ms ahead in the city, the submitting thread 0.5 ms less;
+  pictures next, then the preset (after 0.2.0).
+- Engine side of 0.2.0 done: crash fixes checked (112 + 3 loader tests, the new gpu test), one review fix (2da3783:
+  the compare-list cut only where parts are not joined), the new patch onto 44406e7 (10,581 lines, checked on a
+  clean tree, NVIDIA's folder deleted before it, ReVIctory's start-page pictures left out), the launcher branch
+  merged and its preset test run against the 0.5.0 base. Plain and diagnostics builds made; R4 runs started.
 - A launcher screenshot job of a helper stuck behind a Windows dialog and held the build and run lock for 25
   minutes (02:13 to 02:37); stopped. The launcher's GUI is not run by helpers any more.
 - T5 done on branch `hitch` (c58277b, not merged): the frame-rate line of every 5 s ends with

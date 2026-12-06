@@ -2046,5 +2046,11 @@ a core of its own 44.6, the title's threads on any processor 44.5, both 45.0. Th
 on their own, so none of the three is ahead. As in the cell (section 11), where the threads are put does not give
 the card its idle time back. Set aside, off.
 
+The guard's hot pages left unguarded for 60 frames (`VICTORY_GUARD_HOT=60`, swapped every 10 s, run 023728, phases
+14 to 41): 41.45 ms with it against 41.95 without (middle of the phases' medians), ahead in 9 of 14 pairs, and the
+submitting thread's work 22.9 ms against 23.4 (`ab-thread.ps1`). Half a millisecond on its own counter, the first
+thread-side gain in the city. It goes into the preset after a run with pictures (pages left unguarded could show
+stale data), not into 0.2.0, which is being measured as it is.
+
 The plan moves the city first (`playbook/plan.md`, steps C1 to C5): its baseline, a hitch count beside the middle
 frame, stutter by its cause, the interior light, and which of the card or the threads limits the city.
