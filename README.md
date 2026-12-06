@@ -12,9 +12,9 @@ ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your
 for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
-frames a second. Now it renders about **27 frames a second** in the first room (22 in release 0.1.1)
-and 8 to 16 in the prologue's cutscene. FSR frame generation shows about double that, **up to 40**, with the HUD kept
-out of the made frames. This repository is what got it there: one patch on top of a pinned
+frames a second. Release 0.2.0 renders about **[[N]] frames a second** in the first room (22 in release 0.1.1),
+[[N to N]] in the city and 8 to 16 in the prologue's cutscene. FSR frame generation shows about double that, **up to
+[[N]]**, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
 ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
 failed too.
 
@@ -36,27 +36,28 @@ failed too.
 
 ## Status
 
-Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, as of
-2026-12-04:
+Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.2.0, as of
+[[date]]:
 
 | Part | Status | How far |
 |---|---|---|
 | Menus, with the keyboard | Works | Every run below starts through them |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right |
-| The first playable room | Works | About 27 frames a second rendered, 22 in release 0.1.1 |
+| The first playable room | Works | About [[N]] frames a second rendered in release 0.2.0, 22 in release 0.1.1 |
 | FSR frame generation, FSR 3.1 and 4 | Works | Up to 40 frames a second shown |
 | Sound | Works | 97 to 100 % of real time in the cutscene |
 | Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
-| Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it |
+| "Gone Fishing", the crash of [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passes | I played it to the end on the 0.5.0 engine, the island included. 0.1.1's engine lacked upstream's crash fixes for AMD cards |
+| Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it. Interiors in the city come out too bright or black |
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
-| Launcher, English and Portuguese | [Version 0.1.1](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
+| Launcher, English and Portuguese | [Version 0.2.0](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
 | Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room |
-| 30 frames a second rendered | Open | Not reached on this PC |
-| The open world and the story after the prologue | Not tested | The measurements stop at the first room |
+| 30 frames a second rendered | Open | Some runs in the first room pass it (the best 31.6 ms), not the middle of them ([[N]] ms), and not the city |
+| The open world | Works, slow | I played the city for about 100 minutes on the 0.5.0 engine: 15 to 20 frames a second by my count, with drops and hitches. [[from the lead: C1's measured number, or nothing]] |
 
-Each change to the layer's code comes with unit tests: 734 in the graphics part, 332 in the shader
-translator, 43 in the texture formats and 50 in the system part passed at the last commit that changed
-it (`cargo test`). Those that draw run on the RX 7600 itself.
+Each change to the layer's code comes with unit tests: [[N]] in the graphics part, [[N]] in the shader
+translator, [[N]] in the texture formats and [[N]] in the system part passed on the engine of release 0.2.0
+(`cargo test`). Those that draw run on the RX 7600 itself.
 
 ## Launcher
 
@@ -67,7 +68,7 @@ It is in English and Portuguese, and works with the keyboard alone.
 |---|---|
 | ![Page "Your PC": Windows, card, driver, processor, memory, page file and disk, each with a check mark](launcher/pictures/your-pc.png) | ![Page "Play": ready to play, with the shaders up to date and the warm-up at 83,579 of 83,602](launcher/pictures/play.png) |
 | **The first time**: six steps, from a look at the PC to the first warm-up. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. |
-| ![Page "Video": screen, console, detail, upscaler, FSR version, frame generation and frame limit](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
+| ![Page "Video": screen, console, upscaler, FSR version, frame generation and frame limit](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
 | **Video**: screen, upscaler, frame generation, frame limit. Those with F1 also change while you play. | **Controls**: keyboard and mouse, and what every key does. |
 | ![Page "Saves": a list of backups with restore, save as zip and delete](launcher/pictures/saves.png) | **Saves**: a backup before and after each play, named ones, restore with undo, zips in and out.<br><br>**Logs**: one button makes a report with names and folders taken out. It goes nowhere unless you send it.<br><br>**Updates**: the launcher's version, the engine's, and the way back to the engine before. |
 
@@ -77,7 +78,8 @@ The drawings are made by the program itself, nothing in them is Rockstar's.
 
 **Download: [port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest)**, one file, nothing to
 install. It fetches the ready-made engine from the same release and offers newer launchers when there are some, each
-checked against my signature. It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
+checked against my signature. When an update brings a new engine, the launcher asks for it after the restart, "Get the new
+engine", and then translates the shaders again. It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
 and signs that it did (`gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`). The engine is built on my
 PC, and all of its source is on the release page. Windows may warn that it does not know the program, because it has no
 paid certificate.
@@ -125,6 +127,7 @@ Each row adds to the one above it. Every figure is from that run's own log, per 
 | Textures seen through another format are read in place, not copied (play-20261203-022057, the measuring build; 22.1 in the same hour's run without it) | 21.9 to 22.5 | 44 to 46 ms | 36 to 38 ms | 93 to 100 % |
 | The list of views fits the part of the card the processor can write (play-20261203-204028 to 211816, the measuring build, no frame generation; 22.8 in the same evening's run without it) | **24.3 to 25.5** | **39.2 to 41.1 ms** | 36 to 37 ms | 98 to 99 % |
 | Memory the game leaves alone sleeps (swapped every 8 s inside play-20261203-211816) | 25.1, the card being the limit | 39.8 ms | **34.6 ms**, 36.5 without | 98 to 99 % |
+| Release 0.2.0: ReVIctory 0.5.0 with the patch, 2.5 GB of the game's memory on the card, the plain build ([[runs]]) | **[[N]]** | **[[N]] ms** | [[N]] ms | [[N]] % |
 
 Two of the middle rows (152458 and 153918) are from a PC that was in other use for part of the day.
 The step "stays on the card" was also swapped on and off every 10 seconds in one run
@@ -190,8 +193,8 @@ ReVIctory 0.3.0 came out on 2026-12-03. With my changes merged into it, the firs
 36.3 ms a frame the same night, against 37.5 for this patch's engine in the run before. ReVIctory
 0.5.0 came out the next morning. With my changes it runs the first room the same as 0.3.0 (37.15
 against 36.9 ms in four runs by turns), and it brings sound on threads of its own and the Series S
-through the PC's FSR. I am moving the patch onto 0.5.0, after the checks listed in
-[RESEARCH.md](RESEARCH.md), section 11. Until then the patch stays on 925ac0a. On the 0.5.0 copy, with
+through the PC's FSR. Since release 0.2.0 the patch and the launcher's engine are on 0.5.0, after the checks
+listed in [RESEARCH.md](RESEARCH.md), section 11. On it, with
 1.5 GB of the game's memory on the card instead of 1 GB, the first room takes 35.6 to 36.7 ms a frame
 (about 28 frames a second) in every run of the day since, and 36.2 over 15 minutes. With 2 GB it took 35.4
 and 35.5 ms in two runs by turns against 36.8 and 36.1. Textures placed with the card's tight
@@ -280,9 +283,9 @@ cd port-gellhorn
 .\setup.ps1 -Game 'D:\path\to\the\folder\with\game_scarlett_master.exe'
 ```
 
-`setup.ps1` clones ReVIctory at commit `925ac0a` into `base\`, applies `patches\rx7600.patch`,
-fetches Microsoft's D3D12 Agility SDK 1.621.0 from nuget.org, checks that Microsoft signed it, and
-builds. The first build takes a few minutes.
+`setup.ps1` clones ReVIctory at commit `44406e7`, its release 0.5.0, into `base\`, takes out NVIDIA's Streamline
+DLLs in `bin\streamline`, which this build does not use, applies `patches\rx7600.patch`, fetches Microsoft's D3D12
+Agility SDK 1.621.0 from nuget.org, checks that Microsoft signed it, and builds. The first build takes a few minutes.
 
 ## Use
 
@@ -360,18 +363,34 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Sixty-eight files of ReVIctory changed or added, 4,957 lines added and 646 taken out, with
-ReVIctory PR #11 (frame generation on Series S) applied. In the order they mattered:
+Seventy-three files of ReVIctory 0.5.0 changed or added, 6,774 lines added and 493 taken out. In the order they
+mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
   `D3D12SDKPath`, and `build.rs` copies `D3D12Core.dll` beside it. Windows 10's own runtime stops
   at shader model 6.5 and refuses the heap flags every host pipeline uses.
+- **Guards against crashes**, each on, for issue #3's mission and for lost devices on AMD cards. The game's job
+  that finishes a view's list turns for ever when an object is missing from its map, right after the binoculars in
+  "Gone Fishing", and the game's watchdog then ends it. Such objects are now left out of that call (`view_finish.rs`,
+  after larp PR #103; `VICTORY_VIEW_FINISH_GUARD=0` turns it off). The game's range allocator checks a slot without
+  its lock, and two workers can make its lists a cycle, the same hang. The lock is now held across the check
+  (`range_allocator.rs`, after VIctory-xmem PR #466 and ReVIctory PR #153; `VICTORY_RANGE_ALLOCATOR_FIX=0`). Four of
+  upstream's fixes for lost devices come with them: a list sent again before its last run was done and barriers of a
+  kind the device does not take (ReVIctory PR #175), a compare list sent in the same call as the lists that change
+  its buffer (PR #52), and windows the card wrote dropped while the game still maps them (627da77). 0.5.0 itself
+  brings c8e29fa, upstream's fix for two crashes on AMD cards, which 0.1.1's engine lacked. I played "Gone Fishing"
+  to the end on the 0.5.0 engine before the guards went in. [[from the lead: "And again with them." if so]]
+- **Room on the card for the game's memory** (`VICTORY_CARD_WINDOWS_MB=2560`, `VICTORY_CARD_ROOM_FOR_WINDOWS=1` in
+  the script, `VICTORY_POOL_TIGHT` on). 2.5 GB of it on the card instead of 1 GB, with room kept while the world
+  loads so that textures do not fill the card first: 34.8, 32.4, 35.3 and 32.8 ms a frame against 36.2 and 36.1, by
+  turns. Textures placed with the card's tight alignment instead of 64 KiB pieces leave about 100 MB more for it.
 - **Write-watched memory for big allocations** (`VICTORY_ALLOC_WATCHED_KB`, `xmem.rs`). The
   game's default allocator took its blocks from the host heap, which isn't write-watched. One
   buffer of 21 MB there was compared whole 2.1 times a frame, 11.7 ms, to find the 0.15 MB that
   had changed. Blocks of 1 MiB and more now come from write-watched memory. The submit thread went
   from 66 to 71 ms down to 56 to 59.
-- **Priorities on a processor whose cores are all alike** (`cores.rs`). ReVIctory sorts its
+- **Priorities on a processor whose cores are all alike** (`cores.rs`, in ReVIctory itself since my pull request 9).
+  ReVIctory sorts its
   threads onto the fast cores and gives them their priority there. On this Xeon no core is faster,
   so no thread was ever registered, and the submit thread ran under the game's own job workers.
   Swapped every 12 seconds in one run: 66.6 ms a frame with it, 72.1 without.
@@ -389,13 +408,10 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   copy of 2 KB a frame out of such memory was refused on the card, and the submit thread waited 5.4
   ms a frame for earlier work instead. It is done on the card now (`host/card_steps.rs`), and the
   waits are down to about 1 ms. The frame is no shorter for it in that room, where the card is full.
-- **Work moved off the submit thread**, which is the limit in the cutscene. The small lists of texture
-  states (`VICTORY_PRELUDE_ASIDE`, 2 ms a frame) and the list of copies inside the card's memory
-  (`VICTORY_SYNC_ASIDE`, 2.1 ms) are recorded on the thread that sends (`host/preludes.rs`,
-  `host/send_stage.rs`, `host.rs`; both after
-  [WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice), GPL-3.0). The first made ten of eleven
-  pairs in the cell 0.2 to 1.5 ms shorter. The second makes the thread 0.8 ms freer there and the frame
-  no shorter, since the card is as full.
+- **Not carried onto 0.5.0: work moved off the submit thread.** On 925ac0a the small lists of texture states
+  (`VICTORY_PRELUDE_ASIDE`) and the list of copies inside the card's memory (`VICTORY_SYNC_ASIDE`) were recorded on
+  the thread that sends, after [WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice). The first made ten of
+  eleven pairs in the cell 0.2 to 1.5 ms shorter there. Upstream rewrote that code, and neither is ported yet.
 - **Cheaper planning of the steps done on the card** (`host/card_steps.rs`, `host/place.rs`; that it
   can be cheaper was shown by [MiniVI](https://github.com/Androtim/MiniVI) pull request 365). Of some
   60,000 steps a frame most are refreshes, and those are now looked at only where a copy is taken.
@@ -425,11 +441,13 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   [LucVIa](https://github.com/Lkxex/LucVIa) 4701cf3a, GPL-3.0). With less than 3 GB of RAM free the
   memory for uploads was let go every second and made again, each time with a wait. It is now let go
   only when Windows is about to run out, and up to 256 MB of it is kept.
-- **BC7 textures decoded as the console does** (`bcpack.rs`). The dictionary of the game's packed
+- **BC7 textures decoded as the console does** (`bcpack.rs`; ReVIctory 0.5.0 has the same fix, so the patch no longer
+  carries it). The dictionary of the game's packed
   textures was read with one word skipped, so every index came one pixel early. Found by
   trustno1-coder's VIctory-NVIDIA (f9de61c5) and ubiquitarianism's leonida (b589e0fe), here by way
   of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) b73c5c5e. A test covers the dictionary.
-- **What the card has drawn into a texture stays there** (`VICTORY_KEEP_GPU_WRITTEN`, on;
+- **What the card has drawn into a texture stays there** (ReVIctory 0.5.0 does it itself; on 925ac0a it was
+  `VICTORY_KEEP_GPU_WRITTEN`,
   `texture.rs`, after Unverifiedd's change in VIctory-xmem dbd059f8). The game draws make-up and skin
   into some levels of a texture with the card, and a later upload from the game's memory put other
   bytes over them: the coloured dots on faces. Uploads now leave those levels out.
@@ -448,8 +466,8 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   [MiniVI](https://github.com/Androtim/MiniVI/pull/370), GPL-3.0). Not measured on its own.
 - **SSE4a instructions replaced at their first fault** (`console_insn.rs`). `extrq` and `insertq`
   were emulated in an exception handler on every pass; now 0 faults a second.
-- **The sound's pace in the log, and Opus off the mixer's thread** (`dsp.rs`, `apu.rs`,
-  `VICTORY_APU_ASYNC`). See [Known problems](#known-problems).
+- **The sound's pace in the log, and Opus off the mixer's thread** (`VICTORY_APU_ASYNC`, ReVIctory's own since 0.4.0,
+  which also convolves on a thread of its own). See [Known problems](#known-problems).
 - **The light stand-in's bounds without its light** (`VICTORY_AMBIENT=bounds`, `ambient.rs`), and
   in diagnostics builds `VICTORY_AB` can swap `VICTORY_AMBIENT` and `VICTORY_AMBIENT_ALPHA`, and
   frames captured with `VICTORY_CAPTURE` carry the switches in their names.
@@ -471,10 +489,10 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   victory-nvidia-megafork and VIctory-NVIDIA 8e53c2c5 by Stas Darevskiy, by way of VIctory-SandBar).
   One run, no errors and no loss of speed; whether the speckles go is not shown.
   `VICTORY_QUAD_GUARD=1` gives 0 for a pixel neighbour that did not run (after VIctory-xmem 0bab220
-  by ramc1312). Not run yet. Both are another set of translations and need `-Shaders` and
+  by ramc1312; ReVIctory 0.5.0 has it too). Not run yet. Both are another set of translations and need `-Shaders` and
   `-WarmAll` with the same `-More`.
 - **The game's detail distances held** (`VICTORY_LOD_SCALE`, `VICTORY_SMALL_CULL`,
-  `VICTORY_VEHICLE_LOD_BIAS`, `VICTORY_WORLD_DIST_SCALE`, `detail.rs`, off; the places in the game
+  `VICTORY_VEHICLE_LOD_BIAS`, `VICTORY_WORLD_DIST_SCALE`, `detail.rs`, off, in ReVIctory itself now; the places in the game
   were found by ToLIManl's VIctory-Hydra ecbd78be7, and that they must be held by itsachudknocklife's
   VIctory-xmem df5e808). No gain in the first room, which has little to cut. Not tried on a street.
 - **A list of views that fits** (`VICTORY_VIEW_HEAP=small`, on in the script, `descriptor/host.rs`). The processor writes
@@ -489,7 +507,7 @@ ReVIctory PR #11 (frame generation on Series S) applied. In the order they matte
   compute shaders have jumps that 32 or 64 threads take as one. The translation now says so, with
   `WaveActiveAnyTrue`. AMD's compiler then needs half the instructions for the worst program. It is another set
   of translations (`-Shaders`, then `-WarmAll`).
-- **Writes beside the guards** (`VICTORY_STORE_BESIDE=1`, on in the script, `titlewrite.rs`). A single write of the
+- **Writes beside the guards** (`VICTORY_STORE_BESIDE=1`, on in the script, `titlewrite.rs`, ReVIctory's own in 0.5.0). A single write of the
   game that faults is done through a second view of the page, and the guard stays.
 - **Steps sorted as they come** (`VICTORY_STEP_KINDS`, on, `host.rs`). A command list's few special steps are noted
   as they are added, and nobody searches 10,000 plain ones for them: 1.45 ms of the submit thread. ReVIctory 0.3.0
@@ -541,8 +559,8 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 
 ## Frame generation
 
-ReVIctory's own FSR frame generation now runs with the Series S profile too (ReVIctory PR #11,
-applied here), with the HUD kept out of the made frames: `-Fsr4K quality -FrameGen`. In run
+ReVIctory's own FSR frame generation now runs with the Series S profile too (ReVIctory does it itself since 0.4.0;
+before that its PR #11 was applied here), with the HUD kept out of the made frames: `-Fsr4K quality -FrameGen`. In run
 play-20261202-003320 the game rendered 15 to 20 frames a second through the prologue's cutscene
 and first rooms, up to 23, and the screen showed 30 to 40, every made frame with the HUD-less
 picture. The owner's overlay showed 35 to 40 in the cutscene, and they felt little or no input
@@ -557,8 +575,13 @@ compared at full size yet.
 
 ## Known problems
 
-- **About 25 frames a second rendered** in the first room and 8 to 16 in the prologue's cutscene,
-  not 30; up to 40 shown only with frame generation.
+- **About [[N]] frames a second rendered** in the first room, [[N to N]] in the city and 8 to 16 in the prologue's
+  cutscene, not 30; up to [[N]] shown only with frame generation.
+- **Drops and hitches in the city** make it feel like stutter even where the middle frame holds. I am counting them
+  now.
+- **The game can still close.** In about 100 minutes of the city on the 0.5.0 engine, before the crash guards went
+  in, it ended three times: one hang ended by the game's own watchdog, the kind the guards are for, and two lost
+  devices (0x887A0007), not explained yet. [[from the lead: R4's 15 minutes, with or without an error]]
 - **The picture is below the consoles'.** It is the Series S profile at 1280x720, upscaled, and
   the title's ray-traced light has no structures to hit (see Light and air).
 - **Characters in the prologue's cutscene stopped following it** with the texture limit at 2 GB
@@ -582,7 +605,8 @@ compared at full size yet.
   halos and the haze, and without it the title's own light was right in every room the cutscene
   showed. The script here now keeps only the stand-in's bounds on missed reflections and glass
   (`VICTORY_AMBIENT=bounds`, new); F7 adds light back while playing where a place is too dark.
-  Places outside the cutscene are not checked yet.
+  In the city's interiors it is wrong: too bright or black, because every ray misses there and the stand-in adds
+  no light. I am tuning it there.
 - **Dark speckles** show in places, and the owner still sees them. The pictures of the cutscene and
   the first room have none at half size, so nothing here can tell yet whether `VICTORY_BVH_MISS=1`
   removes them. With the ray-tracing preparation left out, the room's walls fill with such specks.

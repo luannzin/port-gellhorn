@@ -15,21 +15,23 @@ bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tela), até 2026-12-04:
+Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tela), na versão 0.2.0, até [[data]]:
 
 | Parte | Como está |
 |---|---|
 | Menus, com o teclado | Funciona |
-| Cena do prólogo | Funciona, devagar: 8 a 16 quadros por segundo |
-| Primeira sala jogável | Funciona: cerca de 27 quadros por segundo (22 na versão 0.1.1) |
-| Geração de quadros FSR | Funciona: até 40 quadros por segundo na tela |
+| Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo |
+| Primeira sala jogável | Funciona: cerca de [[N]] frames por segundo na versão 0.2.0 (22 na 0.1.1) |
+| Geração de frames FSR | Funciona: até [[N]] frames por segundo na tela |
 | Som e saves | Funcionam |
-| Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 quadros por segundo na primeira sala |
-| 30 quadros por segundo de verdade | Ainda não |
-| Mundo aberto, e a história depois do prólogo | Não testado |
+| Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 frames por segundo na primeira sala |
+| A cidade | Funciona, devagar: joguei uns 100 minutos, 15 a 20 frames por segundo na minha contagem, com travadas. Os interiores ficam claros ou escuros demais |
+| "Gone Fishing", o crash da [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passa: joguei até o fim no motor 0.5.0, a ilha inclusive |
+| 30 frames por segundo de verdade | Ainda não: só em alguns testes na primeira sala |
 
-Numa cópia de trabalho sobre o ReVIctory 0.5.0, a primeira sala leva 34,3 ms por frame no meio de oito testes (29,2
-frames por segundo), e 31,6 ms no melhor. Em 2026-12-05 liguei o Resizable BAR na BIOS e, com um driver mais novo, o
+Desde a versão 0.2.0 o motor do launcher é o ReVIctory 0.5.0 com as minhas mudanças e as correções de crash. A
+primeira sala leva [[N]] ms por frame no meio de [[N]] testes ([[N]] frames por segundo), e [[N]] ms no melhor. Em
+2026-12-05 liguei o Resizable BAR na BIOS e, com um driver mais novo, o
 processador passou a ver os 7,98 GB da placa. Três testes assim deram 35,9, 33,9 e 35,2 ms: nada mudou no frame. O
 ReVIctory pede ao Direct3D 12 memória da placa que o processador escreve, e neste Windows 10 a resposta é que não tem
 suporte, então os dois caminhos dele pro Resizable BAR ficam fechados aqui. Nem ajudariam muito: o que deixa os
@@ -52,6 +54,9 @@ Os problemas conhecidos, todas as medições e o que não deu certo estão no [R
 2. Abra. São seis passos: ele confere o PC, pede a sua cópia do jogo (`game_scarlett_master.exe`, versão 1.0.2.1), baixa
    o motor pronto, prepara os shaders, abre o jogo e faz o aquecimento.
 3. A primeira vez é lenta, e isso é normal. Jogue de 5 a 10 minutos, feche o jogo e deixe o aquecimento terminar.
+4. Já tem a 0.1.0 ou a 0.1.1? O launcher oferece a 0.2.0 na página Atualizações. Aperta **Reiniciar pra atualizar**.
+   Depois ele pede o motor novo, **Baixar o motor novo**, e os shaders de novo, **Traduzir os shaders**. O primeiro
+   jogo depois disso é lento de novo, como da primeira vez.
 
 O launcher confere a assinatura de tudo o que baixa, não envia nada, não muda nada no Windows e não carrega DLL sem
 assinatura. O Windows pode avisar que não conhece o programa, porque ele não tem um certificado pago. Para conferir o
@@ -64,7 +69,7 @@ repositório.
 
 Só foi testado num PC, então o seu resultado ajuda, bom ou ruim. Conte em
 [Discussions](https://github.com/luannzin/port-gellhorn/discussions), em português se quiser: placa, processador, RAM,
-Windows e os quadros por segundo. A página Logs do launcher faz um relatório sem nomes nem pastas.
+Windows e os frames por segundo. A página Logs do launcher faz um relatório sem nomes nem pastas.
 
 ## Licença
 
