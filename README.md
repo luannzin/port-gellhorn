@@ -22,6 +22,7 @@ failed too.
 > copy of the game, with its files readable on disk. Nothing here decrypts anything. Only the
 > launcher goes online, for its own downloads.
 
+- [What this is and how it runs](#what-this-is-and-how-it-runs)
 - [Status](#status)
 - [Launcher](#launcher)
 - [Benchmark](#benchmark)
@@ -33,6 +34,43 @@ failed too.
 - [What didn't work](#what-didnt-work)
 - [Frame generation](#frame-generation)
 - [Known problems](#known-problems)
+
+## What this is and how it runs
+
+From release 0.3.0 the engine is [larp](https://github.com/gamingwithhomie/larp), from its channel for AMD cards:
+branch `amd-test`, commit `2a5bc74`, GPL-3.0-or-later. Up to release 0.2.0 it was ReVIctory with my patch, and every
+number from [Status](#status) down is from that engine. larp is another fork of VIctory. Like ReVIctory it loads the
+Xbox Series build's own code and answers what the game asks of the console. Unlike my patch on ReVIctory, it feeds the
+game's graphics memory to the card without page guards or comparing copies, traces real rays, and makes every
+pipeline at the game's menu.
+
+How a play starts here:
+
+1. `setup.ps1`, or the launcher's Build, clones larp at that commit and applies `patches\larp-rx7600.patch`, which is
+   empty while I change nothing in larp. It builds `larp.exe` and puts beside it Microsoft's D3D12 Agility SDK 1.621.0
+   in `D3D12\` and AMD's FSR 2.4.0 files in `fsr\`. Each of those files must have its SHA-256 and its maker's
+   signature. The build also compiles larp's replacement shaders, with the Windows SDK's dxc. The launcher can instead
+   download the same engine ready-made from the release, signed by me. No file of NVIDIA's is fetched or packed.
+2. The launcher starts `larp.exe run game_scarlett_master.exe --execute --console series-s` with the values of
+   `presets\larp-rx7600.txt`: FSR 3.1 on Quality, frame generation off, a limit of 30 frames a second, no mods. The
+   four that larp's menu in the game (F10) changes too are kept in larp's `settings.ini`, the others are environment
+   variables. On an RX 7600 it adds `--stream-budget 2500`, 2,500 MB for streamed textures and geometry, which is
+   larp's own advice for 8 GB cards.
+3. The first start is slow: larp makes the card's pipelines at the game's menu and keeps them in its cache. There is no
+   shader step and no warm-up before it, as there was with ReVIctory.
+4. larp keeps its caches, saves and settings in `%LOCALAPPDATA%\larp`. On the first play the launcher copies
+   ReVIctory's saves there. Nothing of ReVIctory's is moved or deleted.
+
+On this PC, with larp:
+
+| | |
+|---|---|
+| Build with `setup.ps1` | [to measure] |
+| First start, to the game's menu with the pipelines made | [to measure] |
+| Later starts, to the game's menu | [to measure] |
+| First playable room, frames a second rendered | [to measure] |
+| The city standing still | [to measure] |
+| Card's memory at its peak | [to measure] |
 
 ## Status
 
@@ -67,9 +105,9 @@ It is in English and Portuguese, and works with the keyboard alone.
 | | |
 |---|---|
 | ![Page "Your PC": Windows, card, driver, processor, memory, page file and disk, each with a check mark](launcher/pictures/your-pc.png) | ![Page "Play": ready to play, with the shaders up to date and the warm-up at 83,579 of 83,602](launcher/pictures/play.png) |
-| **The first time**: six steps, from a look at the PC to the first warm-up. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. |
+| **The first time**: four steps, from a look at the PC to the first play. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. |
 | ![Page "Video": screen, console, upscaler, FSR version, frame generation and frame limit](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
-| **Video**: screen, upscaler, frame generation, frame limit. Those with F1 also change while you play. | **Controls**: keyboard and mouse, and what every key does. |
+| **Video**: screen, upscaler, frame generation, frame limit. Those with F10 also change while you play, in larp's menu. | **Controls**: keyboard and mouse, and what every key does. |
 | ![Page "Saves": a list of backups with restore, save as zip and delete](launcher/pictures/saves.png) | **Saves**: a backup before and after each play, named ones, restore with undo, zips in and out.<br><br>**Logs**: one button makes a report with names and folders taken out. It goes nowhere unless you send it.<br><br>**Updates**: the launcher's version, the engine's, and the way back to the engine before. |
 
 It never gets game files for you, sends nothing, changes no Windows setting and loads no unsigned DLLs.
@@ -79,7 +117,7 @@ The drawings are made by the program itself, nothing in them is Rockstar's.
 **Download: [port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest)**, one file, nothing to
 install. It fetches the ready-made engine from the same release and offers newer launchers when there are some, each
 checked against my signature. When an update brings a new engine, the launcher asks for it after the restart, "Get the new
-engine", and then translates the shaders again. It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
+engine". It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
 and signs that it did (`gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`). The engine is built on my
 PC, and all of its source is on the release page. Windows may warn that it does not know the program, because it has no
 paid certificate.
@@ -275,77 +313,66 @@ thread works 34 to 38 ms of a 46 ms frame.
 With a window: the [launcher](#launcher). By hand: the steps below, which do the same.
 
 It needs git, [rustup](https://rustup.rs) and the Visual Studio Build Tools with *Desktop
-development with C++*.
+development with C++* and its Windows SDK.
 
 ```powershell
 git clone https://github.com/luannzin/port-gellhorn
 cd port-gellhorn
-.\setup.ps1 -Game 'D:\path\to\the\folder\with\game_scarlett_master.exe'
+.\setup.ps1
 ```
 
-`setup.ps1` clones ReVIctory at commit `44406e7`, its release 0.5.0, into `base\`, takes out NVIDIA's Streamline
-DLLs in `bin\streamline`, which this build does not use, applies `patches\rx7600.patch`, fetches Microsoft's D3D12
-Agility SDK 1.621.0 from nuget.org, checks that Microsoft signed it, and builds. The first build takes a few minutes.
+`setup.ps1` clones larp at commit `2a5bc74` of its channel for AMD cards into `larp\`, applies
+`patches\larp-rx7600.patch` when it holds anything, and builds. It fetches Microsoft's D3D12 Agility SDK 1.621.0 from
+nuget.org and AMD's FSR 2.4.0 files from ReVIctory's repository at a fixed commit, and puts each in place only with its
+SHA-256 and its maker's signature. The first build takes [to measure].
+
+ReVIctory's engine of release 0.2.0 is still `patches\rx7600.patch` on its commit `44406e7`, with the settings of
+`presets\rx7600.txt`; `setup.ps1` of release 0.2.0 builds it.
 
 ## Use
 
-From `base\`, in this order. The game stays closed for the first two.
+With the game closed, from a console in `larp\target\release`:
 
 ```powershell
-.\scripts\play-rx7600.ps1 -Shaders
-.\scripts\play-rx7600.ps1 -WarmAll
-.\scripts\play-rx7600.ps1 -Exe 'D:\...\game_scarlett_master.exe' -Log -SkipIntro
+$env:LARP_SKIP_INTRO = '1'
+.\larp.exe run 'D:\...\game_scarlett_master.exe' --execute --console series-s --stream-budget 2500
 ```
 
-- **`-Shaders`** translates the game's 25,985 shaders. It took 358 seconds here.
-- **`-WarmAll`** makes every pipeline earlier runs recorded, so the driver has them before a run
-  asks. The first run has nothing recorded: its world is black for minutes while the driver
-  compiles. Play once, close the game, then warm. 83,579 pipelines took 858 seconds here.
-- **`play-rx7600.ps1`** is ReVIctory's `play.ps1` with this PC's settings. Each one has its reason
-  and its measurement in a comment in the file, and so does each one I left out. Every other
-  option of `play.ps1` passes through, and `-More @{ NAME = 'value' }` wins over the script.
+The other values of `presets\larp-rx7600.txt` go the same way, each as an environment variable. Each one has its
+reason in a comment in the file. The launcher sets them all, and what larp prints goes into a log in
+`%LOCALAPPDATA%\revictory\logs`.
 
 ### Keyboard and mouse
 
-The game shows Xbox buttons on screen, because it is the Xbox build. A controller works as it is. On a
-keyboard the same buttons are these, in the two sets ReVIctory has. The second is close to GTA V on PC
-and turns on with `-More @{ VICTORY_KBM_GTA = '1' }`. In it `F2` or the key left of `1` locks the mouse
-to the camera, and `Esc` or `P` frees it.
+The game shows Xbox buttons on screen, because it is the Xbox build. A controller works as it is, and comes first
+while you use it; the keys come back 300 ms after the controller goes idle. With `LARP_CONTROLS=mnk`, which the
+launcher's "Keyboard and mouse" sets, the keys always work. A left click in the game captures the mouse, and `F10` or
+`Alt+Tab` frees it. The keys, from larp's own list:
 
-| On screen | Plain set | GTA set |
+| On screen | Keyboard and mouse | What it does |
 |---|---|---|
-| A (confirm, sprint) | `Enter` | `Shift`, `Enter` |
-| B (back, reload) | `Backspace` | `R`, `Backspace` |
-| X (jump) | `X` | `Space`, `X` |
-| Y (enter a vehicle) | `Y` | `F` |
-| LB (weapon wheel) | `Q` | `Tab` |
-| RB (cover, handbrake) | `E` | `Q` |
-| LT (aim, brake) | `Z` | Right mouse button |
-| RT (shoot, accelerate) | `C` | Left mouse button |
-| Left stick (move, steer) | `W` `A` `S` `D` | `W` `A` `S` `D` |
-| Left stick pressed (crouch, horn) | `F` | `Ctrl` |
-| Right stick (camera) | `I` `J` `K` `L` | Mouse, or `I` `J` `K` `L` |
-| Right stick pressed (look behind) | `H` | `C`, `Caps Lock`, `H`, middle mouse button |
-| D-pad up (phone) | Up arrow | `M`, up arrow |
-| D-pad down (map size) | Down arrow | `Z`, down arrow |
-| D-pad left | Left arrow | `G`, left arrow |
-| D-pad right (interact) | Right arrow | `E`, right arrow |
-| Menu (pause) | `Esc` | `Esc`, `P` |
-| View (camera distance) | `Tab` | `V` |
+| Left stick | `W` `A` `S` `D` | Walk, steer |
+| Right stick | Mouse, `I` `J` `K` `L` | Camera |
+| RT | Left mouse button, `X` | Shoot, gas |
+| LT | Right mouse button, `Z` | Aim, brake, reverse |
+| A | `Shift`, `Enter` | Sprint, confirm |
+| X | `Space` | Jump, handbrake |
+| B | `R`, `Backspace` | Reload, back |
+| Y | `F` | Enter or leave a vehicle |
+| D-pad right | `E` | Interact, talk |
+| LB | `Tab`, mouse button 4 | Weapon wheel |
+| RB | `Q`, mouse button 5 | Cover |
+| D-pad left and right | Mouse wheel | Change weapon |
+| Left stick pressed | `Ctrl` | Crouch |
+| Right stick pressed | `C`, middle mouse button | Look behind |
+| D-pad | `1` to `4`, arrows | Phone |
+| View | `V` | Camera view |
+| Menu | `Esc`, `P`, `M` | Pause, map |
 
-A controller keeps working at the same time. The launcher's "Keyboard and mouse" choice also turns on
-three switches of this project's engine, each off by default and each only with `VICTORY_KBM_GTA = '1'`:
-
-- `VICTORY_KBM_MOUSE = '1'`: a click in the game locks the mouse too, the camera reads the mouse's raw
-  counts, and in menus each notch of the wheel moves one step.
-- `VICTORY_KBM_DRIVE = '1'`: in the driver's seat `W` is gas, `S` brakes and reverses, `Shift` and `Ctrl`
-  lean forward and back, and the left mouse button presses RB. On foot the keys stay as in the table.
-- `VICTORY_PROMPTS = 'keyboard'`: the game's hints show keys instead of a controller's buttons.
-
-What each button does in the game is ReVIctory's description, not checked here one by one.
-`VICTORY_MOUSE_SENS` sets how fast the mouse turns, and `VICTORY_MOUSE_INVERT_Y = '1'` inverts it.
-`F1` opens ReVIctory's menu in the game (upscaling, frame generation, the frame cap, quality), and `F3`
-its counters.
+The launcher's "Keyboard and mouse" also sets `LARP_KEYBOARD_DRIVING=1`: in the driver's seat `W` and `S` are gas and
+brake, `Shift` and `Ctrl` lean, and the right and left mouse buttons are LB and RB. What each button does in the game is
+larp's description, not checked here one by one. `F10` opens larp's menu in the game (upscaler, frame generation, the
+frame limit and more), and `F9` its counters.
 
 ### Memory
 
@@ -637,7 +664,9 @@ compared at full size yet.
 
 ## Credits
 
-All of the layer is [ReVIctory](https://github.com/ReTerryDavis/ReVIctory)'s, which is a fork of
+From release 0.3.0 all of the engine is [larp](https://github.com/gamingwithhomie/larp)'s, by the people its README
+names, with AMD's FSR. Up to release 0.2.0 all of the layer was
+[ReVIctory](https://github.com/ReTerryDavis/ReVIctory)'s, which is a fork of
 [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and builds on the people its README
 names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem),
 [WelcomeToVice](https://github.com/oliedevofc/WelcomeToVice) and
@@ -652,4 +681,4 @@ and the measurements here were made with [Claude Code](https://claude.com/claude
 
 ## License
 
-GPL-3.0-or-later, as ReVIctory. See [LICENSE](LICENSE).
+GPL-3.0-or-later, as larp and ReVIctory. See [LICENSE](LICENSE).

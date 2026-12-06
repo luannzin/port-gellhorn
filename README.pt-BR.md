@@ -13,6 +13,44 @@ bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM
 > Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
 > arquivos legíveis no disco. Nada aqui descriptografa nada.
 
+## O que é e como roda
+
+A partir da versão 0.3.0 o motor é o [larp](https://github.com/gamingwithhomie/larp), do canal dele para placas AMD:
+branch `amd-test`, commit `2a5bc74`, GPL-3.0-or-later. Até a versão 0.2.0 era o ReVIctory com o meu patch, e todos os
+números de [O que funciona](#o-que-funciona) pra baixo são daquele motor. O larp é outro fork do VIctory. Como o
+ReVIctory, ele carrega o próprio código da versão de Xbox Series e responde o que o jogo pede ao console. Diferente do
+meu patch no ReVIctory, ele leva a memória gráfica do jogo pra placa sem páginas vigiadas nem comparação de cópias, faz
+ray tracing de verdade e monta todos os pipelines no menu do jogo.
+
+Como um jogo começa aqui:
+
+1. O `setup.ps1`, ou o Compilar do launcher, clona o larp nesse commit e aplica o `patches\larp-rx7600.patch`, que
+   fica vazio enquanto eu não mudo nada no larp. Ele compila o `larp.exe` e põe do lado o D3D12 Agility SDK 1.621.0 da
+   Microsoft em `D3D12\` e os arquivos do FSR 2.4.0 da AMD em `fsr\`. Cada um desses arquivos precisa ter o seu
+   SHA-256 e a assinatura de quem o fez. A compilação também compila os shaders de troca do larp, com o dxc do Windows
+   SDK. O launcher pode, em vez disso, baixar o mesmo motor pronto da página de versões, assinado por mim. Nenhum
+   arquivo da NVIDIA é baixado nem empacotado.
+2. O launcher abre `larp.exe run game_scarlett_master.exe --execute --console series-s` com os valores do
+   `presets\larp-rx7600.txt`: FSR 3.1 no Qualidade, geração de frames desligada, limite de 30 frames por segundo, sem
+   mods. Os quatro que o menu do larp no jogo (F10) também muda ficam no `settings.ini` do larp, os outros vão como
+   variáveis de ambiente. Numa RX 7600 ele soma `--stream-budget 2500`, 2.500 MB pra texturas e geometria carregadas
+   aos poucos, que é o conselho do próprio larp pra placas de 8 GB.
+3. A primeira vez que abre é lenta: o larp monta os pipelines da placa no menu do jogo e guarda no cache dele. Não tem
+   passo de shaders nem aquecimento antes, como tinha com o ReVIctory.
+4. O larp guarda caches, saves e configurações em `%LOCALAPPDATA%\larp`. No primeiro jogo o launcher copia os saves do
+   ReVIctory pra lá. Nada do ReVIctory é movido nem apagado.
+
+Neste PC, com o larp:
+
+| | |
+|---|---|
+| Compilar com o `setup.ps1` | [a medir] |
+| Primeira vez, até o menu do jogo com os pipelines prontos | [a medir] |
+| Das outras vezes, até o menu do jogo | [a medir] |
+| Primeira sala jogável, frames por segundo desenhados | [a medir] |
+| A cidade, parado | [a medir] |
+| Memória da placa no pico | [a medir] |
+
 ## O que funciona
 
 Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tela), na versão 0.2.0, até 2026-12-06:
@@ -51,12 +89,12 @@ Os problemas conhecidos, todas as medições e o que não deu certo estão no [R
 
 1. Baixe o **port-gellhorn.exe** na [página de versões](https://github.com/luannzin/port-gellhorn/releases/latest). É um
    arquivo só, sem instalação, em português e inglês.
-2. Abra. São seis passos: ele confere o PC, pede a sua cópia do jogo (`game_scarlett_master.exe`, versão 1.0.2.1), baixa
-   o motor pronto, prepara os shaders, abre o jogo e faz o aquecimento.
-3. A primeira vez é lenta, e isso é normal. Jogue de 5 a 10 minutos, feche o jogo e deixe o aquecimento terminar.
-4. Já tem a 0.1.0 ou a 0.1.1? O launcher oferece a 0.2.0 na página Atualizações. Aperta **Reiniciar pra atualizar**.
-   Depois ele pede o motor novo, **Baixar o motor novo**, e os shaders de novo, **Traduzir os shaders**. O primeiro
-   jogo depois disso é lento de novo, como da primeira vez.
+2. Abra. São quatro passos: ele confere o PC, pede a sua cópia do jogo (`game_scarlett_master.exe`, versão 1.0.2.1),
+   baixa o motor pronto e abre o jogo.
+3. A primeira vez é lenta, e isso é normal: espere no menu do jogo até ele seguir.
+4. Já tem uma versão anterior? O launcher oferece a nova na página Atualizações. Aperta **Reiniciar pra atualizar**.
+   Depois ele pede o motor novo, **Baixar o motor novo**. O primeiro jogo depois disso é lento de novo, como da
+   primeira vez, e os seus saves do ReVIctory vêm junto como cópias.
 
 O launcher confere a assinatura de tudo o que baixa, não envia nada, não muda nada no Windows e não carrega DLL sem
 assinatura. O Windows pode avisar que não conhece o programa, porque ele não tem um certificado pago. Para conferir o
@@ -73,4 +111,4 @@ Windows e os frames por segundo. A página Logs do launcher faz um relatório se
 
 ## Licença
 
-GPL-3.0-or-later, como o ReVIctory. Projeto de fãs, sem ligação com a Rockstar Games nem com a Take-Two.
+GPL-3.0-or-later, como o larp e o ReVIctory. Projeto de fãs, sem ligação com a Rockstar Games nem com a Take-Two.
