@@ -135,3 +135,9 @@ RESEARCH.md and backlog.md as well.
 - Port helpers started from `up6`, each in its own worktree and behind its own switch: the sweep without a drain
   (with an audit of every let-go path), the AVX2 compares, a check that the launcher can never write either crash
   setting; larp's even pacing goes to the present-wait helper (same function, `frame.rs:207`).
+- The house, next two pictures runs, last picture of each compared (the runs stand still): `VICTORY_AMBIENT=0.3`
+  (114620) is the first knob that makes the room readable: walls, beams, floor and the furniture on the right show,
+  not washed out, the windows still bright. `VICTORY_AMBIENT_AIR=1` (115659) looks like the preset, nearly black
+  with less haze at the windows. The pictures runs' frames (49.3, 50.5, 53.4, 50.0 ms) cannot price it, so next:
+  0.3 against none swapped every 10 s in one run without pictures (`house-ab-amb`), 0.3's pictures in the city
+  (it must not lift the street's shadows), and 0.5 in the house.
