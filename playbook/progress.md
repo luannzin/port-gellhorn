@@ -117,3 +117,21 @@ RESEARCH.md and backlog.md as well.
   hitch counts on the A/B phase line (`smooth-ab`); a waitable swap chain with a frame latency of 1
   (`present-wait`); larp's early pipeline list (`early-list`). Also asked: the launcher row for keyboard and mouse
   (`launcher-kbm`).
+- N2 done: the patch from `up6` in main (d6a083d): the hitch fields and keyboard and mouse, all off by default,
+  checked on a clean 44406e7. The launcher's "Keyboard and mouse" row now also sets `VICTORY_KBM_MOUSE`,
+  `VICTORY_KBM_DRIVE` and `VICTORY_PROMPTS=keyboard` (335107b; 37 tests, clippy and fmt pass); the README's
+  keyboard section says what each does (01f9c85). `up6` now holds release 0.2.0's three own commits too (bc9288f).
+  Merged branches and their worktrees removed (`patch-up6`, `launcher-kbm`, `crash-fixes`, `hitch`, `kbm`,
+  `release-0.2.0`).
+- Survey of other ports (helper, source text only, scratchpad `survey.md`). Ranked for this PC: (1) larp's sweep
+  without a GPU drain (5b29228; up5 drains the card before each sweep, `host.rs:6887-6907`, one frame of hitch
+  every 1.5 s under relay stage 3); (2) host ray tracing for interiors (weeks; larp on an RX 7600 about 32 fps with
+  it against 28 for a 0.5.0 fork, measured by the `extreme` fork); (3) larp's even pacing (fb0a3f0, about 35
+  lines); (4) AVX2 compares for the refresh (6f1b3f4); (5) no live quads on AMD (a27760f, insurance against
+  0x887A0006, none in our log); (6) the heap feed (B11, weeks). Two of our boot crashes have known causes and no
+  code: `+0x2219650` (four times) is the Series S with upscaler scale 1.0, `+0x28f03e8` FidelityFX at scale 0.5 on
+  the Series S. Already in up5: larp's DRED change, the view-heap cap, one upload per object per submission, the
+  thunk cache flush. PortWatch (self-reported): larp-amd 24 fps normalized, CNF larp 26.2, ReVIctory 18.7.
+- Port helpers started from `up6`, each in its own worktree and behind its own switch: the sweep without a drain
+  (with an audit of every let-go path), the AVX2 compares, a check that the launcher can never write either crash
+  setting; larp's even pacing goes to the present-wait helper (same function, `frame.rs:207`).

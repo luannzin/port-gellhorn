@@ -57,12 +57,12 @@ main; helpers apply fixes in parallel, each in its own worktree from `up6`.
 | Step | What | Who | State |
 |---|---|---|---|
 | N1 | `up6`: up5 plus `crash-fixes`, `hitch`, `kbm` in one measuring build (`C:\vt-pr\wt-up6`, `C:\vt-pr\up6-target\diag\victory.exe`); the runs move to it | helper | built, tests pass (ef1030d) |
-| N2 | The public patch from `up6` into main (hitch fields, keyboard and mouse off by default), checked on a clean 44406e7 | helper, then lead | under way (`patch-up6`) |
+| N2 | The public patch from `up6` into main (hitch fields, keyboard and mouse off by default), checked on a clean 44406e7 | helper, then lead | done (d6a083d) |
 | N3 | **Smoothness**: a ranked plan of causes and fixes for the swings and hitches from all our notes, the code's pacing paths, larp's way; then one helper per fix, each A/B inside one run, scored by worst frame and over50/over100 | helpers, lead runs | plan under way |
-| N4 | **larp's fixes**: the survey of other ports ranks what to port; one helper per item from `up6` | helpers | survey under way |
+| N4 | **larp's fixes**: the survey of other ports ranks what to port; one helper per item from `up6`: the sweep without a drain (5b29228), the AVX2 compares (6f1b3f4), the crash settings check; even pacing (fb0a3f0) with N3's present-wait | helpers | survey done, helpers started |
 | N5 | **Interior light** (C4): the house (`House1`, black where the sun does not reach) with one stand-in knob a run and pictures; then a dark and a bright interior, then the preset | lead runs | runs under way |
 | N6 | `VICTORY_GUARD_HOT=60` pictures in the house and the city, then the preset | lead runs | in the same batch |
-| N7 | Release 0.2.1: keyboard and mouse with its launcher row, the owner's five-minute play; with N5 and N6 if they are done | helper, owner, lead | launcher row next |
+| N7 | Release 0.2.1: keyboard and mouse with its launcher row, the owner's five-minute play; with N5 and N6 if they are done | helper, owner, lead | launcher row in main (335107b); the owner's play next |
 | N8 | Whether the second screen, the window not in front or the mute change the frame (the cell gave 37 ms in tonight's runs against 35.0 before) | lead runs | after N5 |
 | N9 | The owner's play on `up6` with the hitch counter, for the drops while moving | owner | when the owner has time |
 | N10 | The launcher's Video picture without the Detail row, once the launcher runs 0.2.0 here | lead | open |
