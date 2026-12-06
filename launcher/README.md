@@ -29,7 +29,7 @@ The test PC has an RX 7600, a processor with 28 threads and 16 GB of memory. A s
 - **Play.** What is ready, how much memory is free, and the button. The window closes while you play, because the game
   needs the memory. A small process without a window stays, backs up your saves before and after, and opens the
   launcher again when the game ends.
-- **Video.** Screen, detail, upscaler, frame generation, frame limit. Those with F1 beside them can also be changed
+- **Video.** Screen, the console the game sees, upscaler, frame generation, frame limit. Those with F1 beside them can also be changed
   while you play, in the menu that F1 opens.
 - **Controls.** Which key does what. Keys cannot be changed yet.
 - **Saves.** Backups before and after each play, backups with a name, restore, undo, and zips in and out. No save

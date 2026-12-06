@@ -195,9 +195,6 @@ pub fn variables(own: &str, overlay: &str, measured_card: bool, threads: usize) 
     if get(own, "keyboard_mouse") != Some("0") {
         put("VICTORY_KBM_GTA", "1");
     }
-    if get(own, "quality") == Some("console") {
-        out.remove("VICTORY_TITLE_QUALITY");
-    }
     // Its larger picture needs that room. Measured: 1.1 frames a second with it, 10.2 to 11.1 without.
     if console(own) == "series-x" {
         out.remove("VICTORY_CARD_WINDOWS_MB");
@@ -266,6 +263,8 @@ pub mod tests {
         let here = variables("", "", true, 28);
         assert_eq!((here["VICTORY_THIN_THREADS"].as_str(), here["VICTORY_INPLACE"].as_str()), ("20", "2"));
         assert_eq!(here["VICTORY_KBM_GTA"], "1");
+        // The game keeps the console's own levels: nothing asks it for others, not even an old file's "lower".
+        assert!(!variables("quality=lower\n", "", true, 28).contains_key("VICTORY_TITLE_QUALITY"));
         let there = variables("keyboard_mouse=0\nfull_screen=1\nquality=console\n", "", false, 12);
         assert_eq!(there["VICTORY_THIN_THREADS"], "8");
         assert_eq!(there["VICTORY_BORDERLESS"], "1");

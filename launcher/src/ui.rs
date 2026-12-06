@@ -1031,14 +1031,7 @@ impl App {
                     "series-s",
                     &[("series-s", "Series S"), ("series-x", "Series X")],
                 );
-                self.own_row(
-                    ui,
-                    l("Detail"),
-                    "quality",
-                    "lower",
-                    &[("lower", l("Lower")), ("console", l("Like the console"))],
-                );
-                ui.label(muted(t("Full screen covers the main monitor. Lower detail is one step under the console's. Series X and more detail were too slow on the tested card.")));
+                ui.label(muted(t("Full screen covers the main monitor. The game keeps the detail of the console it sees. Series X was too slow on the tested card.")));
             });
             section(ui, &t("Frames"), |ui| {
                 self.shared_row(
@@ -1092,9 +1085,7 @@ impl App {
         self.refresh();
         self.before_reset = Some((self.own.text.clone(), self.overlay.text.clone()));
         let mut own = self.own.text.clone();
-        for (key, usual) in
-            [("full_screen", "0"), ("console", "series-s"), ("quality", "lower"), ("keyboard_mouse", "1")]
-        {
+        for (key, usual) in [("full_screen", "0"), ("console", "series-s"), ("keyboard_mouse", "1")] {
             own = settings::with(&own, key, usual);
         }
         let overlay = settings::with_shared(&self.overlay.text, true);
