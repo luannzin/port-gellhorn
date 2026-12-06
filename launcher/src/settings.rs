@@ -191,9 +191,13 @@ pub fn variables(own: &str, overlay: &str, measured_card: bool, threads: usize) 
     if get(own, "skip_intro") == Some("1") {
         put("VICTORY_SKIP_BINK", "intro");
     }
-    // On unless it was switched off.
+    // On unless it was switched off. The engine takes the other three only with the first: click to look, raw mouse
+    // and the wheel; W and S in the driver's seat; keys in the game's hints.
     if get(own, "keyboard_mouse") != Some("0") {
         put("VICTORY_KBM_GTA", "1");
+        put("VICTORY_KBM_MOUSE", "1");
+        put("VICTORY_KBM_DRIVE", "1");
+        put("VICTORY_PROMPTS", "keyboard");
     }
     // Its larger picture needs that room. Measured: 1.1 frames a second with it, 10.2 to 11.1 without.
     if console(own) == "series-x" {
@@ -262,13 +266,23 @@ pub mod tests {
     fn another_pc_starts_safe() {
         let here = variables("", "", true, 28);
         assert_eq!((here["VICTORY_THIN_THREADS"].as_str(), here["VICTORY_INPLACE"].as_str()), ("20", "2"));
-        assert_eq!(here["VICTORY_KBM_GTA"], "1");
+        // Keyboard and mouse, on unless switched off.
+        let kbm = [
+            ("VICTORY_KBM_GTA", "1"),
+            ("VICTORY_KBM_MOUSE", "1"),
+            ("VICTORY_KBM_DRIVE", "1"),
+            ("VICTORY_PROMPTS", "keyboard"),
+        ];
+        for (name, value) in kbm {
+            assert_eq!(here[name], value, "{name}");
+        }
         // The game keeps the console's own levels: nothing asks it for others, not even an old file's "lower".
         assert!(!variables("quality=lower\n", "", true, 28).contains_key("VICTORY_TITLE_QUALITY"));
         let there = variables("keyboard_mouse=0\nfull_screen=1\nquality=console\n", "", false, 12);
         assert_eq!(there["VICTORY_THIN_THREADS"], "8");
         assert_eq!(there["VICTORY_BORDERLESS"], "1");
-        for name in ["VICTORY_INPLACE", "VICTORY_CARD_ROOM_FOR_WINDOWS", "VICTORY_KBM_GTA", "VICTORY_TITLE_QUALITY"] {
+        let off = ["VICTORY_INPLACE", "VICTORY_CARD_ROOM_FOR_WINDOWS", "VICTORY_TITLE_QUALITY"];
+        for name in off.into_iter().chain(kbm.map(|(name, _)| name)) {
             assert!(!there.contains_key(name), "{name}");
         }
         assert!(here.contains_key("VICTORY_CARD_WINDOWS_MB"));

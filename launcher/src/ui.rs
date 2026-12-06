@@ -1109,7 +1109,7 @@ impl App {
 
     fn controls_page(&mut self, ui: &mut Ui) {
         let lede = t(
-            "A gamepad works beside keyboard and mouse. The keys cannot be changed yet, and the game's hints show a gamepad's buttons.",
+            "A gamepad works beside keyboard and mouse. The keys cannot be changed yet. The game's hints show keys with keyboard and mouse, and a gamepad's buttons with keyboard only.",
         );
         self.hero(ui, &t("Controls"), &lede, |_, _| {});
         self.said(ui);
@@ -1118,7 +1118,8 @@ impl App {
             let with = [("0", l("Keyboard only")), ("1", l("Keyboard and mouse"))];
             self.own_row(ui, l("Play with"), "keyboard_mouse", "1", &with);
             if mouse {
-                ui.label(muted(t("F2, or the key left of 1, gives the mouse to the game. Esc and P give it back to Windows. The wheel does nothing.")));
+                ui.label(muted(t("Click in the game, or press F2 or the key left of 1, to look with the mouse. Esc and P give it back to Windows. In menus the wheel moves one step at a time.")));
+                ui.label(muted(t("In the driver's seat W is gas, S brakes and reverses, Shift and Ctrl lean forward and back, and the left mouse button presses RB.")));
             }
             ui.label(muted(t("F1 opens the menu in the game. That menu also uses F2, F3, F6 to F9 and F11. What each button does in this game was not checked one by one.")));
         });

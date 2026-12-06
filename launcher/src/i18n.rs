@@ -399,12 +399,16 @@ const LINES: &[(&str, &str)] = &[
     ("Keyboard only", "Só teclado"),
     ("Keyboard and mouse", "Teclado e mouse"),
     (
-        "A gamepad works beside keyboard and mouse. The keys cannot be changed yet, and the game's hints show a gamepad's buttons.",
-        "Um controle funciona junto com teclado e mouse. As teclas ainda não podem ser trocadas, e as dicas do jogo mostram os botões de um controle.",
+        "A gamepad works beside keyboard and mouse. The keys cannot be changed yet. The game's hints show keys with keyboard and mouse, and a gamepad's buttons with keyboard only.",
+        "Um controle funciona junto com teclado e mouse. As teclas ainda não podem ser trocadas. As dicas do jogo mostram teclas com teclado e mouse, e os botões de um controle só com teclado.",
     ),
     (
-        "F2, or the key left of 1, gives the mouse to the game. Esc and P give it back to Windows. The wheel does nothing.",
-        "F2, ou a tecla à esquerda do 1, dá o mouse pro jogo. Esc e P devolvem pro Windows. A rodinha não faz nada.",
+        "Click in the game, or press F2 or the key left of 1, to look with the mouse. Esc and P give it back to Windows. In menus the wheel moves one step at a time.",
+        "Clique no jogo, ou aperte F2 ou a tecla à esquerda do 1, pra olhar com o mouse. Esc e P devolvem o mouse pro Windows. Nos menus, a rodinha anda um passo por vez.",
+    ),
+    (
+        "In the driver's seat W is gas, S brakes and reverses, Shift and Ctrl lean forward and back, and the left mouse button presses RB.",
+        "No banco do motorista, W acelera, S freia e dá ré, Shift e Ctrl inclinam pra frente e pra trás, e o botão esquerdo do mouse aperta o RB.",
     ),
     ("Gamepad", "Controle"),
     ("Keys", "Teclas"),
