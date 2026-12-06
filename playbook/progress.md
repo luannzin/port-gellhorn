@@ -16,6 +16,12 @@ RESEARCH.md and backlog.md as well.
 - Helpers started, each in its own worktree: release 0.2.0 engine side (R1 checks and review, B40, R3 patch,
   plain and diagnostics builds for R4), launcher side (B53, B41), the hitch counter (T5), keyboard and mouse
   (B54, release 0.2.1).
+- C1 done: the city 44.0 and 46.5 ms (22.7 and 21.5 fps), the card only 74 to 82 % busy, 8 to 12.5 ms idle a frame;
+  no hitch over 150 ms standing still. So the threads matter in the city (C5). Next runs: thread switches swapped
+  in one run (`city-ab-cores`, `city-ab-hot`) and the card kept awake by turns (`city-awake`).
+- Release prep helper done: runbook, notes, issue reply, description and README drafts (scratchpad). Its risks
+  passed on: the start-page pictures (294733f) and NVIDIA's files must stay out of the new patch; an old engine
+  must not run with the new preset.
 - Owner: "Gone Fishing" passes on the up5 engine (issue #3's crash). Release 0.2.0 goes out as soon as plan.md's
   "Before a release" holds; then the issue gets a reply quoting it, and the GitHub description and README are
   brought to the release.

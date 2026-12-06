@@ -2018,5 +2018,27 @@ never written by a test; both are backed up in `C:\vt-pr\saves-spots`.
 (ReVIctory 0.5.0 with our changes, which include upstream's AMD crash fixes c8e29fa; the released engine 925ac0a
 has none of them). That is the case for release 0.2.0.
 
+**The city's baseline** (plan C1, 2026-12-06, about 01:20 to 01:50). Three boots of `City1` on the up5 diagnostics
+build with the preset and the v5 shader switches (constants port, clean-up 63, half floats), Series S, FSR 3 quality,
+no frame generation, one Enter, nobody at the controls. The save stands Jason on a porch by a street by day, traffic
+and a bird moving (picture right, frame 32403 of the first run). The window was on the second monitor and not in
+front (`focused=false`, so Windows gave the game no foreground boost; the cell's runs had it in front), and the
+game muted. Scored over the last 180 s (`run-medians3.ps1`, the card's clock lines by `card-busy.ps1`):
+
+| Run | Frame (ms) | fps | Range of the lines (ms) | The card busy | Card idle a frame (ms) | of it behind our submitting thread (ms) | Draws |
+|---|---|---|---|---|---|---|---|
+| 011851, with pictures every 8th frame | 57.4 | 17.4 | 49.1 to 79.5 | | | | |
+| 012645 | 46.5 | 21.5 | 40.7 to 55.2 | 74 % | 12.5 | 5.7 | 8,436 |
+| 013950 | 44.0 | 22.7 | 40.3 to 49.4 | 82 % | 8.1 | 4.5 | 8,302 |
+
+So the city is 44 to 46.5 ms where the cell is 34.3, and unlike the cell the card is not the whole limit: it stands
+idle 8 to 12.5 ms a frame, about 5 of them while our submitting thread works and the rest while the title has not
+submitted. Its own work is about 35 ms, as in the cell, over nearly twice the draws (8,300 to 8,400 against about
+4,400). The goal in the city needs both: the idle time gone (thread side: our submitting thread and the title's own
+threads, backlog B37 and the recompiled functions) and about 2 ms off the card. Presents over 150 ms
+(`VICTORY_PANEL_LOG`): all 18 and 30 of the plain runs fall in the load; none once the world stands, so standing
+still does not show the drops the owner feels while moving. Those need the hitch counter in the owner's own play
+(T5). Not measured yet: whether the second monitor, the missing foreground boost or the mute change the frame.
+
 The plan moves the city first (`playbook/plan.md`, steps C1 to C5): its baseline, a hitch count beside the middle
 frame, stutter by its cause, the interior light, and which of the card or the threads limits the city.
