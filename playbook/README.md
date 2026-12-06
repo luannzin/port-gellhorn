@@ -16,6 +16,7 @@ checked").
 3. [learned.md](learned.md): measured facts, and the lessons of lost time.
 4. [test-flow.md](test-flow.md): how to test, step by step.
 5. [plan.md](plan.md): the order of work, the releases and the owner's one session at the PC. Follow it.
+   [progress.md](progress.md) says where the work stands, newest first.
 6. [backlog.md](backlog.md): the one ranked list of what to try, with the evidence for each row.
 7. [owner-decisions.md](owner-decisions.md): the owner's answers and the standing ones (releases follow the
    work; reduced picture quality is accepted where it buys frames).
@@ -31,8 +32,9 @@ changes them.
    `VICTORY_BENCH_COORDS` or upstream's `bench.ps1`. `VICTORY_KEYS` only for the one Enter that starts a test
    (`30:Enter`, allowed by the owner on 2026-12-05); anything more needs the owner's yes. Runs that need no
    input may be started by us.
-2. **Builds at Idle priority, never while the game runs.** Numbers taken while the PC is in other use are rough;
-   say so next to them.
+2. **Builds at Idle priority, never while the game runs.** Both take the mutex `port-gellhorn-run`
+   (`run-game.ps1`, `C:\vt-pr\tools\locked.ps1`). Test runs are muted and on the second monitor (owner,
+   2026-12-06). Numbers taken while the PC is in other use are rough; say so next to them.
 3. **Native tools for files.** Read, Grep, Glob, Write and Edit for every file read and write. Never `cat`,
    `sed`, `Get-Content`, `Set-Content`, redirects (`>`), `python -c` or one-off scripts for file I/O. The shell
    is for git, builds, runs and the project's own scripts. Never bypass git hooks.

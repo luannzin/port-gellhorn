@@ -1990,3 +1990,29 @@ most; the dispatch alone, without its wait, was read and cannot keep its argumen
 0.9 ms, blocks only read 1.25, the 174 MB block of constants and skinning 1.3; mapping that block's pages to the card's
 memory removed the device). Then half floats in the game alone, and the compare chains of the ray pass. Leaving out
 waits between joined parts gave nothing (`VICTORY_JOIN_DRY`).
+
+## 12. The open world (2026-12-06)
+
+The owner played the open world on the up5 diagnostics build on 2026-12-05, about 22:00 to 23:40, the 1920x1080
+window stretched to the 2560x1440 desktop, with the driver's frame generation. Their report, not yet measured by a
+tool: the stretched picture looks good and the game is playable; the city runs 15 to 20 real frames a second (about
+30 with frame generation); drops and hitches make it feel like stutter; interiors are too bright or black.
+
+The interiors have a known cause. With the ray structure builder off every ray the title traces misses, and the
+preset's stand-in adds no light where they miss (`VICTORY_AMBIENT=bounds`, chosen in the cutscene, 9b above; it
+said then that dark rooms were not checked). The builder on costs about 40 ms a frame (up5 `docs/fork-ray-tracing.md`),
+so the fix is the stand-in tuned in interiors (backlog B36).
+
+`crashes.log` has three abnormal ends from the session. Process 13548: no frame begun for 20 s at frame 1659, then
+the title's own break (0x80000003) at `victory-image-b99f876b74d4a77f.dll+0x2219650` in a thread that starts at
+`+0x2215eca`, near the watchdog larp #55 reports at `+0x2215c35` on the same build; the FSR 4 pipelines the title
+asks for fail to load from its own code (`DeserializeComputePipelineStateX ... 0x80004001`) and fall back, as in
+every run. Processes 13792 and 1756: the device reset (0x887A0007, DXGI_ERROR_DEVICE_RESET) with 2 and 1
+submissions sent ahead (`VICTORY_RELAY=1`). Three in about 100 minutes (backlog B55).
+
+The owner's progress went into a save profile of its own (`save-profiles/`), so the cell's save in `saves/` is
+untouched. A copy, `City1`, is what the test runs boot (`VICTORY_SAVE_PROFILE=City1`), so the owner's own save is
+never written by a test; both are backed up in `C:\vt-pr\saves-spots`.
+
+The plan moves the city first (`playbook/plan.md`, steps C1 to C5): its baseline, a hitch count beside the middle
+frame, stutter by its cause, the interior light, and which of the card or the threads limits the city.
