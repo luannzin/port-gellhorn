@@ -2098,6 +2098,14 @@ its last 180 s by `score-larp.ps1`. "Ours" is larp 2a5bc74 with our commits, the
 | 155831 | ours | FSR 0.5, `LARP_TEXTURE_DETAIL=1` | 51.9 | 19.3 | 69 | 73 % | 7,727 |
 | 160844 | ours + `card` | the above, `LARP_UPLOADS_ON_GRAPHICS=1`, `LARP_CARD_TIMES=1` | 51.6 | 19.4 | 50 | 82 % | 8,316 |
 | 161526 | ours + `card` | the above without uploads on graphics, the title's `lod_scale = 0.5` | 51.7 | 19.3 | 20 | 76 % | 8,359 |
+| 162106 | ours on v1.1.12-amd | CP1's settings; first boot after the pipelines were made again | 50.1 | 20.0 | 15 | 77 % | 8,205 |
+| 170021 | ours on v1.1.12-amd | the same, warm; the thread sampler ran during it | 51.3 | 19.5 | 54 | 73 % | |
+
+What holds the frame (170021, `C:\vt-pr\tools\thread-cpu.ps1`, each thread's share of one core over 10 s, three
+samples): the 14 busiest threads all start in the title image (`+0x2215ea0`, its thread start). One runs 74 to 92 %
+of a core, one 56 to 60 %, twelve 30 to 45 %; larp's own threads stay under 34 %; 9 to 11 of 28 logical processors
+busy. The title's main thread on this Xeon (slow single core) is the limit, and the card's "not yet sent" waits are
+that thread.
 
 Where the card's time goes (`LARP_CARD_TIMES`, 153156, about 54 ms frames, the graphics queue's timestamps summed
 by what ran): 36.7 to 40.3 ms of the queue's time a frame, of which about 20 ms is draws, dispatches and the layer's

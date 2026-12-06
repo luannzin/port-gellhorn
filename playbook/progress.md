@@ -284,5 +284,17 @@ RESEARCH.md and backlog.md as well.
     card doing about 20 ms of work.
   - Release builds compile out larp's debug lines, so the uploads' split by kind (`copy_line`: fed heap, buffer
     objects, taken buffers, pieces) needs a diagnostics build.
-- CP4 started: the merged build (v1.1.12-amd with ours, fd06fdf), its first boot making every pipeline again with
-  8 workers (`LARP_PRELOAD_THREADS=8`), the memory map on (`LARP_MEMORY_REPORT=1`).
+- CP4 (162106): the merged build (v1.1.12-amd with ours, fd06fdf), its first boot. The menu made every pipeline
+  again in 2,064 s with 8 workers (`LARP_PRELOAD_THREADS=8`; 2,101 s with 4 in L1, so more workers buy nothing
+  here). In the world 50.1 ms (20.0 fps), 15 frames over 100 ms, worst 887 ms, no device loss.
+- CP5 (170021): the same build, warm: 51.3 ms (19.5 fps), 54 over 100 ms, worst 1,423 ms, the card 73 % busy. So
+  v1.1.12 holds the frame (50.1 and 51.3 against 51.6 to 51.9) and is kept; its hitch counts vary between boots.
+  Memory still about 16 GB committed: the title's heaps 4.3 GB (2.9 in RAM), the process heap 3.1 GB, write-combined
+  buffers 7.6 GB (1.5 in RAM).
+- **What holds the frame**: `C:\vt-pr\tools\thread-cpu.ps1` (each thread's share of a core over 10 s, with its
+  start address) during CP5's world: the 14 busiest threads are all the title's own (start `+0x2215ea0` in the
+  title image). One of them runs 74 to 92 % of a core, the next 56 to 60 %, twelve more 30 to 45 %; larp's own
+  threads stay under 34 %. 9 to 11 of the 28 logical processors busy. So the title's main thread on this slow-core
+  Xeon is the limit; the card waits for it (the 10 to 17 ms "not yet sent" above). Part of that thread's time may
+  be larp's own code it calls (recording, system calls) and faults on title pages not in RAM (1.4 GB of its heaps
+  out); a stack profile of that thread decides which (L1d).
