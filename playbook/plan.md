@@ -24,9 +24,10 @@ ours). The owner wants results, many helpers at once, and no long run campaigns.
 | L1 | larp built from source on this PC after an audit of its build scripts and binaries (no NVIDIA file loaded or shipped, no prebuilt exe); a run script with this PC's settings (Series S, FSR quality, frame generation off, 8 GB, the 33.3 ms cap, City1); one boot and its numbers | helper | done: 18.5 fps standing, 50.8 ms middle, 16.3 GB private on 16 GB, mesh pipelines still made in play, one device loss at world entry; merged into `gellhorn-port` (d60ed74) |
 | L1a | larp to fit a 16 GB PC (aim under 11 GB private, no paging) | helper | under way (`C:\vt-pr\larp-mem`, branch `mem16`) |
 | L1b | No pipeline made in play on a warm cache; the device loss at world entry | helper | under way (`C:\vt-pr\larp-pipes`, branch `pipes`) |
+| L1c | The card's time per frame in the city from about 44 ms to about 30 (it is 78 to 88 % busy; ray tracing is new against ReVIctory) | helper | under way (`C:\vt-pr\larp-card`, branch `card`) |
 | L2 | Our own engine work that larp lacks, ported onto larp, one commit each (inventory first: crash fixes, hitch counter, keyboard and mouse, Series S and 8 GB settings) | helper | done: range allocator fix, hitch counts, save profiles (6ff41ff, fefa914, 22f1d1c) |
 | L3 | Launcher and setup on larp: the variables mapped to `LARP_*`, setup builds larp at the pinned commit with `patches\larp-rx7600.patch`, players' saves and settings kept, NVIDIA files left out, the crash-choice test restated, README draft | helper | done (`larp-base`, 4 commits, 37 tests); merged at 0.3.0 |
-| L4 | Join L1 to L3, one boot each in the city and the house (frame, hitch counts, pictures), the owner's play; it must beat 0.2.0 (24 to 28 fps standing in City1) | lead, owner | after L1a and L1b |
+| L4 | Join L1 to L3, one boot each in the city and the house (frame, hitch counts, pictures), the owner's play; it must beat 0.2.0 (24 to 28 fps standing in City1) | lead, owner | after L1a to L1c |
 | L5 | Release 0.3.0 on larp (with keyboard and mouse, so 0.2.1 folds into it) | lead | after L4 |
 
 Parked on the ReVIctory engine: `up6`, `smooth1` (the smoothness switches, the sweep without a drain),

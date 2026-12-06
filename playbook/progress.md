@@ -241,3 +241,10 @@ RESEARCH.md and backlog.md as well.
   `gellhorn-port`, each in its own worktree: memory on a 16 GB PC (`mem16`, aim under 11 GB private) and the mesh
   pipelines made in play plus the device loss at world entry (`pipes`). One boot of ours with the CPU switches and
   512 MB of kept mips started.
+- Our larp, one City1 boot (152323) with `LARP_SSE4A_PATCH=1`, `LARP_AUDIO_DECODE_THREAD=1`,
+  `LARP_FRAME_THREAD_PRIORITY=1`, `LARP_KEPT_MIPS_MB=512`: all three switches log, no crash, picture right. Middle
+  frame 53.6 ms (18.7 fps), worst 1,881 ms, 2,893 of 4,411 frames over 50 ms, 86 over 100 ms; private memory 16.4 to
+  16.8 GB. The 5 s lines say why: 8,000 to 9,000 draws, frames 50 to 62 ms, **the card 78 to 88 % busy**, so about
+  44 ms of card work a frame against about 35 ms on ReVIctory at the same spot (no ray tracing there). The card is
+  the first limit on larp here, the CPU switches cannot show. A third helper started on the card's time (`card`,
+  larp's `LARP_CARD_TIMES` sums first, then the cuts).
