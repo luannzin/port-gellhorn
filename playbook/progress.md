@@ -202,3 +202,19 @@ RESEARCH.md and backlog.md as well.
   the SSE4a replacement (count larp's emulated instructions first), sound decoding off the mixer thread, thread
   priorities, the uniform-branch translator change. Risks named for 8 GB: larp's 2,500 MB stream budget against
   the 2 GB pool that froze our prologue; `LARP_KEPT_MIPS_MB` growing (larp #889), 512 suggested.
+- A fourth helper started on larp-ours: the CPU items of this Xeon that larp lacks, each behind a switch, off until
+  a run shows it: SSE4a instructions patched at their first fault (larp emulates them every pass on Intel), sound
+  decoding off the mixer thread, the frame threads' priority.
+- L3 done (helper, `C:\vt-pr\wt-pg-larp`, branch `larp-base`: 4cbf76b, cecf2ba, 0a316ad, b8071eb; not merged, it waits
+  for 0.3.0). `setup.ps1` and the launcher's Build clone larp at 2a5bc74 and apply `patches\larp-rx7600.patch` when
+  it is not empty; beside `larp.exe` go the Agility SDK 1.621.0 (nuget.org, hash and Microsoft's signature) and FSR
+  2.4.0 (hash and AMD's signature). Nothing of NVIDIA's is fetched or packed: `package.ps1` stops at an NVIDIA file
+  name, every packed DLL must carry AMD's signature, the launcher refuses a package that lists an NVIDIA path. Four
+  steps instead of six (no shader or warm-up steps: larp makes its pipelines at the menu). Every choice kept, now
+  setting larp's values (`settings.ini` upscaler, frame generation and rate shared with larp's F10 menu;
+  `--stream-budget 2500` on an RX 7600; `LARP_DISPLAY_MODE`, `LARP_RESOLUTION=1920x1080` on the Series S,
+  `LARP_SKIP_INTRO`, `LARP_CONTROLS=mnk` and `LARP_KEYBOARD_DRIVING`, `LARP_*_DIR`, `LARP_NO_MODS`). On the first
+  play the launcher copies ReVIctory's `saves` and `storage` into larp's data folder once, if larp has none; nothing
+  moved or deleted. 37 tests (the crash-choice test restated for larp, the preset test against larp's source),
+  clippy and fmt pass. README sections drafted with the numbers left to measure. Open: the boot's numbers, the
+  launcher's pictures, the old `presets\rx7600.txt` and `patches\rx7600.patch` (removed at 0.3.0; git keeps them).
