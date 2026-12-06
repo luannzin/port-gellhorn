@@ -224,3 +224,20 @@ RESEARCH.md and backlog.md as well.
   (55a647a; decoding on four threads of ours in command order; on up6 the sound kept 92 to 100 % of real time
   against 68 to 100 % without), `LARP_FRAME_THREAD_PRIORITY=1` (7a861b7; larp's relay and frame threads above
   normal, priority only). The first two go on in our preset once one larp run shows their log lines and no crash.
+- L1 done (helper, `C:\vt-pr\larp-amd`, branch `gellhorn`; audit of the source passed, release and diagnostics
+  builds, four City1 boots with the players' settings, logs and pictures in `C:\vt-pr\larp-run`). Plain larp on this
+  PC, boot 4 with a warm cache: middle frame 50.8 ms (19.7 fps), 18.5 fps standing; worst frame 2,316 ms; 1,835 of
+  3,602 frames over 50 ms, 27 over 100 ms; the card 79 to 82 % busy; private memory 16.3 GB on this 16 GB PC (one
+  8 s stall at 16.5 GB, so likely paging). Pictures right, interiors lit (`pics\20261206-151322`), a dark strip about
+  16 px wide on the right edge. The first start held the menu 2,101 s for 60,619 pipelines on 4 workers (larp picks 4
+  for 15 GiB of RAM), then about 25 min of world pipelines; a warm start holds it 34 s. Mesh pipelines are still made
+  in play on a warm cache (12 waits of 0.25 to 2.7 s; "created from its blob" then "made (no blob)"). Boot 2 lost the
+  device at world entry (0x887A0005 then 0x887A0006, exit -2005270523) while mesh pipelines were being made. So larp
+  is slower here than our 0.2.0 (24 to 28 fps standing, other evening). Added to larp by L1: the `h` step of the input
+  script (waits until larp frees the input), the card's busy share on the 5 s line, AMD guards in `dlss.rs` and
+  `reflex.rs` (f5684f6), and `gellhorn\build.ps1`, `run-larp.ps1`, `score-larp.ps1`, `start.input`.
+- L1's branch merged into ours (`gellhorn-port` d60ed74; the present-times line kept in the format our scorer reads).
+  `run-larp.ps1` takes `-Target` and `-Source`, so one script boots plain larp or ours. Two helpers started on
+  `gellhorn-port`, each in its own worktree: memory on a 16 GB PC (`mem16`, aim under 11 GB private) and the mesh
+  pipelines made in play plus the device loss at world entry (`pipes`). One boot of ours with the CPU switches and
+  512 MB of kept mips started.
