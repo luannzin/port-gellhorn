@@ -54,10 +54,10 @@ VICTORY_TITLE_TEX_POOL_MB=3072
 VICTORY_ALLOC_WATCHED_KB=1024
 # This card only: what shaders write to big copies stays on the card. Measured: 52 to 58 ms a frame for 57 to 65.
 VICTORY_CARD_KEEP_MB=4
-# This card only: small textures packed, which frees 1.2 GB. ReVIctory has it off after two crashes on another card.
-VICTORY_POOL_SMALL=1
-# This card only: 1 GB of the game's memory on the card, in the room the line above makes. Measured: 45 ms for 51.
-VICTORY_CARD_WINDOWS_MB=1024
+# This card only: up to 2.5 GB of the game's memory on the card. Measured: 2 GB 35.5 ms for 36.5 with 1.5; 3 GB no faster.
+VICTORY_CARD_WINDOWS_MB=2560
+# This card only: textures keep room for those 2.5 GB. Measured: 34.8 and 32.4 ms a frame for 36.2 and 36.1.
+VICTORY_CARD_ROOM_FOR_WINDOWS=1
 # This card only: the card reads the game's memory where it lies. Measured: 21.4 frames a second for 18.8.
 VICTORY_INPLACE=2
 # This card only: textures seen in two formats are kept once. Measured: 76 copies a frame gone, the same frame rate.
@@ -68,6 +68,8 @@ VICTORY_VIEW_HEAP=small
 VICTORY_ASK_SLEEP=1
 # Single writes of the game into guarded memory take a short way. Measured: 0.5 ms a frame.
 VICTORY_STORE_BESIDE=1
+# The game's constants ring, memory classes, locks and detail scales in native code. Measured: its preparing 12 ms for 19.
+VICTORY_RECOMP=ring,readback,sync,alloc,lod
 
 # --- Picture ---
 
@@ -77,6 +79,10 @@ VICTORY_UNIFORM_BRANCH=1
 VICTORY_PORT_CBV=1
 # A lighter set of shaders. Measured: the card 77 to 84 % busy for 92 to 99. Shaders and pipelines are made for it.
 VICTORY_LEGACY_MUL=data
+# Half floats where the card has them. Measured: 0.15 ms a frame, ahead in three pairs of three, the same pictures.
+VICTORY_NATIVE_FP16=1
+# The shaders' clean-up without its last pass, as in every measured run of this engine. With it: 0.15 ms, within noise.
+VICTORY_SHADER_OPT=63
 # No added light, only its limits. Measured: the added light made haze and halos in the first cutscene.
 VICTORY_AMBIENT=bounds
 
@@ -86,19 +92,11 @@ VICTORY_AMBIENT=bounds
 VICTORY_TEXTURE_NO_WAIT=1
 # Refreshes of copies go on a thread of their own, two frames deep.
 VICTORY_RELAY=2
-# What the card wrote is brought back by several threads.
-VICTORY_WIDE_BACK=1
-# Only the changed parts of what the card wrote are looked through again.
-VICTORY_CARD_REHASH_RUNS=1
-# Copies that touch are joined into one.
-VICTORY_JOIN_COPIES=1
-# Counts that shaders wrote are read from windows of the game's memory.
-VICTORY_INDIRECT_WINDOW=1
 # The relay's thread makes the copies too.
 VICTORY_RELAY_COPY=1
 # Small steps are done on the card and not on the processor after a wait.
 VICTORY_CARD_STEPS=2
-# Checks of those counts are done in batches.
+# Checks of counts that shaders wrote are done in batches.
 VICTORY_INDIRECT_BATCH=2
 # One thread maps memory pages, which is enough.
 VICTORY_MAP_THREADS=1
@@ -106,8 +104,6 @@ VICTORY_MAP_THREADS=1
 VICTORY_TITLE_PRIORITIES=0
 # The card is kept from sleeping between jobs.
 VICTORY_CARD_AWAKE=1
-# A texture shows after its data is there.
-VICTORY_SHOW_AFTER=1
 # A workaround: trees and props vanished for a frame in some sessions with it on.
 VICTORY_TABLE_TEMPLATES=0
 # Command lists are recorded first and translated by other threads.
@@ -116,6 +112,10 @@ VICTORY_THIN=1
 VICTORY_JOIN_PARTS=8
 # Textures are uploaded ahead of their first use.
 VICTORY_UPLOAD_AHEAD=1
+# NVIDIA's upscaler off: FSR is the one here.
+VICTORY_DLSS=0
+# And NVIDIA's frame generation.
+VICTORY_DLSS_FRAMEGEN=0
 # Renderer port 6: memory guards cost less.
 VICTORY_PORT_GUARD=1
 # Renderer port 7: writes are noted in a journal.

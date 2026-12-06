@@ -70,15 +70,16 @@ const STEPS: [(Step, &str); LAMPS] = [
     (Step::Warm, l("Warm up")),
 ];
 
-/// The first step that is not done. It comes from what is on the disk, so a crash or a power cut loses no step.
-fn next_step(own: &str, game: bool, engine: bool, cache: Option<&Cache>) -> Step {
+/// The first step that is not done. It comes from what is on the disk, so a crash or a power cut loses no step. An
+/// engine of an older launcher counts as none: this launcher's settings are for its own engine and may break another.
+fn next_step(own: &str, game: bool, engine: Status, cache: Option<&Cache>) -> Step {
     let said = |key| get(own, key) == Some("1");
     let has = |f: fn(&Cache) -> bool| cache.is_some_and(f);
     let steps = [
         (Step::Welcome, said("welcome")),
         (Step::Pc, said("pc")),
         (Step::Game, game),
-        (Step::Engine, engine),
+        (Step::Engine, engine == Status::Ready),
         (Step::Shaders, said("ready") || said("shaders") || has(|c| c.shaders_fresh)),
         (Step::FirstPlay, said("ready") || said("played") || has(|c| c.used_total > 0)),
         (Step::Warm, said("ready") || said("warmed") || has(|c| c.used_total > 0 && c.used_missing == 0)),
@@ -224,8 +225,7 @@ impl App {
             Some(game) => pc::game_problem(game.as_ref()),
             None => Some(String::new()),
         };
-        self.step =
-            next_step(&self.own.text, self.game_problem.is_none(), self.engine != Status::Missing, self.cache.as_ref());
+        self.step = next_step(&self.own.text, self.game_problem.is_none(), self.engine, self.cache.as_ref());
         if self.step == Step::Ready && !self.own.is("ready", "1") {
             self.set("ready", "1");
         }
@@ -242,7 +242,7 @@ impl App {
         let (dirs, own, pc, tx, ctx) =
             (self.dirs.clone(), File::open(self.dirs.own_file()), self.pc.clone(), self.tx.clone(), ctx.clone());
         // A running game is not disturbed for this.
-        let ask = self.engine != Status::Missing && self.running.is_empty() && self.game_problem.is_none();
+        let ask = self.engine == Status::Ready && self.running.is_empty() && self.game_problem.is_none();
         std::thread::spawn(move || {
             let cache = if ask { play::check(&dirs, &own, &pc) } else { None };
             let _ = tx.send(Event::Checked(engine::tools(), cache));
@@ -451,7 +451,7 @@ impl App {
 
     fn tabs(&mut self, ui: &mut Ui) {
         for (page, name) in PAGES {
-            let new = page == Page::Updates && (self.update.is_some() || self.engine == Status::Older);
+            let new = page == Page::Updates && self.update.is_some();
             let name = t(name);
             let means = if new { format!("{name}, {}", t("something new")) } else { name.clone() };
             if look::tab(ui, self.page == page, &name, &means, new) && self.page != page {
@@ -712,16 +712,17 @@ impl App {
     fn get_engine(&mut self, ui: &mut Ui) {
         let make = self.way == What::Build;
         let disk = pc::gb(self.pc.disk_free) >= pc::DISK_GB;
+        let older = self.engine == Status::Older;
         let (title, lede) = if make {
             (
-                t("Make the engine"),
+                t(if older { l("Make the new engine") } else { l("Make the engine") }),
                 t(
                     "The engine is the program that runs the game on Windows. It is made on this PC from source code at one fixed version, with this project's changes. Three free tools are needed for that.",
                 ),
             )
         } else {
             (
-                t("Get the engine"),
+                t(if older { l("Get the new engine") } else { l("Get the engine") }),
                 t(
                     "The engine is the program that runs the game on Windows. It comes ready-made from this project's page.",
                 ),
@@ -1031,14 +1032,7 @@ impl App {
                     "series-s",
                     &[("series-s", "Series S"), ("series-x", "Series X")],
                 );
-                self.own_row(
-                    ui,
-                    l("Detail"),
-                    "quality",
-                    "lower",
-                    &[("lower", l("Lower")), ("console", l("Like the console"))],
-                );
-                ui.label(muted(t("Full screen covers the main monitor. Lower detail is one step under the console's. Series X and more detail were too slow on the tested card.")));
+                ui.label(muted(t("Full screen covers the main monitor. The game keeps the detail of the console it sees. Series X was too slow on the tested card.")));
             });
             section(ui, &t("Frames"), |ui| {
                 self.shared_row(
@@ -1092,9 +1086,7 @@ impl App {
         self.refresh();
         self.before_reset = Some((self.own.text.clone(), self.overlay.text.clone()));
         let mut own = self.own.text.clone();
-        for (key, usual) in
-            [("full_screen", "0"), ("console", "series-s"), ("quality", "lower"), ("keyboard_mouse", "1")]
-        {
+        for (key, usual) in [("full_screen", "0"), ("console", "series-s"), ("keyboard_mouse", "1")] {
             own = settings::with(&own, key, usual);
         }
         let overlay = settings::with_shared(&self.overlay.text, true);
@@ -1331,20 +1323,14 @@ impl App {
                 let package = engine::said(&self.dirs, "from") == "package";
                 ui.label(mono(if package { t("by this project") } else { t("on this PC") }));
             });
-            ui.label(muted(t(match self.engine {
-                Status::Older => l("This launcher has a newer one."),
-                _ => l("It has all the changes of this launcher."),
-            })));
+            // An engine of an older launcher never gets here: the Engine step comes back for it.
+            ui.label(muted(t("It has all the changes of this launcher.")));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let make = self.way == What::Build;
                 let enabled = !self.busy() && (!make || self.can_make());
-                let pressed = match (self.engine, make) {
-                    (Status::Older, true) => look::primary(ui, enabled, t("Make the new engine")),
-                    (Status::Older, false) => look::primary(ui, enabled, t("Get the new engine")),
-                    (_, true) => look::button(ui, enabled, t("Make the engine again")),
-                    (_, false) => look::button(ui, enabled, t("Get the engine again")),
-                };
+                let again = if make { t("Make the engine again") } else { t("Get the engine again") };
+                let pressed = look::button(ui, enabled, again);
                 if pressed.clicked() {
                     self.start(self.way, None, ui.ctx());
                 }
@@ -1536,7 +1522,9 @@ mod tests {
     fn every_step_goes_on_where_it_was() {
         let cache = |fresh, used_total, used_missing| Cache { shaders_fresh: fresh, used_total, used_missing };
         let mut own = String::new();
-        let step = |own: &str, game, engine, cache: Option<Cache>| next_step(own, game, engine, cache.as_ref());
+        let step = |own: &str, game, engine: bool, cache: Option<Cache>| {
+            next_step(own, game, if engine { Status::Ready } else { Status::Missing }, cache.as_ref())
+        };
         assert_eq!(step(&own, false, false, None), Step::Welcome);
         own.push_str("welcome=1\n");
         assert_eq!(step(&own, false, false, None), Step::Pc);
@@ -1560,5 +1548,7 @@ mod tests {
         assert_eq!(step(ready, true, true, Some(cache(false, 10, 10))), Step::Ready);
         assert_eq!(step(ready, false, true, None), Step::Game);
         assert_eq!(step(ready, true, false, None), Step::Engine);
+        // An engine of an older launcher is not played with this launcher's settings: the new one comes first.
+        assert_eq!(next_step(ready, true, Status::Older, Some(&cache(true, 10, 0))), Step::Engine);
     }
 }

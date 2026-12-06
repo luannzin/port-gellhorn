@@ -63,8 +63,8 @@ matrix22.ps1 line 3.
 
 | What | Where |
 |---|---|
-| This repository | public (port-gellhorn on GitHub); `patches\rx7600.patch` applies to ReVIctory 925ac0a (setup.ps1); last changed 2026-12-04 |
-| Engine copy (up5) | `C:\vt-pr\up5`, branch `keep/up5-split`, head 18fcf43: ReVIctory 0.5.0 plus our commits. Its work is in RESEARCH.md, not yet in the public patch |
+| This repository | public (port-gellhorn on GitHub); `patches\rx7600.patch` applies to ReVIctory 0.5.0, 44406e7 (setup.ps1, `launcher\src\engine.rs`); made from up5's branch `release-0.2.0` for release 0.2.0 on 2026-12-06 |
+| Engine copy (up5) | `C:\vt-pr\up5`, branch `keep/up5-split`, head 18fcf43: ReVIctory 0.5.0 plus our commits. Branch `release-0.2.0` (`C:\vt-pr\wt-rel`) is what the public patch holds: those commits, `crash-fixes`, B40, the start-page pictures out |
 | Slow-state probe | worktree `C:\vt-pr\wt-slow`, branch `slow-state`, commit 72803d1 (parent 18fcf43), not pushed, not built |
 | Upstream | remote `upstream` in up5 (ReTerryDavis/ReVIctory); other ports cloned as text only (upstream.md) |
 | Run scripts | `C:\vt-pr\tools`: `matrix22.ps1` (variants), `run-game.ps1` (one run, mutex `port-gellhorn-run`), `run-medians3.ps1` (score), `shader-lab.ps1` and `detail-diff.ps1` (lab), `heap-lists.ps1`, `gpu-watch.ps1` (Windows counters), `isa.ps1` (card code). `card-sensors.ps1` and `sensors.ps1` poll ADL: owner's yes only |

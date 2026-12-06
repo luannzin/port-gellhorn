@@ -72,7 +72,11 @@ function Get-Tree([scriptblock]$change) {
         Remove-Item Env:GIT_INDEX_FILE
     }
 }
-$tree = Get-Tree { Invoke-Git -C $base apply --cached --whitespace=nowarn $patch }
+# NVIDIA's Streamline files are deleted before the patch goes on, as setup.ps1 and the launcher do.
+$tree = Get-Tree {
+    Invoke-Git -C $base rm -r -q --cached --ignore-unmatch bin/streamline
+    Invoke-Git -C $base apply --cached --whitespace=nowarn $patch
+}
 $there = Get-Tree { Invoke-Git -C $base -c core.safecrlf=false add --all -- . ":(exclude)bin/agility-$agility" }
 if ($tree -ne $there) {
     $files = Invoke-Git -C $base diff --name-only $tree $there
