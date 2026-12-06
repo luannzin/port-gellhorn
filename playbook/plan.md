@@ -22,6 +22,12 @@ to it is the largest gain we can hand out today, and it carries the crash fixes 
 | R4 | Plain build with `--features keys`, by turns against the diagnostics build (2 and 2), pictures, 15 minutes in one run | yes, no driving | B8, B35 |
 | R5 | Release 0.2.0: version bump, build and pack from a fresh clone, signatures, notes shown in the chat; answer on issue #3 that the fixes are in, untested in that mission here | no | — |
 
+## Release 0.2.1: keyboard and mouse
+
+Built while the gains below are measured; it touches input, not the frame. Key pictures in the title's prompts
+first, then click to capture the mouse, keyboard driving, a 1:1 mouse camera and the wheel in menus (B54). The
+owner plays five minutes and judges it before the release.
+
 ## Then the gains, stacked
 
 Each row goes into the preset when it wins by its own counter, and the next row is measured on top of it. A
