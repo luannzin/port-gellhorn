@@ -80,3 +80,11 @@ RESEARCH.md and backlog.md as well.
   profile `House1`.
 - R5 started: `rel-0.2.0` merged into main (the patch checked: no 925ac0a, no user path, no NVIDIA file, no start-page
   picture), the README's numbers filled in, the launcher at 0.2.0, tag `v0.2.0`.
+- **Release 0.2.0 published** (https://github.com/luannzin/port-gellhorn/releases/tag/v0.2.0): GitHub's workflow
+  built and attested the launcher; the engine built from a clean clone of the tag (`C:\pg-release-020`, base
+  44406e7), packed without NVIDIA's files or the start page's pictures; `update.txt` and `engine-manifest.txt`
+  signed; the launcher's 37 tests with the preset test, and both signature tests, passed on the tagged commit; nine
+  files up, then published as latest. `releases/latest/download/update.txt` says 0.2.0. The GitHub description
+  carries the release's numbers. Branches `rel-0.2.0`, `rel-engine`, `rel-launcher` and `claude/launcher-348d1a`
+  and their worktrees removed. Left: the issue #3 reply (text shown to the owner first), the launcher's Video
+  picture (still with the Detail row, to be taken once the launcher runs 0.2.0 here), `next-engine` (not merged).
