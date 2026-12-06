@@ -2083,3 +2083,43 @@ card and the threads with what the boot puts on the street. The release equals u
 The cell at 36.7 and 37.6 ms is slower than section 11's 35.0 middle; these runs had the window on the second screen
 and not in front, which section 11's did not, and that is not measured on its own yet. The diagnostics build's
 pictures (043854) show the cell right, and the house (041916) with its light too strong, the interior problem.
+
+## 13. larp-amd on this PC (2026-12-06, afternoon)
+
+The engine base moved to larp's AMD channel (`playbook/plan.md`, L1 to L5). Every boot below is City1, standing,
+the Series S at 1920x1080 with FSR, frame generation off, the 33.3 ms cap, muted on the second screen, scored over
+its last 180 s by `score-larp.ps1`. "Ours" is larp 2a5bc74 with our commits, the three CPU switches
+(`LARP_SSE4A_PATCH`, `LARP_AUDIO_DECODE_THREAD`, `LARP_FRAME_THREAD_PRIORITY`) and 512 MB of kept mips.
+
+| Run | Build | Change | Frame (ms) | fps | Over 100 ms | Card busy | Draws (median) |
+|---|---|---|---|---|---|---|---|
+| 151322 | plain larp | (L1, boot 4) | 50.8 | 19.7 | 27 | 79 to 82 % | |
+| 152323 | ours | baseline | 53.6 | 18.7 | 86 | 78 % | 8,485 |
+| 155831 | ours | FSR 0.5, `LARP_TEXTURE_DETAIL=1` | 51.9 | 19.3 | 69 | 73 % | 7,727 |
+| 160844 | ours + `card` | the above, `LARP_UPLOADS_ON_GRAPHICS=1`, `LARP_CARD_TIMES=1` | 51.6 | 19.4 | 50 | 82 % | 8,316 |
+| 161526 | ours + `card` | the above without uploads on graphics, the title's `lod_scale = 0.5` | 51.7 | 19.3 | 20 | 76 % | 8,359 |
+
+Where the card's time goes (`LARP_CARD_TIMES`, 153156, about 54 ms frames, the graphics queue's timestamps summed
+by what ran): 36.7 to 40.3 ms of the queue's time a frame, of which about 20 ms is draws, dispatches and the layer's
+own work and 17 to 26 ms is the card between lists: 10 to 17 ms with the next submission not yet sent, 6.4 to 7.3 ms
+with one sent and held behind a wait for the copy queue, 2 to 4 ms after texture uploads and mip copies. larp's busy
+share counts a held submission as busy. With the uploads on the graphics queue (160844) the copy queue's wait is
+gone and the uploads take 11.2 to 11.6 ms of the graphics queue a frame, so on the copy queue they had overlapped
+with drawing; the frame did not change.
+
+So on this PC larp's city frame is the processor's side and the uploads of the game's memory over PCIe 3.0 x8, not
+the card's drawing. That fits what moved nothing: render size, texture detail and the title's settings (the Series
+S already sets the ray-traced shadows and `bvh_quality` low). The title took `lod_scale = 0.5` at its first apply and
+drew as many as before: its LOD start-up writes 1.0 again later, as on ReVIctory (`playbook/game-patch.md`).
+
+Against release 0.2.0 at the same spot: 0.2.0's release boots drew about 5,500 a frame at 35 to 41 ms; the city
+baseline boots of the same evening drew about 8,300 at 44.0 and 46.5 ms (section 12). larp draws 7,700 to 8,500
+here, so like for like it is about 5 to 7 ms slower a frame, not 15.
+
+Memory (154900, `LARP_MEMORY_REPORT=1`): 16.2 GB private on 16 GB of RAM with 8.6 GB in the working set and up to
+13,400 pages read in a second; the card's own memory at 6,602 of a 6,728 MB budget, 1,815 MB of kept textures dropped
+in 30 s to stay under it; 7.7 GB committed as write-combined buffers shared with the card, 1.7 GB of it in RAM; the
+title's heaps 4.3 GB; the process heap 3.0 GB.
+
+The `extreme` fork's notes (source read only), same card with an i5-12400F and 32 GB: larp 1.1.6-amd about 32 real
+fps standing in their heavy city with `lod_scale = 0.5`, their ReVIctory fork 28; they name the processor the limit.

@@ -50,8 +50,15 @@ tentar estão em [playbook/](playbook/README.md), em inglês.
 memória gráfica do jogo vai pra placa sem páginas vigiadas nem comparação de cópias, ray tracing de verdade (os
 interiores ficam com a luz certa) e todos os pipelines feitos no menu (sem travadas de pipeline jogando). Os fixes
 menores dele, portados um a um, quase não mudaram nada neste PC. Estou levando as configurações deste PC, o launcher
-e as minhas correções pro larp; a versão 0.3.0 sai com ele quando rodar aqui e eu tiver os números. A 0.2.0 fica
+e as minhas correções pro larp; a versão 0.3.0 sai com ele quando rodar aqui e passar a 0.2.0. A 0.2.0 fica
 como está até lá.
+
+Onde o larp está neste PC (2026-12-06, o mesmo ponto da cidade, parado): 19,3 quadros por segundo (51,6 a 51,9 ms),
+contra 24 a 28 na 0.2.0, com os interiores iluminados certo. Medindo o trabalho da placa pelo que rodou: ela desenha
+uns 20 ms por quadro e espera o resto, 10 a 17 ms pelo processador mandar o próximo trabalho e uns 7 a 11 ms por
+envios da memória do jogo pelo PCIe 3.0 x8. Por isso resolução menor, texturas mais grossas e as configurações do
+próprio jogo deram no máximo 1,7 ms. O trabalho agora é o lado do processador, o volume desses envios e a versão AMD
+mais nova do larp (1.1.12), que devolve memória mais cedo num PC de 16 GB como este.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 

@@ -248,3 +248,41 @@ RESEARCH.md and backlog.md as well.
   44 ms of card work a frame against about 35 ms on ReVIctory at the same spot (no ray tracing there). The card is
   the first limit on larp here, the CPU switches cannot show. A third helper started on the card's time (`card`,
   larp's `LARP_CARD_TIMES` sums first, then the cuts).
+- The session ended with the three helpers (L1a to L1c) mid-work; their code was committed to their branches
+  as it stood (`mem16` 97d9ed8, `pipes` c7fc70f, `card` a853e27, each untested in the game).
+- **The card is not the limit after all.** The card helper's `LARP_CARD_TIMES` boot (153156, City1, about 54 ms
+  frames) splits the graphics queue's 36.7 to 40.3 ms a frame: about 20 ms of draws, dispatches and the layer's
+  own work, and 17 to 26 ms of the card idle between lists, which larp's busy share counts as busy: 10 to 17 ms
+  waiting for a submission not yet sent (the CPU side), 6.4 to 7.3 ms behind a wait for the copy queue (uploads
+  ahead of a submission), 2 to 4 ms after texture uploads and mip copies. So "78 to 88 % busy" was not 44 ms of
+  work. The helper's `LARP_UPLOADS_ON_GRAPHICS=1` puts those uploads on the graphics queue so no host queue waits
+  for the copy queue.
+- The memory helper's report (154900): private 16.2 GB, working set 8.6 GB, up to 13,400 pages read in a second;
+  the card's own memory 6,602 of a 6,728 MB budget, 1,815 MB of kept textures dropped in 30 s to stay under it;
+  7.7 GB committed as write-combined buffers shared with the card (1.7 GB of it in RAM).
+- larp upstream moved 52 commits to v1.1.12-amd (ce34809) since our pin: a host RAM floor before new card copies
+  (#1162), unused mip and upload memory returned sooner (#1256), one cached pipeline recipe at a time (#1240), the
+  stream budget lowered on its own under 10 GiB (#1122), an RDNA 2 world-entry ray-tracing crash fixed. Merged
+  into `gellhorn-port` (e605e54) without conflicts, with the three helpers' branches, all their switches off
+  unless set (fd06fdf). Its shader sources changed, so its first boot makes every pipeline again.
+- Other ports on the same card (the `extreme` fork's notes, i5-12400F + RX 7600 8 GB + 32 GB RAM): larp
+  1.1.6-amd about 32 real fps standing in the heavy city with the title's `lod_scale = 0.5`, against 28 for their
+  ReVIctory fork; they found the CPU the limit and larp's F10 ray-tracing and texture options no help standing.
+- Checkpoints on our larp (City1 boots, the three CPU switches and 512 MB of kept mips in each; baseline 152323:
+  53.6 ms, 18.7 fps, 86 frames over 100 ms):
+  - CP1 (155831), FSR at 0.5 instead of 0.667 and `LARP_TEXTURE_DETAIL=1`: 51.9 ms (19.3 fps), 69 over 100 ms,
+    the card 73 % busy, picture right. Small, as the split above predicts: pixels are not the limit. Kept for now.
+  - CP2 (160844), plus `LARP_UPLOADS_ON_GRAPHICS=1` and `LARP_CARD_TIMES=1`: 51.6 ms (19.4 fps). The copy queue
+    wait is gone, but the uploads now take 11.2 to 11.6 ms a frame of the graphics queue themselves: they are bytes
+    over PCIe 3.0 x8, and on the copy queue they overlapped. No gain; the switch stays off. The lever is the
+    uploads' volume, not their queue.
+  - CP3 (161526), plus the title's `lod_scale = 0.5` in larp's settings.ini (the `extreme` fork's setting): the
+    title took 0.5 at the first apply, yet the draws stayed at a median of 8,137 a frame, 51.7 ms (19.3 fps). The
+    title's LOD start-up writes 1.0 again, as found on ReVIctory (game-patch.md, route B). No gain; reverted.
+  - The title's own values on the Series S (larp prints them now): the ray-traced shadows already low, `bvh_quality`
+    low, GI and lighting medium, volumetrics and water at the console's own levels. Little left to cut there for a
+    card doing about 20 ms of work.
+  - Release builds compile out larp's debug lines, so the uploads' split by kind (`copy_line`: fed heap, buffer
+    objects, taken buffers, pieces) needs a diagnostics build.
+- CP4 started: the merged build (v1.1.12-amd with ours, fd06fdf), its first boot making every pipeline again with
+  8 workers (`LARP_PRELOAD_THREADS=8`), the memory map on (`LARP_MEMORY_REPORT=1`).
