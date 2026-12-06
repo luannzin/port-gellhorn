@@ -1,8 +1,44 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f24c3a6..648b141 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -850,8 +850,10 @@ dependencies = [
+  "clap",
+  "memchr",
+  "tempfile",
++ "thiserror",
+  "tracing",
+  "victory-core",
++ "victory-formats",
+  "victory-game",
+  "victory-hle",
+  "victory-loader",
+@@ -919,6 +921,7 @@ dependencies = [
+  "opus-pure",
+  "tempfile",
+  "tracing",
++ "victory-core",
+  "victory-formats",
+  "victory-gpu",
+  "victory-loader",
 diff --git a/apps/victory/Cargo.toml b/apps/victory/Cargo.toml
-index 15631de..3359062 100644
+index 15631de..2c4acf9 100644
 --- a/apps/victory/Cargo.toml
 +++ b/apps/victory/Cargo.toml
-@@ -53,6 +53,10 @@ windows-sys = { workspace = true, features = [
+@@ -11,10 +11,12 @@ publish.workspace = true
+ victory-core.workspace = true
+ victory-pe.workspace = true
+ victory-loader.workspace = true
++victory-formats.workspace = true
+ victory-recomp.workspace = true
+ victory-hle.workspace = true
+ victory-shader = { workspace = true, features = ["host"] }
+ victory-game.workspace = true
++thiserror.workspace = true
+ anyhow.workspace = true
+ blake3.workspace = true
+ memchr.workspace = true
+@@ -53,6 +55,10 @@ windows-sys = { workspace = true, features = [
  tempfile.workspace = true
  
  [features]
@@ -422,10 +458,19 @@ index 5346ec6..409f615 100644
                  assert!(!dib.is_null() && !bits.is_null());
                  let old = SelectObject(dc, dib);
 diff --git a/apps/victory/src/main.rs b/apps/victory/src/main.rs
-index e2c736d..36aa53d 100644
+index e2c736d..5834d1b 100644
 --- a/apps/victory/src/main.rs
 +++ b/apps/victory/src/main.rs
-@@ -345,6 +345,10 @@ fn main() -> Result<()> {
+@@ -10,6 +10,8 @@ mod launcher;
+ #[cfg(all(windows, feature = "diagnostics"))]
+ mod replay;
+ mod rpf_scan;
++#[cfg(windows)]
++mod prompts;
+ mod run;
+ mod shader;
+ mod translate;
+@@ -345,6 +347,10 @@ fn main() -> Result<()> {
              if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
                  victory_shader::emit::set_view_heap_limit(n);
              }
@@ -436,6 +481,2194 @@ index e2c736d..36aa53d 100644
              let wave = translate::host_wave::select(
                  std::env::var_os("VICTORY_HOST_WAVE").as_deref(),
                  std::env::var_os("VICTORY_HOST_MAX_WAVE").as_deref(),
+diff --git a/apps/victory/src/prompts.rs b/apps/victory/src/prompts.rs
+new file mode 100644
+index 0000000..6fd0924
+--- /dev/null
++++ b/apps/victory/src/prompts.rs
+@@ -0,0 +1,1155 @@
++//! Keyboard key caps in place of the title's Xbox button pictures.
++//!
++//! Ported from ReVIctory (afaf44d, 59c42b7, GPL-3.0) without its
++//! PlayStation symbols; the labels follow the key table in use
++//! ([`use_bound_keys`], fed by `gameinput::bound_keys`).
++//!
++//! The title draws a control's prompt as an icon of one UI movie, picked by
++//! an icon number, and has icons for gamepad controls only. [`key_caps`]
++//! redraws that movie: each icon becomes the key that the keyboard's stand-in
++//! gamepad binds to the icon's control. [`hook`] hands the redrawn
++//! movie to the title. The movie is recognised by its structure, and nothing
++//! of it is kept here. Prompts do not follow a device change, and the
++//! title's animated prompts keep their own pictures.
++
++use std::collections::{HashMap, HashSet};
++use std::sync::OnceLock;
++
++use victory_core::pad::{
++    PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
++    fallback_key,
++};
++use victory_formats::gfx::{
++    self, Change, Contour, Depth, Edge, Movie, Placement, Point, ShapeBody, Sprite,
++};
++
++#[cfg(windows)]
++mod font;
++#[cfg(windows)]
++pub mod hook;
++
++/// What the icon movie's button pictures become.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Style {
++    /// Key caps of the keys the keyboard's stand-in gamepad binds.
++    KeyCaps,
++}
++
++impl Style {
++    /// `movie` redrawn in this style, its lettering from `glyph`.
++    #[cfg_attr(
++        not(any(windows, test)),
++        expect(dead_code, reason = "only the Windows hook redraws the movie")
++    )]
++    pub(crate) fn redraw(
++        self,
++        movie: &[u8],
++        glyph: &dyn Fn(char) -> Option<Glyph>,
++    ) -> Result<Vec<u8>, Refusal> {
++        match self {
++            Self::KeyCaps => key_caps(movie, glyph),
++        }
++    }
++}
++
++/// An offset from an image's base to an 8-byte pointer.
++#[derive(Debug, Clone, Copy)]
++pub struct PointerOffset(pub u32);
++
++/// An offset from an image's base to a function's first instruction.
++#[derive(Debug, Clone, Copy)]
++pub struct CodeOffset(pub u32);
++
++/// Where a build keeps what the hook needs.
++#[derive(Debug, Clone, Copy)]
++pub struct HookOffsets {
++    /// The pointer through which the UI runtime calls the function that
++    /// builds a movie's address from a request.
++    pub movie_address_builder: PointerOffset,
++    /// The function that assigns C text to a UI runtime string.
++    pub string_assign: CodeOffset,
++}
++
++/// The icon numbers and the gamepad controls each one pictures: the
++/// numbers in the class names of the icon movie's sprites (Series 1.0.2.1),
++/// matched to the pictures the title's own icons show.
++const ICONS: &[(u32, &[PadControl])] = {
++    use PadControl as C;
++    const LEFT: &[PadControl] = &[
++        C::LeftStickUp,
++        C::LeftStickLeft,
++        C::LeftStickDown,
++        C::LeftStickRight,
++    ];
++    const RIGHT: &[PadControl] = &[
++        C::RightStickUp,
++        C::RightStickLeft,
++        C::RightStickDown,
++        C::RightStickRight,
++    ];
++    const PAD: &[PadControl] = &[C::Up, C::Down, C::Left, C::Right];
++    &[
++        (4, &[C::Up]),
++        (5, &[C::Down]),
++        (6, &[C::Left]),
++        (7, &[C::Right]),
++        (8, PAD),
++        (9, PAD),
++        (10, &[C::Up, C::Down]),
++        (11, &[C::Left, C::Right]),
++        (12, &[C::LeftStickUp]),
++        (13, &[C::LeftStickDown]),
++        (14, &[C::LeftStickLeft]),
++        (15, &[C::LeftStickRight]),
++        (16, &[C::LeftStick]),
++        (17, LEFT),
++        (18, &[C::LeftStickUp, C::LeftStickDown]),
++        (19, &[C::LeftStickLeft, C::LeftStickRight]),
++        (20, LEFT),
++        (21, &[C::RightStickUp]),
++        (22, &[C::RightStickDown]),
++        (23, &[C::RightStickLeft]),
++        (24, &[C::RightStickRight]),
++        (25, &[C::RightStick]),
++        (26, RIGHT),
++        (27, &[C::RightStickUp, C::RightStickDown]),
++        (28, &[C::RightStickLeft, C::RightStickRight]),
++        (29, RIGHT),
++        (30, &[C::A]),
++        (31, &[C::B]),
++        (32, &[C::X]),
++        (33, &[C::Y]),
++        (34, &[C::LeftShoulder]),
++        (35, &[C::LeftTrigger]),
++        (36, &[C::RightShoulder]),
++        (37, &[C::RightTrigger]),
++        (38, &[C::Menu]),
++        (39, &[C::View]),
++        (58, LEFT),
++        (59, RIGHT),
++    ]
++};
++
++/// A movie with fewer icons than this is not the icon movie.
++const FEWEST_ICONS: usize = 20;
++/// Controls whose icons the icon movie has besides.
++const FACE_BUTTONS: [PadControl; 4] = [PadControl::A, PadControl::B, PadControl::X, PadControl::Y];
++
++/// One icon cell: 64 pixels of 20 twips, the size of the title's own icon
++/// pictures (Series 1.0.2.1).
++const CELL_TWIPS: i32 = 1280;
++/// The cap's distance from the cell's edge and its corner radius.
++const CAP_MARGIN_TWIPS: i32 = 50;
++const CAP_RADIUS_TWIPS: i32 = 220;
++/// The label's distance from the cell's edge.
++const LABEL_MARGIN_TWIPS: i32 = 250;
++/// The tallest a row of a label is drawn: half the cell, so that a letter
++/// and a sign of one key are drawn the same height.
++const TALLEST_ROW_TWIPS: f64 = 640.0;
++/// The distance between a label's two rows, in ems.
++const ROW_EMS: f64 = 1.05;
++
++const WHITE: [u8; 4] = [0xFF; 4];
++const BLACK: [u8; 4] = [0, 0, 0, 0xFF];
++
++/// A position in ems, x right; y up from the baseline in a glyph, down from
++/// the first row's baseline once placed in a label.
++pub(crate) type EmPoint = [f64; 2];
++
++/// A character's outline, outer contours clockwise, and how far the pen
++/// moves after it.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) struct Glyph {
++    pub(crate) contours: Vec<Contour<EmPoint>>,
++    pub(crate) advance_ems: f64,
++}
++
++/// What a key cap shows for a virtual key; `None` for a key without one.
++/// Mouse buttons (virtual keys 1, 2, 4, 5 and 6) and the modifiers are there
++/// for the mouse and keyboard bindings ([`use_bound_keys`]); the stand-in
++/// pad binds none of them.
++fn key_label(virtual_key: u8) -> Option<&'static str> {
++    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
++    const DIGITS: &str = "0123456789";
++    Some(match virtual_key {
++        0x01 => "LMB",
++        0x02 => "RMB",
++        0x04 => "MMB",
++        0x05 => "M4",
++        0x06 => "M5",
++        VK_BACK => "\u{232B}",
++        VK_TAB => "Tab",
++        VK_RETURN => "\u{21B5}",
++        0x10 | 0xA0 | 0xA1 => "Shift",
++        0x11 | 0xA2 | 0xA3 => "Ctrl",
++        0x12 | 0xA4 | 0xA5 => "Alt",
++        VK_ESCAPE => "Esc",
++        0x20 => "Space",
++        VK_LEFT => "\u{2190}",
++        VK_UP => "\u{2191}",
++        VK_RIGHT => "\u{2192}",
++        VK_DOWN => "\u{2193}",
++        b'0'..=b'9' => {
++            let at = usize::from(virtual_key - b'0');
++            DIGITS.get(at..=at)?
++        }
++        b'A'..=b'Z' => {
++            // As the player's keyboard prints it ([`use_printed_letters`]).
++            let letter = PRINTED.get().map_or(virtual_key, |p| p[usize::from(virtual_key - b'A')]);
++            let at = usize::from(letter.wrapping_sub(b'A'));
++            LETTERS.get(at..=at)?
++        }
++        _ => return None,
++    })
++}
++
++/// The letter the player's keyboard prints where the US layout has each of A to Z, for
++/// the letters read by their place (`victory_core::pad::LETTER_POSITIONS`): on AZERTY the
++/// prompt for forward shows Z, the key pressed, not W. Unset: the US letters.
++static PRINTED: OnceLock<[u8; 26]> = OnceLock::new();
++
++/// Has the prompts name letters as `printed` gives them (`gameinput::printed_letters`).
++/// Called before the hook is placed; `false` when given already.
++#[allow(dead_code)]
++pub fn use_printed_letters(printed: [u8; 26]) -> bool {
++    PRINTED.set(printed).is_ok()
++}
++
++/// The keys of the table in use (`gameinput::bound_keys`, with
++/// `VICTORY_KBM_GTA=1`): the prompts show those in place of the stand-in
++/// pad's default ones.
++static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
++
++/// Has the prompts show `keys` (each control's keys, first choice first)
++/// instead of the stand-in pad's. Called before the hook is placed; `false`
++/// when keys were given already. A control that none of its keys can name
++/// (bound to the mouse wheel, or not at all: the right stick is the mouse)
++/// keeps its gamepad picture.
++pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
++    BOUND_KEYS.set(keys).is_ok()
++}
++
++fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
++    labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
++}
++
++/// [`input_labels`] with the bound keys given: with them, a control shows
++/// the first of its keys that has a label; without, the stand-in pad's key.
++fn labels_for(
++    bound: Option<&[(PadControl, Vec<u8>)]>,
++    controls: &[PadControl],
++) -> Option<Vec<&'static str>> {
++    controls
++        .iter()
++        .map(|&control| match bound {
++            Some(bound) => bound
++                .iter()
++                .filter(|(bound_to, _)| *bound_to == control)
++                .flat_map(|(_, keys)| keys)
++                .find_map(|&key| key_label(key)),
++            None => key_label(fallback_key(control)),
++        })
++        .collect()
++}
++
++/// The key cap: a rounded square, clockwise.
++fn cap() -> Contour {
++    let (low, high) = (CAP_MARGIN_TWIPS, CELL_TWIPS - CAP_MARGIN_TWIPS);
++    let (near, far) = (low + CAP_RADIUS_TWIPS, high - CAP_RADIUS_TWIPS);
++    let point = |x, y| Point { x, y };
++    let corner = |cx, cy, x, y| Edge::Curve {
++        control: point(cx, cy),
++        to: point(x, y),
++    };
++    Contour {
++        start: point(near, low),
++        edges: vec![
++            Edge::Line(point(far, low)),
++            corner(high, low, high, near),
++            Edge::Line(point(high, far)),
++            corner(high, high, far, high),
++            Edge::Line(point(near, high)),
++            corner(low, high, low, far),
++            Edge::Line(point(low, near)),
++            corner(low, low, near, low),
++        ],
++    }
++}
++
++/// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
++/// in two rows of two keys for four. `None` when a character has no glyph.
++fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
++    let rows: Vec<String> = if keys.len() == 4 {
++        keys.chunks(2).map(<[&str]>::concat).collect()
++    } else {
++        vec![keys.concat()]
++    };
++    // Each row's contours, x from the row's start, y down from the first
++    // row's baseline.
++    let mut placed: Vec<Vec<Contour<EmPoint>>> = Vec::new();
++    let mut down = 0.0;
++    for row in rows {
++        let mut contours = Vec::new();
++        let mut pen = 0.0;
++        for character in row.chars() {
++            let glyph = glyphs.get(&character)?;
++            let place = |[x, y]: EmPoint| [x + pen, down - y];
++            contours.extend(glyph.contours.iter().map(|contour| contour.map(place)));
++            pen += glyph.advance_ems;
++        }
++        placed.push(contours);
++        down += ROW_EMS;
++    }
++    let extent = |contours: &[Contour<EmPoint>], axis: usize| {
++        contours
++            .iter()
++            .flat_map(Contour::points)
++            .fold((f64::MAX, f64::MIN), |(low, high), point| {
++                (low.min(point[axis]), high.max(point[axis]))
++            })
++    };
++    let widths: Vec<(f64, f64)> = placed.iter().map(|row| extent(row, 0)).collect();
++    let heights: Vec<(f64, f64)> = placed.iter().map(|row| extent(row, 1)).collect();
++    let widest = widths
++        .iter()
++        .map(|(low, high)| high - low)
++        .fold(0.0, f64::max);
++    let tallest_row = heights
++        .iter()
++        .map(|(low, high)| high - low)
++        .fold(0.0, f64::max);
++    let (top, bottom) = heights
++        .iter()
++        .fold((f64::MAX, f64::MIN), |(low, high), &(a, b)| {
++            (low.min(a), high.max(b))
++        });
++    if !(widest > 0.0 && tallest_row > 0.0) {
++        return None;
++    }
++    let room = f64::from(CELL_TWIPS - 2 * LABEL_MARGIN_TWIPS);
++    let scale = (room / widest)
++        .min(room / (bottom - top))
++        .min(TALLEST_ROW_TWIPS / tallest_row);
++    let middle = f64::from(CELL_TWIPS) / 2.0;
++    let mut contours = Vec::new();
++    for (row, (low, high)) in placed.iter().zip(&widths) {
++        // Inside the cell by construction, so the conversion keeps the value.
++        #[expect(
++            clippy::cast_possible_truncation,
++            reason = "a position inside one icon cell"
++        )]
++        let twips = |[x, y]: EmPoint| Point {
++            x: (middle + (x - (low + high) / 2.0) * scale).round() as i32,
++            y: (middle + (y - (top + bottom) / 2.0) * scale).round() as i32,
++        };
++        contours.extend(row.iter().map(|contour| contour.map(twips)));
++    }
++    Some(contours)
++}
++
++/// The icon number a class name ends in, after its last `_`.
++fn icon_number(name: &[u8]) -> Option<u32> {
++    let digits = name.get(name.iter().rposition(|&byte| byte == b'_')? + 1..)?;
++    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
++        return None;
++    }
++    std::str::from_utf8(digits).ok()?.parse().ok()
++}
++
++/// The shapes a sprite places, back to front, when it is one still frame of
++/// placements; `None` when it changes over time or masks.
++fn still_shapes(sprite: &Sprite) -> Option<Vec<u16>> {
++    let mut placed: Vec<(Depth, u16)> = sprite
++        .placements
++        .iter()
++        .map(|placement| match placement.change {
++            Change::Place(character) if placement.frame == 0 => Some((placement.depth, character)),
++            Change::Place(_)
++            | Change::Mask(_)
++            | Change::Replace(_)
++            | Change::Modify
++            | Change::Remove
++            | Change::Unread => None,
++        })
++        .collect::<Option<_>>()?;
++    placed.sort_unstable();
++    if placed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
++        return None;
++    }
++    Some(placed.into_iter().map(|(_, shape)| shape).collect())
++}
++
++/// The controls an icon number pictures.
++fn controls(number: u32) -> Option<&'static [PadControl]> {
++    ICONS
++        .iter()
++        .find(|(known, _)| *known == number)
++        .map(|(_, controls)| *controls)
++}
++
++/// How many times each character is placed, anywhere in a movie. `None`
++/// when a placement does not say what it places.
++fn uses(sprites: &[Sprite], timeline: &[Placement]) -> Option<HashMap<u16, u32>> {
++    let mut uses = HashMap::new();
++    let placements = sprites
++        .iter()
++        .flat_map(|sprite| &sprite.placements)
++        .chain(timeline);
++    for placement in placements {
++        match placement.change {
++            Change::Place(character) | Change::Mask(character) | Change::Replace(character) => {
++                *uses.entry(character).or_insert(0) += 1;
++            }
++            Change::Modify | Change::Remove => {}
++            Change::Unread => return None,
++        }
++    }
++    Some(uses)
++}
++
++/// Why a movie was not redrawn.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Refusal {
++    /// It is not the icon movie.
++    NotIconMovie,
++    /// It is the icon movie, but it places something this module cannot read.
++    Unreadable,
++    /// It is the icon movie, but no icon of it could be drawn: a glyph is
++    /// missing, or a shape is drawn elsewhere too.
++    NothingDrawn,
++}
++
++/// The icon movie, read: the movie, and each icon that may be drawn anew,
++/// as its number and its shapes back to front. An icon is left out when a
++/// shape of it is drawn elsewhere too, or is not one shape this module
++/// writes.
++struct Icons<'a> {
++    movie: Movie<'a>,
++    icons: Vec<(u32, Vec<u16>)>,
++}
++
++/// Reads `movie` as the icon movie.
++fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
++    let movie = Movie::parse(movie).ok_or(Refusal::NotIconMovie)?;
++    // The class table first: it alone tells most movies apart. The first
++    // class of each known number names that icon's sprite.
++    let mut numbers = HashSet::new();
++    let mut wanted: HashMap<u16, u32> = HashMap::new();
++    for (sprite, name) in movie.classes().ok_or(Refusal::NotIconMovie)? {
++        let Some(number) = icon_number(name).filter(|&n| controls(n).is_some()) else {
++            continue;
++        };
++        if numbers.insert(number) {
++            wanted.entry(sprite).or_insert(number);
++        }
++    }
++    let has_icon = |button: PadControl| {
++        ICONS
++            .iter()
++            .any(|&(number, controls)| controls == [button] && numbers.contains(&number))
++    };
++    if numbers.len() < FEWEST_ICONS || !FACE_BUTTONS.into_iter().all(has_icon) {
++        return Err(Refusal::NotIconMovie);
++    }
++    if movie.defines_buttons() {
++        return Err(Refusal::Unreadable);
++    }
++    let sprites = movie.sprites().ok_or(Refusal::Unreadable)?;
++    let timeline = movie.timeline().ok_or(Refusal::Unreadable)?;
++    let uses = uses(&sprites, &timeline).ok_or(Refusal::Unreadable)?;
++    let mut icons: Vec<(u32, Vec<u16>)> = sprites
++        .iter()
++        .filter_map(|sprite| Some((wanted.remove(&sprite.id)?, still_shapes(sprite)?)))
++        .collect();
++    if icons.iter().filter(|(_, shapes)| shapes.len() >= 2).count() < FEWEST_ICONS {
++        return Err(Refusal::NotIconMovie);
++    }
++    let definitions = movie.shape_counts();
++    icons.retain(|(_, shapes)| {
++        shapes
++            .iter()
++            .all(|shape| uses.get(shape) == Some(&1) && definitions.get(shape) == Some(&1))
++    });
++    Ok(Icons { movie, icons })
++}
++
++/// `movie` with each known icon drawn as a key cap, labelled with `glyph`'s
++/// outlines.
++#[cfg_attr(
++    not(any(windows, test)),
++    expect(dead_code, reason = "only the Windows hook draws key caps")
++)]
++pub(crate) fn key_caps(
++    movie: &[u8],
++    glyph: &dyn Fn(char) -> Option<Glyph>,
++) -> Result<Vec<u8>, Refusal> {
++    let Icons { movie, icons } = read_icons(movie)?;
++    // The font is asked for each character once.
++    let mut asked = HashSet::new();
++    let mut glyphs: HashMap<char, Glyph> = HashMap::new();
++    for character in icons
++        .iter()
++        .filter_map(|&(number, _)| input_labels(controls(number)?))
++        .flatten()
++        .flat_map(str::chars)
++    {
++        if asked.insert(character)
++            && let Some(found) = glyph(character)
++        {
++            glyphs.insert(character, found);
++        }
++    }
++    let mut bodies: Vec<ShapeBody> = Vec::new();
++    for (number, shapes) in &icons {
++        // The back shape becomes the cap, the next one the label, and any
++        // further ones nothing.
++        let [back, front, rest @ ..] = shapes.as_slice() else {
++            continue;
++        };
++        let Some(keys) = controls(*number).and_then(input_labels) else {
++            continue;
++        };
++        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
++        else {
++            continue;
++        };
++        // Fill style 0, as the title's own shapes have it: with the cap's
++        // colour as style 1, the first screen stayed black in one run.
++        bodies.push(gfx::shape(*back, WHITE, &[cap()]).ok_or(Refusal::Unreadable)?);
++        bodies.push(label);
++        for &shape in rest {
++            bodies.push(gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable)?);
++        }
++    }
++    if bodies.is_empty() {
++        return Err(Refusal::NothingDrawn);
++    }
++    movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
++}
++
++/// Hand-built movies for the tests of this module and of [`hook`].
++#[cfg(test)]
++pub(crate) mod fixtures {
++    use super::ICONS;
++
++    pub(crate) const END: u16 = 0;
++    pub(crate) const SHOW_FRAME: u16 = 1;
++    pub(crate) const PLACE_OBJECT_2: u16 = 26;
++    pub(crate) const DEFINE_SHAPE_3: u16 = 32;
++    pub(crate) const DEFINE_SPRITE: u16 = 39;
++    pub(crate) const PLACE_OBJECT_3: u16 = 70;
++    pub(crate) const SYMBOL_CLASS: u16 = 76;
++
++    /// The first sprite id the fixtures give.
++    pub(crate) const FIRST_SPRITE: u16 = 60_000;
++
++    pub(crate) fn tag(code: u16, body: &[u8]) -> Vec<u8> {
++        let mut bytes = ((code << 6) | 0x3F).to_le_bytes().to_vec();
++        bytes.extend(u32::try_from(body.len()).unwrap().to_le_bytes());
++        bytes.extend(body);
++        bytes
++    }
++
++    /// A placement of `shape` at `depth`, with a matrix.
++    pub(crate) fn place(depth: u16, shape: u16) -> Vec<u8> {
++        let mut body = vec![0b110];
++        body.extend(depth.to_le_bytes());
++        body.extend(shape.to_le_bytes());
++        tag(PLACE_OBJECT_2, &body)
++    }
++
++    /// A placement of `shape` at `depth` as a mask over deeper ones.
++    pub(crate) fn mask(depth: u16, shape: u16) -> Vec<u8> {
++        let mut body = vec![0x46];
++        body.extend(depth.to_le_bytes());
++        body.extend(shape.to_le_bytes());
++        tag(PLACE_OBJECT_2, &body)
++    }
++
++    /// The body a hand-built movie gives the shape `id`.
++    pub(crate) fn picture(id: u16) -> Vec<u8> {
++        [id.to_le_bytes(), [0xAB, 0xCD]].concat()
++    }
++
++    /// A movie of `shapes`, then sprites of their own tags, then a class
++    /// table naming characters.
++    pub(crate) fn movie(
++        shapes: &[u16],
++        sprites: &[(u16, Vec<Vec<u8>>)],
++        classes: &[(u16, String)],
++    ) -> Vec<u8> {
++        let mut bytes = b"GFX\x0b\0\0\0\0\0\0\x1e\x01\0".to_vec();
++        for &shape in shapes {
++            bytes.extend(tag(DEFINE_SHAPE_3, &picture(shape)));
++        }
++        for (id, own) in sprites {
++            let mut body = [id.to_le_bytes(), [0, 0]].concat();
++            body.extend(own.concat());
++            body.extend(tag(END, &[]));
++            bytes.extend(tag(DEFINE_SPRITE, &body));
++        }
++        let mut table = u16::try_from(classes.len()).unwrap().to_le_bytes().to_vec();
++        for (id, name) in classes {
++            table.extend(id.to_le_bytes());
++            table.extend(name.bytes());
++            table.push(0);
++        }
++        bytes.extend(tag(SYMBOL_CLASS, &table));
++        bytes.extend(tag(END, &[]));
++        let len = u32::try_from(bytes.len()).unwrap().to_le_bytes();
++        bytes[4..8].copy_from_slice(&len);
++        bytes
++    }
++
++    /// Every known icon with three shapes of its own, placed back to
++    /// front: 100 times its number, and the two after it.
++    pub(crate) fn known_icons() -> Vec<(u32, Vec<u16>)> {
++        ICONS
++            .iter()
++            .map(|&(number, _)| {
++                let first = 100 * u16::try_from(number).unwrap();
++                (number, vec![first, first + 1, first + 2])
++            })
++            .collect()
++    }
++
++    /// The parts of a movie, for a test to change before it is built.
++    pub(crate) struct Parts {
++        pub(crate) shapes: Vec<u16>,
++        pub(crate) sprites: Vec<(u16, Vec<Vec<u8>>)>,
++        pub(crate) classes: Vec<(u16, String)>,
++    }
++
++    impl Parts {
++        pub(crate) fn movie(&self) -> Vec<u8> {
++            movie(&self.shapes, &self.sprites, &self.classes)
++        }
++    }
++
++    /// The parts of a movie of `icons`, each a sprite placing its shapes at
++    /// depths 1, 2 and so on, with a class named for its number.
++    pub(crate) fn parts(icons: &[(u32, Vec<u16>)]) -> Parts {
++        let mut shapes: Vec<u16> = icons
++            .iter()
++            .flat_map(|(_, shapes)| shapes.clone())
++            .collect();
++        shapes.sort_unstable();
++        shapes.dedup();
++        let sprite = |index: usize| FIRST_SPRITE + u16::try_from(index).unwrap();
++        let sprites = icons
++            .iter()
++            .enumerate()
++            .map(|(index, (_, shapes))| {
++                let placed = (1..).zip(shapes).map(|(depth, &shape)| place(depth, shape));
++                (sprite(index), placed.collect())
++            })
++            .collect();
++        let classes = icons
++            .iter()
++            .enumerate()
++            .map(|(index, (number, _))| (sprite(index), format!("icon_{number}")))
++            .collect();
++        Parts {
++            shapes,
++            sprites,
++            classes,
++        }
++    }
++
++    pub(crate) fn icon_movie(icons: &[(u32, Vec<u16>)]) -> Vec<u8> {
++        parts(icons).movie()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::cell::Cell;
++    use std::collections::HashMap;
++    use std::time::{Duration, Instant};
++
++    use victory_core::pad::{PadControl, VK_BACK, VK_RETURN, fallback_key};
++    use victory_formats::gfx::{Contour, Edge, Point};
++
++    use super::fixtures::{
++        DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
++        place, tag,
++    };
++    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
++
++    #[test]
++    fn look_prompts_match_the_stock_controls() {
++        use PadControl as C;
++        let move_right_stick = [C::RightStickUp, C::RightStickLeft];
++        assert_eq!(input_labels(&move_right_stick), Some(vec!["I", "J"]));
++        assert_eq!(input_labels(&[C::RightStick]), Some(vec!["H"]));
++    }
++
++    /// A square half an em wide on the baseline, clockwise with y up.
++    fn square(_: char) -> Option<Glyph> {
++        Some(Glyph {
++            contours: vec![Contour {
++                start: [0.0, 0.0],
++                edges: [[0.0, 0.5], [0.5, 0.5], [0.5, 0.0], [0.0, 0.0]]
++                    .map(Edge::Line)
++                    .to_vec(),
++            }],
++            advance_ems: 0.6,
++        })
++    }
++
++    /// A square glyph for each character of `text`.
++    fn squares(text: &str) -> HashMap<char, Glyph> {
++        text.chars()
++            .filter_map(|character| Some((character, square(character)?)))
++            .collect()
++    }
++
++    /// `movie` with `tag` as its first tag, after its 13-byte header.
++    fn with_first_tag(movie: &[u8], tag: &[u8]) -> Vec<u8> {
++        let mut bytes = [&movie[..13], tag, &movie[13..]].concat();
++        let len = u32::try_from(bytes.len()).unwrap().to_le_bytes();
++        bytes[4..8].copy_from_slice(&len);
++        bytes
++    }
++
++    /// The tags of a fixture movie (all with long headers) after its
++    /// 13-byte header: code and body.
++    fn fixture_tags(movie: &[u8]) -> Vec<(u16, &[u8])> {
++        let mut found = Vec::new();
++        let mut at = 13;
++        while at < movie.len() {
++            let code = u16::from_le_bytes([movie[at], movie[at + 1]]) >> 6;
++            let len = u32::from_le_bytes(movie[at + 2..at + 6].try_into().unwrap());
++            let end = at + 6 + usize::try_from(len).unwrap();
++            found.push((code, &movie[at + 6..end]));
++            at = end;
++        }
++        found
++    }
++
++    /// The body of each shape tag of a fixture movie, by the shape's id.
++    fn shape_bodies(movie: &[u8]) -> Vec<(u16, &[u8])> {
++        fixture_tags(movie)
++            .into_iter()
++            .filter(|&(code, _)| code == DEFINE_SHAPE_3)
++            .map(|(_, body)| (u16::from_le_bytes([body[0], body[1]]), body))
++            .collect()
++    }
++
++    /// The fill a written shape has, after its id and 7 bytes of bounds.
++    fn fill(body: &[u8]) -> &[u8] {
++        &body[9..17]
++    }
++
++    const WHITE_FILL: [u8; 8] = [1, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0x10];
++    const BLACK_FILL: [u8; 8] = [1, 0, 0, 0, 0, 0xFF, 0, 0x10];
++
++    /// Checks that the shapes `redrawn` names were drawn anew and every
++    /// other shape kept the fixtures' picture.
++    fn redrawn_only(movie: &[u8], redrawn: impl Fn(u16) -> bool) {
++        for (id, body) in shape_bodies(movie) {
++            assert_eq!(body != picture(id), redrawn(id), "{id}");
++        }
++    }
++
++    #[test]
++    fn every_known_icon_becomes_a_white_cap_under_a_black_label() {
++        let mut icons = known_icons();
++        // An icon whose number is not a gamepad control keeps its picture.
++        icons.push((3, vec![1, 2]));
++        let original = icon_movie(&icons);
++
++        let redrawn = key_caps(&original, &square).unwrap();
++
++        let bodies = shape_bodies(&redrawn);
++        assert_eq!(bodies.len(), 3 * ICONS.len() + 2);
++        for (id, body) in bodies {
++            let empty = [
++                &id.to_le_bytes()[..],
++                &[0x08, 0x00, 1, 0, 0, 0, 0, 0xFF, 0, 0x10, 0x00],
++            ]
++            .concat();
++            match (id < 100, id % 100) {
++                (true, _) => assert_eq!(body, picture(id), "{id}"),
++                (false, 0) => assert_eq!(fill(body), WHITE_FILL, "{id}"),
++                (false, 1) => assert_eq!(fill(body), BLACK_FILL, "{id}"),
++                (false, _) => assert_eq!(body, empty, "{id}"),
++            }
++        }
++        assert_eq!(
++            redrawn[4..8],
++            u32::try_from(redrawn.len()).unwrap().to_le_bytes()
++        );
++        // Sprites, classes and the end tag are as they were.
++        let others = |movie| {
++            fixture_tags(movie)
++                .into_iter()
++                .filter(|&(code, _)| code != DEFINE_SHAPE_3)
++                .map(|(code, body)| (code, body.to_vec()))
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(others(&redrawn), others(&original));
++    }
++
++    #[test]
++    fn a_movie_with_few_known_icons_is_not_the_icon_movie() {
++        // 19 known numbers, the face buttons among them.
++        let mut icons = known_icons();
++        icons.retain(|&(number, _)| number >= 21);
++        icons.truncate(19);
++        icons.push((3, vec![1, 2]));
++
++        assert_eq!(
++            key_caps(&icon_movie(&icons), &square),
++            Err(Refusal::NotIconMovie)
++        );
++        assert_eq!(key_caps(b"GFX", &square), Err(Refusal::NotIconMovie));
++    }
++
++    #[test]
++    fn a_movie_with_few_icons_of_two_shapes_is_not_the_icon_movie() {
++        // Every number is known, but each icon is a single shape.
++        let icons: Vec<(u32, Vec<u16>)> = known_icons()
++            .into_iter()
++            .map(|(number, shapes)| (number, shapes[..1].to_vec()))
++            .collect();
++
++        assert_eq!(
++            key_caps(&icon_movie(&icons), &square),
++            Err(Refusal::NotIconMovie)
++        );
++    }
++
++    #[test]
++    fn a_movie_with_a_button_leaves_its_icons_alone() {
++        // A button's records name characters too.
++        let button = tag(34, &[1, 0, 0, 0, 0, 0]);
++        let movie = with_first_tag(&icon_movie(&known_icons()), &button);
++
++        assert_eq!(key_caps(&movie, &square), Err(Refusal::Unreadable));
++    }
++
++    #[test]
++    fn a_movie_without_the_face_buttons_is_not_the_icon_movie() {
++        let mut icons = known_icons();
++        icons.retain(|&(number, _)| number != 33);
++
++        assert_eq!(
++            key_caps(&icon_movie(&icons), &square),
++            Err(Refusal::NotIconMovie)
++        );
++    }
++
++    #[test]
++    fn a_movie_where_no_icon_can_be_drawn_is_left_alone() {
++        assert_eq!(
++            key_caps(&icon_movie(&known_icons()), &|_| None),
++            Err(Refusal::NothingDrawn)
++        );
++    }
++
++    #[test]
++    fn many_classes_and_sprites_are_looked_up_once_each() {
++        // Classes that each named every sprite would take minutes here.
++        let mut parts = parts(&known_icons());
++        for id in 1..=59_999u16 {
++            parts.classes.push((id, "extra_4".to_owned()));
++            parts.sprites.push((id, Vec::new()));
++        }
++
++        let movie = parts.movie();
++
++        let started = Instant::now();
++        let redrawn = key_caps(&movie, &square);
++
++        assert!(redrawn.is_ok());
++        assert!(
++            started.elapsed() < Duration::from_secs(2),
++            "{:?}",
++            started.elapsed()
++        );
++    }
++
++    #[test]
++    fn an_icon_that_shares_a_shape_with_any_sprite_keeps_its_picture() {
++        let mut parts = parts(&known_icons());
++        // A sprite with no class draws icon 4's back shape too.
++        parts.sprites.push((100, vec![place(1, 400)]));
++
++        let redrawn = key_caps(&parts.movie(), &square).unwrap();
++
++        redrawn_only(&redrawn, |id| id / 100 != 4);
++    }
++
++    #[test]
++    fn an_icon_placing_something_other_than_a_shape_keeps_its_picture() {
++        let mut parts = parts(&known_icons());
++        // Icon 4's label is no shape of the movie.
++        parts.shapes.retain(|&shape| shape != 401);
++
++        let redrawn = key_caps(&parts.movie(), &square).unwrap();
++
++        redrawn_only(&redrawn, |id| id / 100 != 4);
++    }
++
++    #[test]
++    fn an_icon_whose_shape_is_defined_twice_keeps_its_picture() {
++        let mut parts = parts(&known_icons());
++        parts.shapes.push(400);
++
++        let redrawn = key_caps(&parts.movie(), &square).unwrap();
++
++        redrawn_only(&redrawn, |id| id / 100 != 4);
++    }
++
++    #[test]
++    fn an_icon_with_a_mask_keeps_its_picture() {
++        let mut parts = parts(&known_icons());
++        parts.sprites[0].1[2] = mask(3, 402);
++
++        let redrawn = key_caps(&parts.movie(), &square).unwrap();
++
++        redrawn_only(&redrawn, |id| id / 100 != 4);
++    }
++
++    #[test]
++    fn the_back_shape_is_found_by_depth_not_by_tag_order_or_id() {
++        let icons = known_icons();
++        let mut parts = parts(&icons);
++        // Every icon places its shapes in id order, at depths 3, 2 and 1.
++        for ((_, own), (_, shapes)) in parts.sprites.iter_mut().zip(&icons) {
++            *own = (1..=3)
++                .rev()
++                .zip(shapes)
++                .map(|(depth, &shape)| place(depth, shape))
++                .collect();
++        }
++
++        let redrawn = key_caps(&parts.movie(), &square).unwrap();
++
++        for (id, body) in shape_bodies(&redrawn) {
++            match id % 100 {
++                2 => assert_eq!(fill(body), WHITE_FILL, "{id}"),
++                1 => assert_eq!(fill(body), BLACK_FILL, "{id}"),
++                _ => assert_eq!(body.len(), 13, "{id}"),
++            }
++        }
++    }
++
++    #[test]
++    fn an_icon_that_changes_over_frames_keeps_its_picture() {
++        let mut parts = parts(&known_icons());
++        // Icon 4 places its last shape in a second frame.
++        parts.sprites[0].1.insert(2, tag(SHOW_FRAME, &[]));
++
++        let redrawn = key_caps(&parts.movie(), &square).unwrap();
++
++        redrawn_only(&redrawn, |id| id / 100 != 4);
++    }
++
++    #[test]
++    fn a_placement_that_cannot_be_read_leaves_the_movie_alone() {
++        let mut parts = parts(&known_icons());
++        parts
++            .sprites
++            .push((100, vec![tag(PLACE_OBJECT_3, &[0, 0, 1, 0])]));
++
++        assert_eq!(key_caps(&parts.movie(), &square), Err(Refusal::Unreadable));
++    }
++
++    #[test]
++    fn a_second_icon_with_a_number_keeps_its_picture() {
++        let mut icons = known_icons();
++        icons.push((30, vec![1, 2]));
++
++        let redrawn = key_caps(&icon_movie(&icons), &square).unwrap();
++
++        redrawn_only(&redrawn, |id| id >= 100);
++    }
++
++    #[test]
++    fn an_icon_whose_key_has_no_glyph_keeps_its_picture() {
++        let no_arrows = |character: char| {
++            if ('\u{2190}'..='\u{2193}').contains(&character) {
++                None
++            } else {
++                square(character)
++            }
++        };
++
++        let redrawn = key_caps(&icon_movie(&known_icons()), &no_arrows).unwrap();
++
++        // Icons 4 to 11 are the direction pad's, on the arrow keys.
++        redrawn_only(&redrawn, |id| !(4..=11).contains(&(id / 100)));
++    }
++
++    #[test]
++    fn the_enter_key_labels_the_a_button_and_backspace_the_b_button() {
++        let only = |wanted: char| {
++            move |character: char| {
++                if character == wanted {
++                    square(character)
++                } else {
++                    None
++                }
++            }
++        };
++
++        let enter = key_caps(&icon_movie(&known_icons()), &only('\u{21B5}')).unwrap();
++        let backspace = key_caps(&icon_movie(&known_icons()), &only('\u{232B}')).unwrap();
++
++        redrawn_only(&enter, |id| id / 100 == 30);
++        redrawn_only(&backspace, |id| id / 100 == 31);
++        assert_eq!(key_label(VK_RETURN), Some("\u{21B5}"));
++        assert_eq!(key_label(VK_BACK), Some("\u{232B}"));
++        assert_eq!(controls(30), Some(&[PadControl::A][..]));
++        assert_eq!(controls(31), Some(&[PadControl::B][..]));
++    }
++
++    #[test]
++    fn each_character_is_asked_for_once() {
++        let asked = Cell::new(0);
++        let counting = |character| {
++            asked.set(asked.get() + 1);
++            square(character)
++        };
++
++        key_caps(&icon_movie(&known_icons()), &counting).unwrap();
++
++        // Arrows 4, letters 16, "Esc" and "Tab" 5 more, Enter and Backspace 2.
++        assert_eq!(asked.get(), 27);
++    }
++
++    #[test]
++    fn every_key_of_the_stand_in_pad_has_a_label() {
++        for control in ICONS.iter().flat_map(|(_, controls)| controls.iter()) {
++            assert!(key_label(fallback_key(*control)).is_some(), "{control:?}");
++        }
++        assert_eq!(key_label(0x1B), Some("Esc"));
++        assert_eq!(key_label(b'Q'), Some("Q"));
++        assert_eq!(key_label(0x70), None);
++    }
++
++    #[test]
++    fn bound_keys_name_each_control_by_its_first_key_with_a_label() {
++        use super::labels_for;
++        let bound = vec![
++            (PadControl::A, vec![0x0E, 0x10, 0x0D]),
++            (PadControl::RightTrigger, vec![0x01]),
++            (PadControl::X, vec![0x20]),
++            (PadControl::Y, vec![b'5']),
++        ];
++        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
++        assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
++        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
++        // Not bound (the right stick is the mouse): the gamepad picture stays.
++        assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
++        // Without bindings, the stand-in pad's keys.
++        assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
++    }
++
++    #[test]
++    fn the_gta_table_names_the_keys_that_work_and_keeps_the_right_stick() {
++        use super::labels_for;
++        use PadControl as C;
++        let bound = victory_hle::modules::gameinput::bound_keys_for(true).unwrap();
++        let named = |controls: &[PadControl]| labels_for(Some(&bound), controls);
++
++        assert_eq!(named(&[C::Y]), Some(vec!["F"]));
++        assert_eq!(named(&[C::LeftShoulder]), Some(vec!["Tab"]));
++        assert_eq!(named(&[C::RightShoulder]), Some(vec!["Q"]));
++        assert_eq!(named(&[C::RightTrigger, C::LeftTrigger]), Some(vec!["LMB", "RMB"]));
++        assert_eq!(named(&[C::A, C::B, C::X]), Some(vec!["\u{21B5}", "\u{232B}", "Space"]));
++        assert_eq!(named(&[C::LeftStick, C::RightStick]), Some(vec!["Ctrl", "C"]));
++        assert_eq!(named(&[C::View, C::Menu]), Some(vec!["V", "Esc"]));
++        // Every icon gets a cap but the right stick's: the mouse moves it.
++        for &(number, controls) in ICONS {
++            let right_stick = controls.iter().any(|control| {
++                matches!(
++                    control,
++                    C::RightStickUp | C::RightStickDown | C::RightStickLeft | C::RightStickRight
++                )
++            });
++            assert_eq!(named(controls).is_none(), right_stick, "icon {number}");
++        }
++        // Without the GTA table the prompts keep the stand-in pad's keys.
++        assert_eq!(victory_hle::modules::gameinput::bound_keys_for(false), None);
++    }
++
++    fn line(x: i32, y: i32) -> Edge {
++        Edge::Line(Point { x, y })
++    }
++
++    #[test]
++    fn one_character_is_centred_at_the_tallest_size() {
++        // Half an em drawn 640 twips tall, around the middle of a 1280-twip
++        // cell.
++        assert_eq!(
++            label(&["A"], &squares("A")),
++            Some(vec![Contour {
++                start: Point { x: 320, y: 960 },
++                edges: vec![
++                    line(320, 320),
++                    line(960, 320),
++                    line(960, 960),
++                    line(320, 960)
++                ],
++            }])
++        );
++    }
++
++    #[test]
++    fn four_keys_are_set_in_two_rows_inside_the_margin() {
++        let contours = label(&["A", "B", "C", "D"], &squares("ABCD")).unwrap();
++
++        // 1.55 ems of height fill the 780 twips between the margins.
++        let starts: Vec<Point> = contours.iter().map(|contour| contour.start).collect();
++        assert_eq!(
++            starts,
++            [
++                Point { x: 363, y: 502 },
++                Point { x: 665, y: 502 },
++                Point { x: 363, y: 1030 },
++                Point { x: 665, y: 1030 },
++            ]
++        );
++        assert_eq!(
++            contours[0].edges,
++            [
++                line(363, 250),
++                line(615, 250),
++                line(615, 502),
++                line(363, 502)
++            ]
++        );
++    }
++
++    #[test]
++    fn two_keys_of_four_characters_stay_in_one_row() {
++        let contours = label(&["Esc", "\u{21B5}"], &squares("Esc\u{21B5}")).unwrap();
++
++        assert_eq!(contours.len(), 4);
++        assert!(
++            contours
++                .iter()
++                .all(|contour| contour.start.y == contours[0].start.y)
++        );
++    }
++
++    #[test]
++    fn a_label_with_a_character_without_a_glyph_is_not_drawn() {
++        assert_eq!(label(&["A", "B"], &squares("A")), None);
++        assert_eq!(label(&[], &squares("A")), None);
++    }
++
++    #[test]
++    fn a_class_name_gives_the_number_after_its_last_underscore() {
++        assert_eq!(icon_number(b"icon_12"), Some(12));
++        assert_eq!(icon_number(b"a_b_7"), Some(7));
++        assert_eq!(icon_number(b"7"), None);
++        assert_eq!(icon_number(b"icon_"), None);
++        assert_eq!(icon_number(b"icon_1a"), None);
++        assert_eq!(icon_number(b""), None);
++        assert_eq!(icon_number(b"icon_99999999999"), None);
++    }
++}
+diff --git a/apps/victory/src/prompts/font.rs b/apps/victory/src/prompts/font.rs
+new file mode 100644
+index 0000000..5b2cc52
+--- /dev/null
++++ b/apps/victory/src/prompts/font.rs
+@@ -0,0 +1,350 @@
++//! Glyph outlines from the host's fonts, for the key caps' labels. It reads
++//! outlines through GDI and draws nothing.
++
++use std::ptr;
++
++use windows_sys::Win32::Graphics::Gdi::{
++    CreateCompatibleDC, CreateFontW, DEFAULT_CHARSET, DeleteDC, DeleteObject, FIXED, FW_BOLD,
++    GGI_MARK_NONEXISTING_GLYPHS, GGO_NATIVE, GGO_UNHINTED, GLYPHMETRICS, GetGlyphIndicesW,
++    GetGlyphOutlineW, HDC, HFONT, MAT2, SelectObject, TT_PRIM_LINE, TT_PRIM_QSPLINE,
++};
++
++use victory_formats::gfx::{Contour, Edge};
++
++use super::{EmPoint, Glyph};
++
++/// A face of the host the labels are drawn with; both ship with Windows.
++#[derive(Clone, Copy, Debug)]
++enum Face {
++    /// Segoe UI in bold, for letters and arrows: heavy, like the letters of
++    /// the title's own button pictures.
++    Letters,
++    /// Segoe UI Symbol, for the signs of Enter and Backspace, which the
++    /// first face lacks.
++    Signs,
++}
++
++impl Face {
++    fn name(self) -> &'static str {
++        match self {
++            Self::Letters => "Segoe UI",
++            Self::Signs => "Segoe UI Symbol",
++        }
++    }
++}
++
++/// The faces labels are drawn with, each opened when the host has it.
++pub(super) struct Fonts {
++    letters: Option<Font>,
++    signs: Option<Font>,
++}
++
++impl Fonts {
++    pub(super) fn open() -> Self {
++        Self {
++            letters: Font::open(Face::Letters),
++            signs: Font::open(Face::Signs),
++        }
++    }
++
++    /// The character's outline from the first face that has it.
++    pub(super) fn glyph(&self, character: char) -> Option<Glyph> {
++        let from = |font: &Option<Font>| font.as_ref()?.glyph(character);
++        from(&self.letters).or_else(|| from(&self.signs))
++    }
++}
++/// The size outlines are taken at.
++const EM_PIXELS: i32 = 1024;
++/// The largest outline taken.
++const LARGEST_OUTLINE_BYTES: u32 = 1 << 20;
++/// The glyph index GDI gives a character the font lacks.
++const MISSING_GLYPH: u16 = 0xFFFF;
++/// What `GetGlyphOutlineW` returns on failure (`GDI_ERROR`).
++const OUTLINE_FAILED: u32 = u32::MAX;
++
++/// A host face, selected into a memory device context.
++struct Font {
++    dc: HDC,
++    font: HFONT,
++}
++
++impl Font {
++    fn open(face: Face) -> Option<Self> {
++        let face: Vec<u16> = face.name().encode_utf16().chain([0]).collect();
++        // SAFETY: plain GDI calls; `face` is NUL-terminated and outlives the
++        // call that reads it.
++        unsafe {
++            let dc = CreateCompatibleDC(ptr::null_mut());
++            if dc.is_null() {
++                return None;
++            }
++            let font = CreateFontW(
++                -EM_PIXELS,
++                0,
++                0,
++                0,
++                FW_BOLD.cast_signed(),
++                0,
++                0,
++                0,
++                u32::from(DEFAULT_CHARSET),
++                0,
++                0,
++                0,
++                0,
++                face.as_ptr(),
++            );
++            if font.is_null() {
++                DeleteDC(dc);
++                return None;
++            }
++            SelectObject(dc, font);
++            Some(Self { dc, font })
++        }
++    }
++
++    /// The character's outline; `None` when the font has no glyph for it.
++    fn glyph(&self, character: char) -> Option<Glyph> {
++        let mut units = [0u16; 2];
++        let [unit] = *character.encode_utf16(&mut units) else {
++            return None;
++        };
++        let one = FIXED { fract: 0, value: 1 };
++        let zero = FIXED { fract: 0, value: 0 };
++        let identity = MAT2 {
++            eM11: one,
++            eM12: zero,
++            eM21: zero,
++            eM22: one,
++        };
++        let format = GGO_NATIVE | GGO_UNHINTED;
++        let mut index = MISSING_GLYPH;
++        let mut metrics = GLYPHMETRICS::default();
++        // SAFETY: one UTF-16 unit in and one index out; the outline call
++        // with no buffer only measures.
++        let size = unsafe {
++            GetGlyphIndicesW(
++                self.dc,
++                &raw const unit,
++                1,
++                &raw mut index,
++                GGI_MARK_NONEXISTING_GLYPHS,
++            );
++            if index == MISSING_GLYPH {
++                return None;
++            }
++            GetGlyphOutlineW(
++                self.dc,
++                u32::from(unit),
++                format,
++                &raw mut metrics,
++                0,
++                ptr::null_mut(),
++                &raw const identity,
++            )
++        };
++        if size == OUTLINE_FAILED || size > LARGEST_OUTLINE_BYTES {
++            return None;
++        }
++        let mut bytes = vec![0u8; usize::try_from(size).ok()?];
++        // SAFETY: the buffer is `size` bytes, the size the call just asked
++        // for.
++        let written = unsafe {
++            GetGlyphOutlineW(
++                self.dc,
++                u32::from(unit),
++                format,
++                &raw mut metrics,
++                size,
++                bytes.as_mut_ptr().cast(),
++                &raw const identity,
++            )
++        };
++        if written != size {
++            return None;
++        }
++        Some(Glyph {
++            contours: contours(&bytes)?,
++            advance_ems: f64::from(metrics.gmCellIncX) / f64::from(EM_PIXELS),
++        })
++    }
++}
++
++impl Drop for Font {
++    fn drop(&mut self) {
++        // SAFETY: both handles are ours and not used after this.
++        unsafe {
++            DeleteDC(self.dc);
++            DeleteObject(self.font);
++        }
++    }
++}
++
++/// The contours of a native glyph outline: polygon records (a size, a type
++/// and a start point) of curve records (a kind, a count and that many
++/// points), every point a pair of 16.16 fixed-point pixels.
++fn contours(bytes: &[u8]) -> Option<Vec<Contour<EmPoint>>> {
++    let word = |at: usize| Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
++    let long = |at: usize| Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
++    let point = |at: usize| -> Option<EmPoint> {
++        let fixed =
++            |at: usize| Some(f64::from(long(at)?.cast_signed()) / 65536.0 / f64::from(EM_PIXELS));
++        Some([fixed(at)?, fixed(at.checked_add(4)?)?])
++    };
++    let mut found = Vec::new();
++    let mut at = 0usize;
++    while at < bytes.len() {
++        let size = usize::try_from(long(at)?).ok()?;
++        let end = at
++            .checked_add(size)
++            .filter(|&end| size >= 16 && end <= bytes.len())?;
++        let start = point(at + 8)?;
++        let mut edges = Vec::new();
++        let mut from = start;
++        let mut record = at + 16;
++        while record < end {
++            let (kind, count) = (u32::from(word(record)?), usize::from(word(record + 2)?));
++            let next = record + 4 + count * 8;
++            if next > end {
++                return None;
++            }
++            let points = (0..count)
++                .map(|i| point(record + 4 + i * 8))
++                .collect::<Option<Vec<_>>>()?;
++            match kind {
++                TT_PRIM_LINE => edges.extend(points.iter().map(|&to| Edge::Line(to))),
++                // A spline's points are controls, each curve ending midway
++                // to the next control, and the last point is the last end.
++                TT_PRIM_QSPLINE => edges.extend(points.windows(2).enumerate().map(|(i, pair)| {
++                    let (control, next) = (pair[0], pair[1]);
++                    let to = if i + 2 == points.len() {
++                        next
++                    } else {
++                        [(control[0] + next[0]) / 2.0, (control[1] + next[1]) / 2.0]
++                    };
++                    Edge::Curve { control, to }
++                })),
++                _ => return None,
++            }
++            from = edges
++                .last()
++                .map_or(from, |edge: &Edge<EmPoint>| edge.points()[1]);
++            record = next;
++        }
++        if from != start {
++            edges.push(Edge::Line(start));
++        }
++        found.push(Contour { start, edges });
++        at = end;
++    }
++    Some(found)
++}
++
++#[cfg(test)]
++mod tests {
++    use victory_core::pad::fallback_key;
++
++    use super::super::{ICONS, key_label};
++    use victory_formats::gfx::{Contour, Edge};
++
++    use super::{EM_PIXELS, Fonts, contours};
++
++    #[test]
++    fn the_host_font_outlines_every_label_character_within_its_advance() {
++        let fonts = Fonts::open();
++        let characters: Vec<char> = ICONS
++            .iter()
++            .flat_map(|(_, controls)| controls.iter())
++            .filter_map(|&control| key_label(fallback_key(control)))
++            .flat_map(str::chars)
++            .collect();
++
++        for character in characters {
++            let glyph = fonts
++                .glyph(character)
++                .unwrap_or_else(|| panic!("{character}"));
++            let advance = glyph.advance_ems;
++            assert!(advance > 0.1 && advance < 1.5, "{character} {advance}");
++            assert!(!glyph.contours.is_empty(), "{character}");
++            // Ems, not the font's design units: the outline stays within
++            // the pen's advance and about an em of height.
++            for contour in &glyph.contours {
++                for [x, y] in contour.points() {
++                    assert!((-0.1..=advance + 0.1).contains(&x), "{character} x {x}");
++                    assert!((-0.4..=1.2).contains(&y), "{character} y {y}");
++                }
++            }
++        }
++    }
++
++    fn fixed(pixels: i32) -> [u8; 4] {
++        (pixels << 16).to_le_bytes()
++    }
++
++    fn point(x: i32, y: i32) -> Vec<u8> {
++        [fixed(x), fixed(y)].concat()
++    }
++
++    #[test]
++    fn a_polygon_of_a_line_and_a_spline_is_closed_back_to_its_start() {
++        let em = EM_PIXELS;
++        let mut bytes = Vec::new();
++        // One polygon: 16 header bytes, a line record of one point and a
++        // spline record of three points.
++        bytes.extend(56u32.to_le_bytes());
++        bytes.extend(24u32.to_le_bytes());
++        bytes.extend(point(0, 0));
++        bytes.extend([1, 0, 1, 0]);
++        bytes.extend(point(em, 0));
++        bytes.extend([2, 0, 3, 0]);
++        bytes.extend(point(em, em));
++        bytes.extend(point(0, em));
++        bytes.extend(point(0, em / 2));
++
++        assert_eq!(
++            contours(&bytes),
++            Some(vec![Contour {
++                start: [0.0, 0.0],
++                edges: vec![
++                    Edge::Line([1.0, 0.0]),
++                    Edge::Curve {
++                        control: [1.0, 1.0],
++                        to: [0.5, 1.0]
++                    },
++                    Edge::Curve {
++                        control: [0.0, 1.0],
++                        to: [0.0, 0.5]
++                    },
++                    Edge::Line([0.0, 0.0]),
++                ],
++            }])
++        );
++    }
++
++    #[test]
++    fn a_record_past_the_buffer_is_refused() {
++        let mut bytes = Vec::new();
++        bytes.extend(64u32.to_le_bytes());
++        bytes.extend(24u32.to_le_bytes());
++        bytes.extend(point(0, 0));
++
++        assert_eq!(contours(&bytes), None);
++    }
++
++    #[test]
++    fn a_curve_count_past_its_polygon_is_refused() {
++        // The first polygon's line names two points and holds one; the
++        // second point would be the next polygon's header.
++        let mut bytes = Vec::new();
++        bytes.extend(28u32.to_le_bytes());
++        bytes.extend(24u32.to_le_bytes());
++        bytes.extend(point(0, 0));
++        bytes.extend([1, 0, 2, 0]);
++        bytes.extend(point(1, 1));
++        bytes.extend(16u32.to_le_bytes());
++        bytes.extend(24u32.to_le_bytes());
++        bytes.extend(point(0, 0));
++
++        assert_eq!(contours(&bytes), None);
++    }
++}
+diff --git a/apps/victory/src/prompts/hook.rs b/apps/victory/src/prompts/hook.rs
+new file mode 100644
+index 0000000..0385de9
+--- /dev/null
++++ b/apps/victory/src/prompts/hook.rs
+@@ -0,0 +1,665 @@
++//! Hands the redrawn icon movie to the title.
++//!
++//! The UI runtime asks one title function, through a pointer, for the address
++//! of every movie it loads. [`install`] puts [`movie_address`] in that
++//! pointer. The streaming store hands a movie over as an address in memory;
++//! when that movie is the icon movie, a redrawn copy is kept. A movie that
++//! later loads the icon movie by name is answered with the copy's address;
++//! one that asks while the copy is still being drawn gets the original.
++//! Nothing else about a request changes.
++
++use std::cell::OnceCell;
++use std::ffi::{CString, c_char, c_void};
++use std::mem::offset_of;
++use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
++use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
++
++use victory_formats::gfx;
++use victory_loader::{LoadedImage, SlotError};
++
++use super::{HookOffsets, Refusal, Style, font::Fonts};
++
++/// The size of the buffer a string's text is read into: text of 511 bytes
++/// and its NUL at most.
++const TEXT_BUFFER_BYTES: usize = 512;
++/// The largest movie copied: the icon movie is 28 KB (Series 1.0.2.1), and
++/// a larger one costs a copy and a parse on the loading thread for nothing.
++const LARGEST_MOVIE_BYTES: usize = 256 << 10;
++/// The most distinct icon movies redrawn in one run; the title has one.
++const MOST_DRAWN: usize = 8;
++/// The most places in the store remembered at once; the oldest go first.
++const MOST_STORED: usize = 64;
++/// A UI runtime string is a pointer to a block, with flags in these bits
++/// (seen in the strings the title passes, Series 1.0.2.1).
++const STRING_FLAG_MASK: usize = 3;
++/// Where the text starts in a string's block, after a size and a count
++/// (seen there too).
++const STRING_TEXT_OFFSET_BYTES: usize = 12;
++
++/// A UI runtime string: a pointer to a block, with flags in its low bits.
++#[repr(transparent)]
++#[derive(Clone, Copy, Debug)]
++struct UiString(usize);
++
++/// The start of what the UI runtime passes to describe the movie it wants:
++/// the kind of request and the movie's name. The parent's path follows, and
++/// is not read.
++#[repr(C)]
++struct Location {
++    kind: u32,
++    name: UiString,
++}
++
++const _: () = assert!(offset_of!(Location, kind) == 0 && offset_of!(Location, name) == 8);
++
++/// The requests the hook acts on, by the kind the record names (seen in the
++/// title's requests while its first screen loads, Series 1.0.2.1).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Request {
++    /// Kind 0: the streaming store has just read the movie into memory.
++    HandedOver,
++    /// Kind 3: a movie loads another movie by name.
++    LoadedByAMovie,
++}
++
++impl TryFrom<u32> for Request {
++    type Error = u32;
++
++    fn try_from(kind: u32) -> Result<Self, u32> {
++        match kind {
++            0 => Ok(Self::HandedOver),
++            3 => Ok(Self::LoadedByAMovie),
++            other => Err(other),
++        }
++    }
++}
++
++type BuildAddress = unsafe extern "system" fn(*mut c_void, *mut UiString, *const Location);
++type AssignString = unsafe extern "system" fn(*mut UiString, *const c_char);
++
++/// The title's own functions, set once before the pointer is replaced.
++struct Title {
++    build_address: BuildAddress,
++    assign_string: AssignString,
++}
++
++static TITLE: OnceLock<Title> = OnceLock::new();
++
++/// What the icon movie is redrawn as, set once with the hook; key caps
++/// until then.
++static STYLE: OnceLock<Style> = OnceLock::new();
++
++/// Whether a movie has been answered with a copy yet, so that the first
++/// answer is logged.
++static SERVED: AtomicBool = AtomicBool::new(false);
++
++/// Warnings logged once each, however often their cause comes back.
++#[derive(Clone, Copy, Debug)]
++enum Warning {
++    Unreadable,
++    NothingDrawn,
++    TooManyMovies,
++}
++
++static WARNED: AtomicU8 = AtomicU8::new(0);
++
++fn warn_once(warning: Warning) {
++    let bit = 1 << warning as u8;
++    if WARNED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
++        tracing::warn!(
++            ?warning,
++            "prompts: the icon movie keeps its gamepad pictures"
++        );
++    }
++}
++
++/// A movie the store handed over and our redrawn copy of it.
++struct Drawn {
++    original: Box<[u8]>,
++    redrawn: &'static [u8],
++}
++
++/// Where the store keeps a movie we have a redrawn copy of.
++struct Stored {
++    tag: String,
++    address: usize,
++    len: usize,
++    redrawn: &'static [u8],
++}
++
++/// The redrawn movies, one per distinct original; icon movies that could
++/// not be redrawn; and where the store keeps each original. A redrawn movie
++/// is never freed: the title may read it for as long as it runs.
++struct Kept {
++    drawn: Vec<Drawn>,
++    refused: Vec<Box<[u8]>>,
++    stored: Vec<Stored>,
++}
++
++/// Held only to look up or change an entry: never across a call into the
++/// title, a redraw or a log line.
++static KEPT: Mutex<Kept> = Mutex::new(Kept {
++    drawn: Vec::new(),
++    refused: Vec::new(),
++    stored: Vec::new(),
++});
++
++fn kept() -> MutexGuard<'static, Kept> {
++    KEPT.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++/// Why the hook was not placed.
++#[derive(Debug, thiserror::Error)]
++pub enum Refused {
++    #[error("the pointer does not lead to code of the image")]
++    NotATitlePointer,
++    #[error("the hook is already placed")]
++    AlreadyPlaced,
++    #[error(transparent)]
++    Slot(#[from] SlotError),
++}
++
++/// Replaces the title's movie address pointer with [`movie_address`], which
++/// answers with the icon movie redrawn in `style`. The pointer is read and
++/// checked, and the title's functions kept, before it is written.
++///
++/// # Safety
++///
++/// `image` is the mapped and bound image of the build `offsets` belong to,
++/// and no title thread runs yet.
++pub unsafe fn install(
++    image: &LoadedImage,
++    offsets: HookOffsets,
++    style: Style,
++) -> Result<(), Refused> {
++    let assign_string = image.code_address(offsets.string_assign.0)?;
++    let slot = offsets.movie_address_builder.0;
++    // SAFETY: no title thread runs, per the caller.
++    let build_address = unsafe { image.read_pointer(slot) }?;
++    let builder_offset = build_address
++        .checked_sub(image.base())
++        .and_then(|offset| u32::try_from(offset).ok())
++        .ok_or(Refused::NotATitlePointer)?;
++    if image.code_address(builder_offset).is_err() {
++        return Err(Refused::NotATitlePointer);
++    }
++    // SAFETY: both addresses are code of the build the offsets belong to,
++    // checked to lie in its code sections, and the types are those
++    // functions' arguments.
++    let title = unsafe {
++        Title {
++            build_address: std::mem::transmute::<usize, BuildAddress>(build_address),
++            assign_string: std::mem::transmute::<usize, AssignString>(assign_string),
++        }
++    };
++    TITLE.set(title).map_err(|_| Refused::AlreadyPlaced)?;
++    STYLE.set(style).map_err(|_| Refused::AlreadyPlaced)?;
++    let hook: BuildAddress = movie_address;
++    // SAFETY: no title thread runs, per the caller.
++    unsafe { image.write_pointer(slot, hook as usize) }?;
++    Ok(())
++}
++
++/// A movie in memory, as the title's address text names it:
++/// `memory:$<address, hex>,<length>,<number>:<tag>`.
++#[derive(Debug, PartialEq, Eq)]
++struct InMemory<'a> {
++    address: usize,
++    len: usize,
++    tag: &'a str,
++}
++
++impl<'a> InMemory<'a> {
++    /// `None` when the text names no movie, or one shorter than a movie's
++    /// header or larger than this module copies.
++    fn parse(text: &'a str) -> Option<Self> {
++        let (fields, tag) = text.strip_prefix("memory:$")?.split_once(':')?;
++        let mut fields = fields.split(',');
++        let address = usize::from_str_radix(fields.next()?, 16).ok()?;
++        let len: usize = fields.next()?.parse().ok()?;
++        (address != 0 && (gfx::HEADER_BYTES..=LARGEST_MOVIE_BYTES).contains(&len)).then_some(Self {
++            address,
++            len,
++            tag,
++        })
++    }
++}
++
++/// The address text for one of our movies, tagged with the name the movie
++/// was asked for by. With the store's own tag in the text instead, the
++/// title's screen stayed black (Series 1.0.2.1, measured).
++fn address_text(movie: &[u8], name: &str) -> Option<CString> {
++    CString::new(format!(
++        "memory:${:016X},{},0:victory:{name}",
++        movie.as_ptr().addr(),
++        movie.len()
++    ))
++    .ok()
++}
++
++/// The text of a UI runtime string, read into a buffer of our own.
++struct UiText {
++    bytes: [u8; TEXT_BUFFER_BYTES],
++    len: usize,
++}
++
++impl UiText {
++    fn as_str(&self) -> &str {
++        self.bytes
++            .get(..self.len)
++            .and_then(|text| std::str::from_utf8(text).ok())
++            .unwrap_or_default()
++    }
++
++    /// The text of `string`. `None` when it is empty, does not fit the
++    /// buffer with its NUL, or is not UTF-8.
++    ///
++    /// # Safety
++    ///
++    /// `string` is a live UI runtime string that no other thread changes.
++    unsafe fn read(string: UiString) -> Option<Self> {
++        let block = string.0 & !STRING_FLAG_MASK;
++        if block == 0 {
++            return None;
++        }
++        let from = block.checked_add(STRING_TEXT_OFFSET_BYTES)? as *const u8;
++        let mut text = Self {
++            bytes: [0; TEXT_BUFFER_BYTES],
++            len: 0,
++        };
++        for at in 0..TEXT_BUFFER_BYTES {
++            // SAFETY: the text ends in a NUL, and the read stops at it.
++            let byte = unsafe { from.add(at).read() };
++            if byte == 0 {
++                text.len = at;
++                let valid = std::str::from_utf8(text.bytes.get(..at)?).is_ok();
++                return (valid && at > 0).then_some(text);
++            }
++            *text.bytes.get_mut(at)? = byte;
++        }
++        None
++    }
++}
++
++/// A copy of the movie at `memory`; `None` when its header does not name
++/// an uncompressed movie of that length.
++///
++/// # Safety
++///
++/// `memory` names bytes the title holds readable for this call.
++unsafe fn copy_of(memory: &InMemory) -> Option<Box<[u8]>> {
++    let from = memory.address as *const u8;
++    // SAFETY: the first bytes of the ones the title names; `InMemory`
++    // names at least a header's worth.
++    let header = unsafe { from.cast::<[u8; gfx::HEADER_BYTES]>().read_unaligned() };
++    if !gfx::names_movie(&header, memory.len) {
++        return None;
++    }
++    let mut copy = Vec::with_capacity(memory.len);
++    // SAFETY: the title names these bytes, and the copy has room for them;
++    // they are copied, since the store reuses its buffer.
++    unsafe {
++        from.copy_to_nonoverlapping(copy.as_mut_ptr(), memory.len);
++        copy.set_len(memory.len);
++    }
++    Some(copy.into_boxed_slice())
++}
++
++/// The redrawn copy of `original`, drawn once for each distinct original.
++/// `None` when it is not the icon movie or cannot be drawn; an icon movie
++/// that cannot be drawn is remembered, and not tried again.
++fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
++    let drawn_before = |kept: &Kept| {
++        kept.drawn
++            .iter()
++            .find(|drawn| drawn.original == original)
++            .map(|drawn| drawn.redrawn)
++    };
++    {
++        let kept = kept();
++        if let Some(redrawn) = drawn_before(&kept) {
++            return Some(redrawn);
++        }
++        if kept.refused.contains(&original) {
++            return None;
++        }
++        if kept.drawn.len() >= MOST_DRAWN {
++            drop(kept);
++            warn_once(Warning::TooManyMovies);
++            return None;
++        }
++    }
++    let fonts = OnceCell::new();
++    let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
++    let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
++    let warning = match style.redraw(&original, &glyph) {
++        Ok(drawn) => {
++            let drawn = drawn.into_boxed_slice();
++            let mut kept = kept();
++            if let Some(redrawn) = drawn_before(&kept) {
++                return Some(redrawn);
++            }
++            let redrawn: &'static [u8] = Box::leak(drawn);
++            kept.drawn.push(Drawn { original, redrawn });
++            drop(kept);
++            match style {
++                Style::KeyCaps => tracing::info!(
++                    bytes = redrawn.len(),
++                    "prompts: key caps drawn into the icon movie"
++                ),
++            }
++            return Some(redrawn);
++        }
++        Err(Refusal::NotIconMovie) => return None,
++        Err(Refusal::Unreadable) => Warning::Unreadable,
++        Err(Refusal::NothingDrawn) => Warning::NothingDrawn,
++    };
++    let mut kept = kept();
++    if kept.refused.len() < MOST_DRAWN && !kept.refused.contains(&original) {
++        kept.refused.push(original);
++    }
++    drop(kept);
++    warn_once(warning);
++    None
++}
++
++/// Keeps a redrawn copy of the movie at `memory` when it is the icon movie,
++/// and forgets what the store kept under its tag before.
++///
++/// # Safety
++///
++/// `memory` names bytes the title holds readable for this call.
++unsafe fn keep(memory: &InMemory) {
++    // SAFETY: forwarded from the caller.
++    let redrawn = unsafe { copy_of(memory) }.and_then(redrawn);
++    let mut kept = kept();
++    kept.stored.retain(|stored| stored.tag != memory.tag);
++    let Some(redrawn) = redrawn else {
++        return;
++    };
++    if kept.stored.len() >= MOST_STORED {
++        kept.stored.remove(0);
++    }
++    kept.stored.push(Stored {
++        tag: memory.tag.to_owned(),
++        address: memory.address,
++        len: memory.len,
++        redrawn,
++    });
++}
++
++/// The redrawn copy of the movie the store keeps at `memory`.
++fn served(memory: &InMemory) -> Option<&'static [u8]> {
++    kept()
++        .stored
++        .iter()
++        .find(|stored| {
++            stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len
++        })
++        .map(|stored| stored.redrawn)
++}
++
++/// Answers a movie that loads the icon movie by name with our copy.
++fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
++    let Some(movie) = served(memory) else {
++        return;
++    };
++    // SAFETY: the name in the caller's record, owned by the caller.
++    let Some(text) =
++        unsafe { UiText::read(name) }.and_then(|name| address_text(movie, name.as_str()))
++    else {
++        return;
++    };
++    // SAFETY: the title's own string assignment on the answer string, the
++    // way the title's function has just assigned it; the text is copied.
++    unsafe { (title.assign_string)(out, text.as_ptr()) };
++    if !SERVED.swap(true, Ordering::Relaxed) {
++        match STYLE.get().copied().unwrap_or(Style::KeyCaps) {
++            Style::KeyCaps => {
++                tracing::info!("prompts: the title loads the icon movie with key caps");
++            }
++        }
++    }
++}
++
++/// The title's movie address function, with the icon movie's address
++/// replaced by our copy's.
++///
++/// The UI runtime calls it from any thread that loads a movie. It takes the
++/// [`KEPT`] lock to look up or change an entry, and redraws a movie the
++/// store hands over outside it.
++extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location: *const Location) {
++    let Some(title) = TITLE.get() else {
++        return;
++    };
++    // SAFETY: the title's own function with the title's own arguments.
++    unsafe { (title.build_address)(this, out, location) };
++    if out.is_null() || location.is_null() {
++        return;
++    }
++    // SAFETY: the caller's record and its answer string, which the caller
++    // owns for this call.
++    let (Location { kind, name }, answer) =
++        unsafe { (location.read_unaligned(), out.read_unaligned()) };
++    let Ok(request) = Request::try_from(kind) else {
++        return;
++    };
++    // SAFETY: the answer the title has just assigned, owned by the caller.
++    let Some(answer) = (unsafe { UiText::read(answer) }) else {
++        return;
++    };
++    let Some(memory) = InMemory::parse(answer.as_str()) else {
++        return;
++    };
++    match request {
++        // SAFETY: the store has just read the movie into the bytes it names.
++        Request::HandedOver => unsafe { keep(&memory) },
++        Request::LoadedByAMovie => serve(title, out, name, &memory),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::ffi::{CStr, c_char, c_void};
++    use std::sync::Mutex;
++
++    use super::super::fixtures::{icon_movie, known_icons};
++    use super::{
++        InMemory, LARGEST_MOVIE_BYTES, Location, Request, TEXT_BUFFER_BYTES, TITLE, Title,
++        UiString, UiText, address_text, movie_address,
++    };
++
++    /// A UI runtime string block: twelve bytes of header, then the text and
++    /// its NUL, in words so that it is aligned like the title's.
++    fn block(text: &[u8]) -> Vec<u64> {
++        let mut bytes = vec![0u8; 12];
++        bytes.extend(text);
++        bytes.push(0);
++        bytes.resize(bytes.len().next_multiple_of(8), 0);
++        let (words, _) = bytes.as_chunks::<8>();
++        words.iter().map(|word| u64::from_le_bytes(*word)).collect()
++    }
++
++    fn string(block: &[u64]) -> UiString {
++        UiString(block.as_ptr().addr())
++    }
++
++    #[test]
++    fn an_address_in_memory_gives_its_address_length_and_tag() {
++        assert_eq!(
++            InMemory::parse("memory:$00000000DEADBEEF,300,0:tag-one"),
++            Some(InMemory {
++                address: 0xDEAD_BEEF,
++                len: 300,
++                tag: "tag-one",
++            })
++        );
++    }
++
++    #[test]
++    fn other_addresses_are_not_in_memory() {
++        for text in [
++            "disk:/our/movie",
++            "memory:$0000000000000000,10,0:tag",
++            "memory:$00000000DEADBEEF,0,0:tag",
++            "memory:$00000000DEADBEEF,7,0:tag",
++            "memory:$00000000DEADBEEF,ten,0:tag",
++            "memory:$00000000DEADBEEF,10,0",
++            "memory:$XYZ,10,0:tag",
++        ] {
++            assert_eq!(InMemory::parse(text), None, "{text}");
++        }
++        let too_large = format!("memory:$00000000DEADBEEF,{},0:tag", LARGEST_MOVIE_BYTES + 1);
++        assert_eq!(InMemory::parse(&too_large), None);
++        assert!(InMemory::parse("memory:$00000000DEADBEEF,8,0:tag").is_some());
++    }
++
++    #[test]
++    fn our_address_text_parses_back_to_our_movie() {
++        let movie = [1u8; 9];
++
++        let text = address_text(&movie, "our.movie").unwrap();
++
++        assert_eq!(
++            InMemory::parse(text.to_str().unwrap()),
++            Some(InMemory {
++                address: movie.as_ptr().addr(),
++                len: 9,
++                tag: "victory:our.movie",
++            })
++        );
++    }
++
++    #[test]
++    fn a_string_gives_its_text_whatever_its_flag_bits() {
++        let block = block(b"memory:$1,2,0:tag");
++
++        // SAFETY: the block is ours and ends in a NUL.
++        let read = unsafe { UiText::read(UiString(block.as_ptr().addr() | 2)) };
++
++        assert_eq!(read.as_ref().map(UiText::as_str), Some("memory:$1,2,0:tag"));
++    }
++
++    #[test]
++    fn a_null_an_empty_an_overlong_or_a_wrapping_string_gives_nothing() {
++        let empty = block(b"");
++        let longest = block(&[b'a'; TEXT_BUFFER_BYTES - 1]);
++        let overlong = block(&[b'a'; TEXT_BUFFER_BYTES]);
++
++        // SAFETY: a null string and one whose text would start past the end
++        // of the address space are not read; the blocks are ours, end in a
++        // NUL and are read no further than it.
++        let read = unsafe {
++            [
++                UiText::read(UiString(1)).is_some(),
++                UiText::read(UiString(usize::MAX)).is_some(),
++                UiText::read(string(&empty)).is_some(),
++                UiText::read(string(&longest)).is_some(),
++                UiText::read(string(&overlong)).is_some(),
++            ]
++        };
++
++        assert_eq!(read, [false, false, false, true, false]);
++    }
++
++    #[test]
++    fn only_two_kinds_of_request_are_acted_on() {
++        assert_eq!(Request::try_from(0), Ok(Request::HandedOver));
++        assert_eq!(Request::try_from(3), Ok(Request::LoadedByAMovie));
++        for kind in [1, 2, 4, u32::MAX] {
++            assert_eq!(Request::try_from(kind), Err(kind));
++        }
++    }
++
++    /// A stand-in for the title's function: the answer is the string its
++    /// first argument names.
++    unsafe extern "system" fn build_address(
++        this: *mut c_void,
++        out: *mut UiString,
++        _: *const Location,
++    ) {
++        // SAFETY: the test passes a live answer slot.
++        unsafe { out.write(UiString(this.addr())) };
++    }
++
++    static ASSIGNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
++
++    /// A stand-in for the title's string assignment: it records the text.
++    unsafe extern "system" fn assign_string(_: *mut UiString, text: *const c_char) {
++        // SAFETY: the hook passes NUL-terminated text.
++        let text = unsafe { CStr::from_ptr(text) }.to_str().unwrap().to_owned();
++        ASSIGNED.lock().unwrap().push(text);
++    }
++
++    /// Asks the hook as the UI runtime would: `kind` of request, the name
++    /// `name` names, and the store's answer `answer` names. Returns the
++    /// texts the hook assigned.
++    fn ask(kind: u32, name: &[u64], answer: &[u64]) -> Vec<String> {
++        let location = Location {
++            kind,
++            name: string(name),
++        };
++        let mut out = UiString(0);
++        movie_address(
++            answer.as_ptr().cast_mut().cast(),
++            &raw mut out,
++            &raw const location,
++        );
++        assert_eq!(out.0, answer.as_ptr().addr());
++        std::mem::take(&mut *ASSIGNED.lock().unwrap())
++    }
++
++    fn in_memory(movie: &[u8], tag: &str) -> Vec<u64> {
++        block(
++            format!(
++                "memory:${:016X},{},0:{tag}",
++                movie.as_ptr().addr(),
++                movie.len()
++            )
++            .as_bytes(),
++        )
++    }
++
++    #[test]
++    fn a_movie_loaded_by_name_is_answered_with_the_redrawn_copy_of_what_the_store_holds() {
++        assert!(
++            TITLE
++                .set(Title {
++                    build_address,
++                    assign_string,
++                })
++                .is_ok()
++        );
++        let name = block(b"our.movie");
++        let icons = icon_movie(&known_icons());
++        let again = icons.clone();
++        let other = [&b"GFX\x0b"[..], &13u32.to_le_bytes(), &[0; 5]].concat();
++        let (one, two) = (in_memory(&icons, "tag-one"), in_memory(&again, "tag-two"));
++
++        // Nothing is kept yet: the title's answer stands.
++        assert_eq!(ask(3, &name, &one), [""; 0]);
++
++        assert_eq!(ask(0, &name, &one), [""; 0]);
++        let served = ask(3, &name, &one);
++        assert_eq!(served.len(), 1);
++        let ours = InMemory::parse(&served[0]).unwrap();
++        assert_eq!(ours.tag, "victory:our.movie");
++        assert_ne!(ours.address, icons.as_ptr().addr());
++        // Only a movie loaded by a movie is answered with the copy.
++        assert_eq!(ask(2, &name, &one), [""; 0]);
++
++        // The same movie under another tag shares the copy.
++        assert_eq!(ask(0, &name, &two), [""; 0]);
++        assert_eq!(ask(3, &name, &two), served);
++
++        // The tag at another address is not the movie the copy was made of.
++        let moved = in_memory(&again, "tag-one");
++        assert_eq!(ask(3, &name, &moved), [""; 0]);
++
++        // Another movie handed over under the tag ends the copy's use there.
++        let replaced = in_memory(&other, "tag-one");
++        assert_eq!(ask(0, &name, &replaced), [""; 0]);
++        assert_eq!(ask(3, &name, &one), [""; 0]);
++        assert_eq!(ask(3, &name, &two), served);
++    }
++}
 diff --git a/apps/victory/src/replay.rs b/apps/victory/src/replay.rs
 index f26867c..f845ca6 100644
 --- a/apps/victory/src/replay.rs
@@ -478,7 +2711,7 @@ index f26867c..f845ca6 100644
                          Ok(t) => {
                              if std::fs::write(into.join(format!("{hash}.dxil")), &t.dxil).is_ok() {
 diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
-index b9af528..1053cb1 100644
+index b9af528..3404cf8 100644
 --- a/apps/victory/src/run.rs
 +++ b/apps/victory/src/run.rs
 @@ -133,7 +133,7 @@ fn use_fsr(
@@ -490,7 +2723,58 @@ index b9af528..1053cb1 100644
      )?;
      if from_menu
          && std::env::var_os("VICTORY_FSR_VERSION").is_none()
-@@ -464,6 +464,14 @@ pub fn run(
+@@ -363,6 +363,50 @@ pub fn run(
+     }
+     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
+     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
++    if execute {
++        use crate::prompts::{CodeOffset, HookOffsets, PointerOffset, Style};
++        let style = match std::env::var("VICTORY_PROMPTS") {
++            Ok(style) if style.trim().eq_ignore_ascii_case("keyboard") => Some(Style::KeyCaps),
++            _ => None,
++        };
++        // The key caps name the keys of the GTA table, so they need it
++        // (`VICTORY_KBM_GTA=1`): the default keys are not the title's own.
++        let style = match style.map(|style| (style, victory_hle::modules::gameinput::bound_keys())) {
++            Some((style, Some(keys))) => {
++                crate::prompts::use_bound_keys(keys);
++                Some(style)
++            }
++            Some((_, None)) => {
++                tracing::warn!("VICTORY_PROMPTS=keyboard needs VICTORY_KBM_GTA=1");
++                None
++            }
++            None => None,
++        };
++        // The hook reads addresses that are fixed in this title build only.
++        const SUPPORTED: &str =
++            "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
++        if let Some(style) = style {
++            if hash.as_str() == SUPPORTED {
++                let offsets = HookOffsets {
++                    movie_address_builder: PointerOffset(0x62f_3388),
++                    string_assign: CodeOffset(0xeb_ba60),
++                };
++                // SAFETY: the title image matches these offsets and has not run.
++                match unsafe { crate::prompts::hook::install(&image, offsets, style) } {
++                    Ok(()) => tracing::info!(?style, "button prompts enabled"),
++                    Err(error) => tracing::warn!(%error, ?style, "could not enable button prompts"),
++                }
++            } else {
++                tracing::warn!(
++                    build = %hash,
++                    ?style,
++                    "button prompts are unavailable for this title build"
++                );
++            }
++        }
++        // Keyboard driving reads the player's seat at addresses of the same build.
++        victory_hle::modules::gameinput::use_seat_read(image.base(), hash.as_str() == SUPPORTED);
++    }
+     if execute {
+         let size = image.info().size_of_image as usize;
+         // SAFETY: the image stays mapped, and nothing of it has run yet.
+@@ -464,6 +508,14 @@ pub fn run(
              None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
          }
      }
@@ -505,7 +2789,7 @@ index b9af528..1053cb1 100644
      // The title's per-frame constant ring (VICTORY_TITLE_CBV_ALIGN,
      // VICTORY_TITLE_RING_PAGES; each off without it): constant buffers on
      // 256 bytes, a bigger ring.
-@@ -542,6 +550,18 @@ pub fn run(
+@@ -542,6 +594,18 @@ pub fn run(
          // hook is a function of ours of that signature that does not unwind.
          unsafe { victory_loader::queue_hook::apply_asked(image.base(), size, hook as usize) };
      }
@@ -524,7 +2808,7 @@ index b9af528..1053cb1 100644
      // The output size, ultrawide aspect-ratio patch, and (when PC FSR/DLSS is
      // not already patching the upscaler) render scale / upscaler picker
      // (VICTORY_OUTPUT, VICTORY_ULTRAWIDE, VICTORY_RENDER_SCALE,
-@@ -585,6 +605,8 @@ pub fn run(
+@@ -585,6 +649,8 @@ pub fn run(
      victory_hle::runtime::use_console_timers();
      #[cfg(feature = "diagnostics")]
      diagnostics(&image, &cfg);
@@ -533,7 +2817,7 @@ index b9af528..1053cb1 100644
      let late = LateDlls {
          host: resolver.host.clone(),
          title_dir: title_dir.to_owned(),
-@@ -608,12 +630,33 @@ pub fn run(
+@@ -608,12 +674,33 @@ pub fn run(
      Ok(())
  }
  
@@ -583,6 +2867,204 @@ index 3f7bf69..c0ac2fd 100644
      for (name, n) in ["c_total", "c_valu", "c_sop", "c_smem", "c_buffer", "c_image", "c_ds", "c_sopp", "c_other"].iter().zip(console) {
          line.push_str(&format!("\t{name}={n}"));
      }
+diff --git a/crates/victory-core/src/lib.rs b/crates/victory-core/src/lib.rs
+index e90c7eb..c41a34f 100644
+--- a/crates/victory-core/src/lib.rs
++++ b/crates/victory-core/src/lib.rs
+@@ -13,3 +13,5 @@ pub mod policy;
+ 
+ pub use config::Config;
+ pub use policy::{PolicyError, ensure_outside_repo};
++
++pub mod pad;
+diff --git a/crates/victory-core/src/pad.rs b/crates/victory-core/src/pad.rs
+new file mode 100644
+index 0000000..3b55a35
+--- /dev/null
++++ b/crates/victory-core/src/pad.rs
+@@ -0,0 +1,182 @@
++//! The keyboard's stand-in gamepad: which key drives each gamepad control.
++//!
++//! Input reads the keys through it, and anything that shows a control to
++//! the player names the key from it, so both agree. It knows nothing of
++//! readings or devices.
++
++/// The Windows virtual key of Backspace.
++pub const VK_BACK: u8 = 0x08;
++/// The Windows virtual key of Tab.
++pub const VK_TAB: u8 = 0x09;
++/// The Windows virtual key of Enter.
++pub const VK_RETURN: u8 = 0x0D;
++/// The Windows virtual key of Esc.
++pub const VK_ESCAPE: u8 = 0x1B;
++/// The Windows virtual key of the left arrow.
++pub const VK_LEFT: u8 = 0x25;
++/// The Windows virtual key of the up arrow.
++pub const VK_UP: u8 = 0x26;
++/// The Windows virtual key of the right arrow.
++pub const VK_RIGHT: u8 = 0x27;
++/// The Windows virtual key of the down arrow.
++pub const VK_DOWN: u8 = 0x28;
++
++/// Declares the gamepad's controls and the list of all of them from one
++/// list, so that the list cannot miss a control.
++macro_rules! pad_controls {
++    ($($control:ident),* $(,)?) => {
++        /// A control of a gamepad.
++        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++        pub enum PadControl {
++            $($control),*
++        }
++
++        impl PadControl {
++            /// Every control, in the order declared.
++            pub const ALL: &[Self] = &[$(Self::$control),*];
++        }
++    };
++}
++
++pad_controls!(
++    Menu,
++    View,
++    A,
++    B,
++    X,
++    Y,
++    Up,
++    Down,
++    Left,
++    Right,
++    LeftShoulder,
++    RightShoulder,
++    LeftStick,
++    RightStick,
++    LeftTrigger,
++    RightTrigger,
++    LeftStickUp,
++    LeftStickDown,
++    LeftStickLeft,
++    LeftStickRight,
++    RightStickUp,
++    RightStickDown,
++    RightStickLeft,
++    RightStickRight,
++);
++
++/// The virtual key that drives `control` on the keyboard's stand-in gamepad;
++/// README lists them.
++#[must_use]
++pub const fn fallback_key(control: PadControl) -> u8 {
++    match control {
++        PadControl::Menu => VK_ESCAPE,
++        PadControl::View => VK_TAB,
++        PadControl::A => VK_RETURN,
++        PadControl::B => VK_BACK,
++        PadControl::X => b'X',
++        PadControl::Y => b'Y',
++        PadControl::Up => VK_UP,
++        PadControl::Down => VK_DOWN,
++        PadControl::Left => VK_LEFT,
++        PadControl::Right => VK_RIGHT,
++        PadControl::LeftShoulder => b'Q',
++        PadControl::RightShoulder => b'E',
++        PadControl::LeftStick => b'F',
++        PadControl::RightStick => b'H',
++        PadControl::LeftTrigger => b'Z',
++        PadControl::RightTrigger => b'C',
++        PadControl::LeftStickUp => b'W',
++        PadControl::LeftStickDown => b'S',
++        PadControl::LeftStickLeft => b'A',
++        PadControl::LeftStickRight => b'D',
++        PadControl::RightStickUp => b'I',
++        PadControl::RightStickDown => b'K',
++        PadControl::RightStickLeft => b'J',
++        PadControl::RightStickRight => b'L',
++    }
++}
++
++/// Where the stand-in pad's letters are on the keyboard: scan code (set 1) and the letter a
++/// US layout prints there. These letters are read by their place, not by what a layout
++/// prints on them, so the same keys are under the fingers on every layout (Z/Q/S/D on
++/// AZERTY); other letters are read as the layout prints them.
++pub const LETTER_POSITIONS: [(u32, u8); 17] = [
++    (0x10, b'Q'),
++    (0x11, b'W'),
++    (0x12, b'E'),
++    (0x13, b'R'),
++    (0x15, b'Y'),
++    (0x17, b'I'),
++    (0x1E, b'A'),
++    (0x1F, b'S'),
++    (0x20, b'D'),
++    (0x21, b'F'),
++    (0x23, b'H'),
++    (0x24, b'J'),
++    (0x25, b'K'),
++    (0x26, b'L'),
++    (0x2C, b'Z'),
++    (0x2D, b'X'),
++    (0x2E, b'C'),
++];
++
++/// The scan code of the stand-in pad's letter `vk` on a US layout.
++#[must_use]
++pub fn letter_position(vk: u8) -> Option<u32> {
++    LETTER_POSITIONS.iter().find(|(_, letter)| *letter == vk).map(|&(scan, _)| scan)
++}
++
++/// The key a layout has where the US layout has `letter`, for the letters read by their
++/// place ([`LETTER_POSITIONS`]); `scan_to_vk` is the layout's scan code to virtual key
++/// (`MapVirtualKeyExW`). Any other key, or a place where the layout has no letter: `letter`.
++#[must_use]
++pub fn letter_in_layout(letter: u8, scan_to_vk: impl Fn(u32) -> u32) -> u8 {
++    match letter_position(letter).map(scan_to_vk) {
++        Some(vk @ 0x41..=0x5A) => vk as u8,
++        _ => letter,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{PadControl, fallback_key, letter_in_layout};
++
++    /// An AZERTY layout's letters at the US letters' places (A and Q, W and Z swapped;
++    /// the US M place holds a comma).
++    fn azerty(scan: u32) -> u32 {
++        match scan {
++            0x10 => u32::from(b'A'),
++            0x11 => u32::from(b'Z'),
++            0x1E => u32::from(b'Q'),
++            0x2C => u32::from(b'W'),
++            0x32 => 0xBC,
++            0x12 => u32::from(b'E'),
++            0x1F => u32::from(b'S'),
++            0x20 => u32::from(b'D'),
++            _ => 0,
++        }
++    }
++
++    #[test]
++    fn the_letters_read_by_place_are_named_as_the_layout_prints_them() {
++        let shown = |letter| letter_in_layout(letter, azerty);
++        // W/A/S/D are Z/Q/S/D on AZERTY; Q (left shoulder) is A there, Z (left trigger) W.
++        assert_eq!(b"WASDQZ".map(shown), *b"ZQSDAW");
++        // M is read as the layout prints it, so it keeps its name; so does a place with no letter.
++        assert_eq!(shown(b'M'), b'M');
++        assert_eq!(letter_in_layout(b'E', |_| 0), b'E');
++        // A US layout changes nothing.
++        let us = |scan| super::LETTER_POSITIONS.iter().find(|(s, _)| *s == scan).map_or(0, |&(_, l)| u32::from(l));
++        assert!(super::LETTER_POSITIONS.iter().all(|&(_, l)| letter_in_layout(l, us) == l));
++    }
++
++    #[test]
++    fn every_control_has_a_key_of_its_own() {
++        let mut keys: Vec<u8> = PadControl::ALL.iter().map(|&c| fallback_key(c)).collect();
++        keys.sort_unstable();
++        keys.dedup();
++
++        assert_eq!(keys.len(), 24);
++    }
++}
 diff --git a/crates/victory-dxil/src/bitcode.rs b/crates/victory-dxil/src/bitcode.rs
 index dc3f102..0773fec 100644
 --- a/crates/victory-dxil/src/bitcode.rs
@@ -684,6 +3166,1057 @@ index 705bc42..5d21078 100644
      #[test]
      fn a_join_of_one_value_and_two_equal_joins() {
          let Diamond {
+diff --git a/crates/victory-formats/src/gfx.rs b/crates/victory-formats/src/gfx.rs
+new file mode 100644
+index 0000000..e429a9f
+--- /dev/null
++++ b/crates/victory-formats/src/gfx.rs
+@@ -0,0 +1,1035 @@
++//! Scaleform GFx movies: the `GFX` container around a SWF tag stream.
++//!
++//! Reads an uncompressed movie's shapes, sprites, placements and class
++//! names, writes solid vector shapes, and builds a copy of a movie with some
++//! of its shapes replaced. It does not read compressed (`CFX`) movies, and it
++//! does not interpret scripts, fonts, bitmaps or placement matrices.
++
++use std::collections::HashMap;
++use std::ops::Range;
++
++/// Tag codes of the SWF tag stream.
++const END: u16 = 0;
++const SHOW_FRAME: u16 = 1;
++const PLACE_OBJECT: u16 = 4;
++const REMOVE_OBJECT: u16 = 5;
++const DEFINE_BUTTON: u16 = 7;
++const DEFINE_BUTTON_2: u16 = 34;
++const PLACE_OBJECT_2: u16 = 26;
++const REMOVE_OBJECT_2: u16 = 28;
++const DEFINE_SHAPE_3: u16 = 32;
++const DEFINE_SPRITE: u16 = 39;
++const PLACE_OBJECT_3: u16 = 70;
++const SYMBOL_CLASS: u16 = 76;
++
++/// A tag header's length field when the real length follows as a `u32`.
++const LONG_TAG: u16 = 0x3F;
++/// `PlaceObject2` flags: the placement changes the character at its depth,
++/// and it names a character.
++const PLACE_MOVES: u8 = 1;
++const PLACE_NAMES_CHARACTER: u8 = 2;
++/// A `PlaceObject2` flag: the placed character is a mask over deeper ones.
++const PLACE_CLIPS: u8 = 0x40;
++/// Style change flags of a shape record.
++const MOVE_TO: u32 = 0b00001;
++const FILL_STYLE_0: u32 = 0b00010;
++/// The bytes of a movie's header: `GFX`, a version and the movie's length.
++pub const HEADER_BYTES: usize = 8;
++/// The widest signed field a shape's bounds or a move can have, bits.
++const WIDEST_FIELD_BITS: u32 = 31;
++/// The widest signed delta an edge can have, bits (a 4-bit count plus 2).
++const WIDEST_EDGE_BITS: u32 = 17;
++
++/// A position in twips (a twentieth of a pixel), y down.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Point {
++    pub x: i32,
++    pub y: i32,
++}
++
++/// One edge of a contour, from where the previous one ended, in points of
++/// some kind `P` (twips for a shape).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Edge<P = Point> {
++    Line(P),
++    /// A quadratic curve.
++    Curve {
++        control: P,
++        to: P,
++    },
++}
++
++impl<P: Copy> Edge<P> {
++    /// The edge's control and end; a line's control is its end.
++    pub fn points(self) -> [P; 2] {
++        match self {
++            Self::Line(to) => [to, to],
++            Self::Curve { control, to } => [control, to],
++        }
++    }
++
++    /// The same edge with every point moved by `place`.
++    pub fn map<Q>(self, place: impl Fn(P) -> Q) -> Edge<Q> {
++        match self {
++            Self::Line(to) => Edge::Line(place(to)),
++            Self::Curve { control, to } => Edge::Curve {
++                control: place(control),
++                to: place(to),
++            },
++        }
++    }
++}
++
++/// One closed outline, in points of some kind `P` (twips for a shape).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Contour<P = Point> {
++    pub start: P,
++    pub edges: Vec<Edge<P>>,
++}
++
++impl<P: Copy> Contour<P> {
++    /// Its start, then each edge's control and end.
++    pub fn points(&self) -> impl Iterator<Item = P> + '_ {
++        std::iter::once(self.start).chain(self.edges.iter().flat_map(|edge| edge.points()))
++    }
++
++    /// The same outline with every point moved by `place`.
++    pub fn map<Q>(&self, place: impl Fn(P) -> Q) -> Contour<Q> {
++        Contour {
++            start: place(self.start),
++            edges: self.edges.iter().map(|edge| edge.map(&place)).collect(),
++        }
++    }
++
++    /// Whether its last edge ends where it starts.
++    fn closed(&self) -> bool
++    where
++        P: PartialEq,
++    {
++        self.edges
++            .last()
++            .is_some_and(|edge| edge.points()[1] == self.start)
++    }
++}
++
++/// The body of a `DefineShape3` tag, made by [`shape`]. It carries the id
++/// of the shape it defines.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ShapeBody {
++    id: u16,
++    bytes: Vec<u8>,
++}
++
++/// What one placement tag does at its depth.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Change {
++    /// A character placed at a free depth.
++    Place(u16),
++    /// A character placed at a free depth as a mask over deeper ones.
++    Mask(u16),
++    /// The character at the depth replaced by this one.
++    Replace(u16),
++    /// The character at the depth moved or recoloured.
++    Modify,
++    /// The character at the depth removed.
++    Remove,
++    /// A placement this module does not read (`PlaceObject3`).
++    Unread,
++}
++
++/// A depth of a timeline: deeper characters are drawn first.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct Depth(pub u16);
++
++/// One placement tag of a timeline.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Placement {
++    /// The frame it is in, counted from 0.
++    pub frame: u16,
++    pub depth: Depth,
++    pub change: Change,
++}
++
++/// A sprite and its own timeline.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Sprite {
++    pub id: u16,
++    pub placements: Vec<Placement>,
++}
++
++/// One tag of a tag stream: its code, where its header starts and its body.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Tag {
++    code: u16,
++    start: usize,
++    body: Range<usize>,
++}
++
++fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
++    Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
++}
++
++fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
++    Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
++}
++
++/// The tags in `range` of `bytes`, up to and including the first end tag.
++/// `None` when a tag runs past the range.
++fn tags(bytes: &[u8], range: Range<usize>) -> Option<Vec<Tag>> {
++    let mut found = Vec::new();
++    let mut at = range.start;
++    while at < range.end {
++        let head = u16_at(bytes, at)?;
++        let code = head >> 6;
++        let (body, len) = match head & LONG_TAG {
++            LONG_TAG => (
++                at.checked_add(6)?,
++                usize::try_from(u32_at(bytes, at.checked_add(2)?)?).ok()?,
++            ),
++            short => (at.checked_add(2)?, usize::from(short)),
++        };
++        let end = body.checked_add(len).filter(|&end| end <= range.end)?;
++        found.push(Tag {
++            code,
++            start: at,
++            body: body..end,
++        });
++        if code == END {
++            break;
++        }
++        at = end;
++    }
++    Some(found)
++}
++
++/// The placements among `tags` of `bytes`, frame by frame. `None` when a
++/// placement's body is too short for its fields.
++fn placements(bytes: &[u8], tags: &[Tag]) -> Option<Vec<Placement>> {
++    let mut found = Vec::new();
++    let mut frame = 0u16;
++    for tag in tags {
++        let body = bytes.get(tag.body.clone())?;
++        let (depth, change) = match tag.code {
++            SHOW_FRAME => {
++                frame = frame.saturating_add(1);
++                continue;
++            }
++            // A character, then a depth.
++            PLACE_OBJECT => (u16_at(body, 2)?, Change::Place(u16_at(body, 0)?)),
++            // Flags, a depth, then the character when the flags name one.
++            PLACE_OBJECT_2 => {
++                let flags = *body.first()?;
++                let moves = flags & PLACE_MOVES != 0;
++                let change = match (moves, flags & PLACE_NAMES_CHARACTER != 0) {
++                    (false, true) if flags & PLACE_CLIPS != 0 => Change::Mask(u16_at(body, 3)?),
++                    (false, true) => Change::Place(u16_at(body, 3)?),
++                    (true, true) => Change::Replace(u16_at(body, 3)?),
++                    (_, false) => Change::Modify,
++                };
++                (u16_at(body, 1)?, change)
++            }
++            // Two bytes of flags, then a depth.
++            PLACE_OBJECT_3 => (u16_at(body, 2)?, Change::Unread),
++            // A character, then a depth; or the depth alone.
++            REMOVE_OBJECT => (u16_at(body, 2)?, Change::Remove),
++            REMOVE_OBJECT_2 => (u16_at(body, 0)?, Change::Remove),
++            _ => continue,
++        };
++        found.push(Placement {
++            frame,
++            depth: Depth(depth),
++            change,
++        });
++    }
++    Some(found)
++}
++
++/// Whether `header` starts an uncompressed movie `len` bytes long.
++#[must_use]
++pub fn names_movie(header: &[u8; HEADER_BYTES], len: usize) -> bool {
++    let [b'G', b'F', b'X', _, length @ ..] = *header else {
++        return false;
++    };
++    usize::try_from(u32::from_le_bytes(length)).is_ok_and(|length| length == len)
++}
++
++/// An uncompressed movie with its top-level tags listed.
++pub struct Movie<'a> {
++    bytes: &'a [u8],
++    /// Where the first tag starts, after the header.
++    first: usize,
++    tags: Vec<Tag>,
++    /// How many `DefineShape3` tags define each shape id.
++    shape_counts: HashMap<u16, usize>,
++}
++
++impl<'a> Movie<'a> {
++    /// Lists the tags of `bytes`. `None` when they are not an uncompressed
++    /// movie, the length in the header is not theirs, or a tag runs past
++    /// the end.
++    #[must_use]
++    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
++        if !names_movie(bytes.first_chunk()?, bytes.len()) {
++            return None;
++        }
++        // The frame rectangle: a 5-bit field width, then four fields; the
++        // frame rate and the frame count follow it.
++        let field_bits = usize::from(bytes.get(8)? >> 3);
++        let first = 8 + (5 + 4 * field_bits).div_ceil(8) + 4;
++        let tags = tags(bytes, first..bytes.len())?;
++        let mut shape_counts = HashMap::new();
++        let shapes = tags.iter().filter(|tag| tag.code == DEFINE_SHAPE_3);
++        for id in shapes.filter_map(|tag| u16_at(bytes.get(tag.body.clone())?, 0)) {
++            *shape_counts.entry(id).or_insert(0) += 1;
++        }
++        Some(Self {
++            bytes,
++            first,
++            tags,
++            shape_counts,
++        })
++    }
++
++    fn bodies(&self, code: u16) -> impl Iterator<Item = &'a [u8]> {
++        let bytes = self.bytes;
++        self.tags
++            .iter()
++            .filter(move |tag| tag.code == code)
++            .filter_map(move |tag| bytes.get(tag.body.clone()))
++    }
++
++    /// How many `DefineShape3` tags define each shape id.
++    #[must_use]
++    pub fn shape_counts(&self) -> &HashMap<u16, usize> {
++        &self.shape_counts
++    }
++
++    /// The bounds and the first fill of the shape `id`, when one
++    /// `DefineShape3` defines it and its fields can be read.
++    #[must_use]
++    pub fn shape_look(&self, id: u16) -> Option<ShapeLook> {
++        if self.shape_counts.get(&id) != Some(&1) {
++            return None;
++        }
++        let body = self
++            .bodies(DEFINE_SHAPE_3)
++            .find(|body| u16_at(body, 0) == Some(id))?;
++        look(body.get(2..)?)
++    }
++
++    /// Whether the movie defines buttons, whose records place characters
++    /// this module does not read.
++    #[must_use]
++    pub fn defines_buttons(&self) -> bool {
++        self.tags
++            .iter()
++            .any(|tag| matches!(tag.code, DEFINE_BUTTON | DEFINE_BUTTON_2))
++    }
++
++    /// The placements of the movie's own timeline. `None` when one is too
++    /// short for its fields.
++    #[must_use]
++    pub fn timeline(&self) -> Option<Vec<Placement>> {
++        placements(self.bytes, &self.tags)
++    }
++
++    /// The movie's sprites: an id, a frame count, then tags of their own.
++    /// `None` when a sprite's tags run past its body or a placement is too
++    /// short.
++    #[must_use]
++    pub fn sprites(&self) -> Option<Vec<Sprite>> {
++        self.bodies(DEFINE_SPRITE)
++            .map(|body| {
++                let own = tags(body, 4..body.len())?;
++                Some(Sprite {
++                    id: u16_at(body, 0)?,
++                    placements: placements(body, &own)?,
++                })
++            })
++            .collect()
++    }
++
++    /// The class name the movie gives each character it exports, without
++    /// its NUL: a count, then a character id and a name each. `None` when a
++    /// table is cut short.
++    #[must_use]
++    pub fn classes(&self) -> Option<Vec<(u16, &'a [u8])>> {
++        let mut found = Vec::new();
++        for body in self.bodies(SYMBOL_CLASS) {
++            let mut rest = body.get(2..)?;
++            for _ in 0..u16_at(body, 0)? {
++                let id = u16_at(rest, 0)?;
++                let named = rest.get(2..)?;
++                let end = named.iter().position(|&byte| byte == 0)?;
++                found.push((id, named.get(..end)?));
++                rest = named.get(end + 1..)?;
++            }
++        }
++        Some(found)
++    }
++
++    /// A copy of the movie in which each body replaces the shape it names,
++    /// and every other tag is as it was. `None` when two bodies name one
++    /// shape, or a body names no `DefineShape3` or more than one.
++    #[must_use]
++    pub fn replace_shapes(&self, bodies: &[ShapeBody]) -> Option<Vec<u8>> {
++        let counts = &self.shape_counts;
++        let mut by_id = HashMap::with_capacity(bodies.len());
++        for body in bodies {
++            if counts.get(&body.id) != Some(&1) || by_id.insert(body.id, body).is_some() {
++                return None;
++            }
++        }
++        let mut out = Vec::with_capacity(self.bytes.len());
++        out.extend(self.bytes.get(..self.first)?);
++        for tag in &self.tags {
++            let id = (tag.code == DEFINE_SHAPE_3)
++                .then(|| u16_at(self.bytes.get(tag.body.clone())?, 0))
++                .flatten();
++            match id.and_then(|id| by_id.get(&id)) {
++                Some(body) => {
++                    out.extend(((DEFINE_SHAPE_3 << 6) | LONG_TAG).to_le_bytes());
++                    out.extend(u32::try_from(body.bytes.len()).ok()?.to_le_bytes());
++                    out.extend(&body.bytes);
++                }
++                None => out.extend(self.bytes.get(tag.start..tag.body.end)?),
++            }
++        }
++        let len = u32::try_from(out.len()).ok()?.to_le_bytes();
++        out.get_mut(4..8)?.copy_from_slice(&len);
++        Some(out)
++    }
++}
++
++/// A defined shape seen from outside: its bounds in twips, and the colour
++/// of its first fill style when that fill is solid.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ShapeLook {
++    /// The left and top edges.
++    pub low: Point,
++    /// The right and bottom edges.
++    pub high: Point,
++    pub rgba: Option<[u8; 4]>,
++}
++
++/// A shape's look from the bytes after its id: the bounds (a 5-bit field
++/// width, then x min, x max, y min, y max), then the fill styles (a count,
++/// `0xFF` and a `u16` for a long one; a solid one is a type 0 and RGBA).
++fn look(bytes: &[u8]) -> Option<ShapeLook> {
++    let width = u32::from(*bytes.first()? >> 3);
++    let field = |index: u32| -> Option<i32> {
++        let start = 5 + index * width;
++        let mut value = 0u32;
++        for bit in start..start + width {
++            let byte = *bytes.get(usize::try_from(bit / 8).ok()?)?;
++            value = (value << 1) | u32::from((byte >> (7 - bit % 8)) & 1);
++        }
++        // Sign-extended from the field's top bit; a field of no bits is 0.
++        let unused = 32 - width.max(1);
++        Some((value << unused).cast_signed() >> unused)
++    };
++    let [left, right, top, bottom] = [field(0)?, field(1)?, field(2)?, field(3)?];
++    let mut at = usize::try_from((5 + 4 * width).div_ceil(8)).ok()?;
++    let count = match *bytes.get(at)? {
++        0xFF => {
++            at += 2;
++            u16_at(bytes, at - 1)?
++        }
++        short => u16::from(short),
++    };
++    let rgba = match (count, bytes.get(at + 1)) {
++        (1.., Some(0)) => Some(*bytes.get(at + 2..)?.first_chunk()?),
++        _ => None,
++    };
++    Some(ShapeLook {
++        low: Point { x: left, y: top },
++        high: Point {
++            x: right,
++            y: bottom,
++        },
++        rgba,
++    })
++}
++
++/// Bits written most significant first.
++struct Bits {
++    bytes: Vec<u8>,
++    /// Bits still free in the last byte.
++    free: u32,
++}
++
++impl Bits {
++    fn put(&mut self, value: u32, count: u32) {
++        for bit in (0..count).rev() {
++            if self.free == 0 {
++                self.bytes.push(0);
++                self.free = 8;
++            }
++            self.free -= 1;
++            if let Some(last) = self.bytes.last_mut() {
++                *last |= u8::from((value >> bit) & 1 == 1) << self.free;
++            }
++        }
++    }
++
++    fn signed(&mut self, value: i32, count: u32) {
++        self.put(value.cast_unsigned(), count);
++    }
++}
++
++/// The bits a signed field needs to hold every value.
++fn field_bits(values: &[i32]) -> u32 {
++    values
++        .iter()
++        .map(|&value| 33 - (value ^ (value >> 31)).leading_zeros())
++        .max()
++        .unwrap_or(1)
++}
++
++fn delta(from: Point, to: Point) -> Option<[i32; 2]> {
++    Some([to.x.checked_sub(from.x)?, to.y.checked_sub(from.y)?])
++}
++
++/// A `DefineShape3` body: `contours` filled with one solid colour, holes
++/// running the other way to the outer contours. Every edge carries the
++/// colour as fill style 0. `None` when a contour does not end where it
++/// starts, or a coordinate does not fit the record's fields.
++#[must_use]
++pub fn shape(id: u16, rgba: [u8; 4], contours: &[Contour]) -> Option<ShapeBody> {
++    if !contours.iter().all(Contour::closed) {
++        return None;
++    }
++    let points = || contours.iter().flat_map(Contour::points);
++    let bounds = [
++        points().map(|p| p.x).min().unwrap_or(0),
++        points().map(|p| p.x).max().unwrap_or(0),
++        points().map(|p| p.y).min().unwrap_or(0),
++        points().map(|p| p.y).max().unwrap_or(0),
++    ];
++    let mut bits = Bits {
++        bytes: id.to_le_bytes().to_vec(),
++        free: 0,
++    };
++    let count = field_bits(&bounds);
++    if count > WIDEST_FIELD_BITS {
++        return None;
++    }
++    bits.put(count, 5);
++    for value in bounds {
++        bits.signed(value, count);
++    }
++    // Byte-aligned from here: one solid fill style, no line styles, then
++    // one fill-index bit and no line-index bits.
++    bits.free = 0;
++    bits.bytes.extend([1, 0]);
++    bits.bytes.extend(rgba);
++    bits.bytes.extend([0, 0x10]);
++    for (index, contour) in contours.iter().enumerate() {
++        let first = index == 0;
++        bits.put(0, 1);
++        bits.put(
++            if first {
++                FILL_STYLE_0 | MOVE_TO
++            } else {
++                MOVE_TO
++            },
++            5,
++        );
++        let count = field_bits(&[contour.start.x, contour.start.y]);
++        bits.put(count, 5);
++        bits.signed(contour.start.x, count);
++        bits.signed(contour.start.y, count);
++        if first {
++            bits.put(1, 1);
++        }
++        let mut at = contour.start;
++        for edge in &contour.edges {
++            let (line, curve);
++            let (straight, deltas, to): (bool, &[i32], Point) = match *edge {
++                Edge::Line(to) => {
++                    line = delta(at, to)?;
++                    if line == [0, 0] {
++                        continue;
++                    }
++                    (true, &line, to)
++                }
++                Edge::Curve { control, to } => {
++                    let ([cx, cy], [x, y]) = (delta(at, control)?, delta(control, to)?);
++                    curve = [cx, cy, x, y];
++                    (false, &curve, to)
++                }
++            };
++            let count = field_bits(deltas).max(2);
++            if count > WIDEST_EDGE_BITS {
++                return None;
++            }
++            // An edge record: straight or curved, the deltas' width less
++            // two, and for a straight edge its general form (both deltas).
++            bits.put(if straight { 0b11 } else { 0b10 }, 2);
++            bits.put(count - 2, 4);
++            if straight {
++                bits.put(1, 1);
++            }
++            for &value in deltas {
++                bits.signed(value, count);
++            }
++            at = to;
++        }
++    }
++    // The end record: a non-edge record with no flags.
++    bits.put(0, 6);
++    Some(ShapeBody {
++        id,
++        bytes: bits.bytes,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use std::collections::HashMap;
++
++    use super::{
++        Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, Depth, END, Edge, Movie, PLACE_OBJECT_2,
++        PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME, SYMBOL_CLASS, ShapeBody,
++        Sprite, Tag, names_movie, shape, tags,
++    };
++
++    fn tag(code: u16, body: &[u8]) -> Vec<u8> {
++        let mut bytes = ((code << 6) | u16::try_from(body.len()).unwrap())
++            .to_le_bytes()
++            .to_vec();
++        bytes.extend(body);
++        bytes
++    }
++
++    fn long_tag(code: u16, body: &[u8]) -> Vec<u8> {
++        let mut bytes = ((code << 6) | 0x3F).to_le_bytes().to_vec();
++        bytes.extend(u32::try_from(body.len()).unwrap().to_le_bytes());
++        bytes.extend(body);
++        bytes
++    }
++
++    /// A movie: the magic, a version, the length, a frame rectangle of
++    /// 11-bit fields (7 bytes), a rate and a frame count, then the tags.
++    fn movie(tags: &[Vec<u8>]) -> Vec<u8> {
++        let mut bytes = b"GFX\x0b\0\0\0\0".to_vec();
++        bytes.extend([11 << 3, 0, 0, 0, 0, 0, 0]);
++        bytes.extend([0, 30, 1, 0]);
++        bytes.extend(tags.concat());
++        let len = u32::try_from(bytes.len()).unwrap().to_le_bytes();
++        bytes[4..8].copy_from_slice(&len);
++        bytes
++    }
++
++    fn body(id: u16, bytes: &[u8]) -> ShapeBody {
++        ShapeBody {
++            id,
++            bytes: bytes.to_vec(),
++        }
++    }
++
++    fn point(x: i32, y: i32) -> Point {
++        Point { x, y }
++    }
++
++    fn lines(start: Point, to: &[Point]) -> Contour {
++        Contour {
++            start,
++            edges: to.iter().map(|&to| Edge::Line(to)).collect(),
++        }
++    }
++
++    /// The flags of each style change record of a written shape, decoded
++    /// apart from the writer: after the id, the bounds (`bounds_bytes` of
++    /// them) and 8 bytes of styles, records of one fill bit and no line
++    /// bits.
++    fn record_flags(body: &ShapeBody, bounds_bytes: usize) -> Vec<u32> {
++        let bytes = &body.bytes;
++        let mut at = (2 + bounds_bytes + 8) * 8;
++        let mut take = |count: usize| {
++            let mut value = 0;
++            for _ in 0..count {
++                value = (value << 1) | u32::from(bytes[at / 8] >> (7 - at % 8) & 1);
++                at += 1;
++            }
++            value
++        };
++        let mut found = Vec::new();
++        loop {
++            if take(1) == 0 {
++                let flags = take(5);
++                if flags == 0 {
++                    return found;
++                }
++                found.push(flags);
++                if flags & 1 != 0 {
++                    let width = take(5) as usize;
++                    take(2 * width);
++                }
++                take(usize::from(flags & 2 != 0) + usize::from(flags & 4 != 0));
++            } else if take(1) == 1 {
++                let width = take(4) as usize + 2;
++                let both = take(1) == 1;
++                take(if both { 2 * width } else { 1 + width });
++            } else {
++                let width = take(4) as usize + 2;
++                take(4 * width);
++            }
++        }
++    }
++
++    #[test]
++    fn tags_with_short_and_long_headers_are_listed_up_to_the_end_tag() {
++        let movie = movie(&[
++            tag(DEFINE_SPRITE, &[1, 2, 3, 4]),
++            long_tag(DEFINE_SHAPE_3, &[4, 5]),
++            tag(END, &[]),
++            tag(DEFINE_SPRITE, &[9]),
++        ]);
++
++        let parsed = Movie::parse(&movie).unwrap();
++
++        // The first tag starts after 8 header bytes, 7 of the rectangle and 4
++        // of the rate and the frame count.
++        assert_eq!(parsed.first, 19);
++        assert_eq!(
++            parsed.tags,
++            [
++                Tag {
++                    code: DEFINE_SPRITE,
++                    start: 19,
++                    body: 21..25
++                },
++                Tag {
++                    code: DEFINE_SHAPE_3,
++                    start: 25,
++                    body: 31..33
++                },
++                Tag {
++                    code: END,
++                    start: 33,
++                    body: 35..35
++                },
++            ]
++        );
++    }
++
++    #[test]
++    fn a_tag_past_its_range_is_refused() {
++        let bytes = tag(DEFINE_SPRITE, &[1, 2, 3]);
++
++        assert_eq!(tags(&bytes, 0..4), None);
++        assert_eq!(tags(&bytes, 0..1), None);
++        let huge = [0xFF, 0x09, 0xFF, 0xFF, 0xFF, 0xFF];
++        assert_eq!(tags(&huge, 0..huge.len()), None);
++    }
++
++    #[test]
++    fn bytes_that_are_no_movie_are_not_parsed() {
++        let good = movie(&[tag(END, &[])]);
++        let mut compressed = good.clone();
++        compressed[..3].copy_from_slice(b"CFX");
++        let mut wrong_length = good.clone();
++        wrong_length[4] += 1;
++
++        assert!(Movie::parse(&good).is_some());
++        assert!(Movie::parse(&compressed).is_none());
++        assert!(Movie::parse(&wrong_length).is_none());
++        assert!(Movie::parse(b"GFX").is_none());
++        assert!(Movie::parse(&[]).is_none());
++    }
++
++    #[test]
++    fn replacing_a_shape_keeps_every_other_tag_and_fixes_the_length() {
++        let sprite = tag(DEFINE_SPRITE, &[1, 0, 1, 0]);
++        let kept = tag(DEFINE_SHAPE_3, &[8, 0, 0xAA]);
++        let original = movie(&[
++            sprite.clone(),
++            tag(DEFINE_SHAPE_3, &[7, 0, 0xAA]),
++            kept.clone(),
++            tag(END, &[]),
++        ]);
++        let new = [7, 0, 1, 2, 3, 4, 5];
++
++        let replaced = Movie::parse(&original)
++            .unwrap()
++            .replace_shapes(&[body(7, &new)])
++            .unwrap();
++
++        let expected = movie(&[sprite, long_tag(DEFINE_SHAPE_3, &new), kept, tag(END, &[])]);
++        assert_eq!(replaced, expected);
++    }
++
++    #[test]
++    fn a_body_that_names_no_shape_once_is_refused() {
++        let twice = movie(&[
++            tag(DEFINE_SHAPE_3, &[7, 0]),
++            tag(DEFINE_SHAPE_3, &[7, 0]),
++            tag(END, &[]),
++        ]);
++        let once = movie(&[tag(DEFINE_SHAPE_3, &[7, 0]), tag(END, &[])]);
++
++        let twice = Movie::parse(&twice).unwrap();
++        let once = Movie::parse(&once).unwrap();
++
++        assert_eq!(twice.shape_counts(), &HashMap::from([(7, 2)]));
++        assert_eq!(twice.replace_shapes(&[body(7, &[7, 0])]), None);
++        assert_eq!(once.replace_shapes(&[body(8, &[8, 0])]), None);
++        assert_eq!(
++            once.replace_shapes(&[body(7, &[7, 0, 1]), body(7, &[7, 0, 2])]),
++            None
++        );
++    }
++
++    #[test]
++    fn a_shape_gives_its_bounds_and_solid_colour() {
++        let point = |x, y| Point { x, y };
++        let outline = Contour {
++            start: point(-40, 10),
++            edges: [point(300, 10), point(300, 700), point(-40, 10)]
++                .map(Edge::Line)
++                .to_vec(),
++        };
++        let written = shape(7, [1, 2, 3, 4], &[outline]).unwrap();
++        // A gradient fill (type 0x10) has no one colour; a long count is
++        // read past.
++        let gradient = [&[8, 0, 0x08, 0][..], &[0xFF, 1, 0, 0x10]].concat();
++        let long = [&[9, 0, 0x08, 0][..], &[0xFF, 1, 0, 0, 9, 8, 7, 6]].concat();
++        let movie = movie(&[
++            long_tag(DEFINE_SHAPE_3, &written.bytes),
++            tag(DEFINE_SHAPE_3, &gradient),
++            tag(DEFINE_SHAPE_3, &long),
++            tag(END, &[]),
++        ]);
++
++        let parsed = Movie::parse(&movie).unwrap();
++
++        let look = parsed.shape_look(7).unwrap();
++        assert_eq!((look.low, look.high), (point(-40, 10), point(300, 700)));
++        assert_eq!(look.rgba, Some([1, 2, 3, 4]));
++        assert_eq!(parsed.shape_look(8).unwrap().rgba, None);
++        assert_eq!(parsed.shape_look(9).unwrap().rgba, Some([9, 8, 7, 6]));
++        assert_eq!(parsed.shape_look(10), None);
++    }
++
++    #[test]
++    fn a_shape_tag_too_short_for_an_id_names_no_shape() {
++        // The empty shape's id would otherwise be read from the next tag's
++        // header, which reads as 7.
++        let movie = movie(&[tag(DEFINE_SHAPE_3, &[]), tag(END, &[0; 7])]);
++
++        let parsed = Movie::parse(&movie).unwrap();
++
++        assert!(parsed.shape_counts().is_empty());
++        assert_eq!(parsed.replace_shapes(&[body(7, &[7, 0])]), None);
++    }
++
++    #[test]
++    fn a_sprite_lists_what_each_placement_does_frame_by_frame() {
++        let own = [
++            // Places character 0x0102 at depth 1, with a matrix.
++            tag(PLACE_OBJECT_2, &[0b110, 1, 0, 2, 1, 0]),
++            // Replaces the character at depth 1 with 0x0003.
++            tag(PLACE_OBJECT_2, &[0b011, 1, 0, 3, 0]),
++            // Places character 9 at depth 2 as a mask.
++            tag(PLACE_OBJECT_2, &[0x46, 2, 0, 9, 0]),
++            tag(SHOW_FRAME, &[]),
++            // Moves the character at depth 1.
++            tag(PLACE_OBJECT_2, &[0b101, 1, 0, 0]),
++            tag(REMOVE_OBJECT_2, &[1, 0]),
++            tag(PLACE_OBJECT_3, &[0, 0, 4, 0]),
++            tag(END, &[]),
++        ]
++        .concat();
++        let sprite = [&[5, 0, 2, 0][..], &own].concat();
++        let movie = movie(&[tag(DEFINE_SPRITE, &sprite), tag(END, &[])]);
++
++        let sprites = Movie::parse(&movie).unwrap().sprites();
++
++        let at = |frame, depth, change| Placement {
++            frame,
++            depth: Depth(depth),
++            change,
++        };
++        assert_eq!(
++            sprites,
++            Some(vec![Sprite {
++                id: 5,
++                placements: vec![
++                    at(0, 1, Change::Place(0x0102)),
++                    at(0, 1, Change::Replace(3)),
++                    at(0, 2, Change::Mask(9)),
++                    at(1, 1, Change::Modify),
++                    at(1, 1, Change::Remove),
++                    at(1, 4, Change::Unread),
++                ],
++            }])
++        );
++    }
++
++    #[test]
++    fn a_placement_too_short_for_its_fields_is_refused() {
++        // Names a character, but its body ends after the depth.
++        let own = [tag(PLACE_OBJECT_2, &[0b10, 1, 0]), tag(END, &[])].concat();
++        let sprite = [&[5, 0, 1, 0][..], &own].concat();
++        let movie = movie(&[
++            tag(DEFINE_SPRITE, &sprite),
++            tag(PLACE_OBJECT_2, &[0b10, 1]),
++            tag(END, &[]),
++        ]);
++
++        let parsed = Movie::parse(&movie).unwrap();
++
++        assert_eq!(parsed.sprites(), None);
++        assert_eq!(parsed.timeline(), None);
++    }
++
++    #[test]
++    fn classes_are_read_name_by_name_and_a_cut_table_is_refused() {
++        let table = [&[2, 0, 5, 0][..], b"first\0", &[6, 0], b"second\0"].concat();
++        let good = movie(&[tag(SYMBOL_CLASS, &table), tag(END, &[])]);
++        let cut = movie(&[tag(SYMBOL_CLASS, &table[..table.len() - 1]), tag(END, &[])]);
++
++        assert_eq!(
++            Movie::parse(&good).unwrap().classes(),
++            Some(vec![(5, &b"first"[..]), (6, &b"second"[..])])
++        );
++        assert_eq!(Movie::parse(&cut).unwrap().classes(), None);
++    }
++
++    #[test]
++    fn a_clockwise_triangle_is_filled_with_style_zero() {
++        let triangle = lines(point(0, 0), &[point(20, 0), point(0, 20), point(0, 0)]);
++
++        let body = shape(7, [0xFF; 4], &[triangle]).unwrap();
++
++        assert_eq!(body.id, 7);
++        assert_eq!(
++            body.bytes,
++            [
++                0x07, 0x00, // the id
++                0x30, 0x0A, 0x00, 0xA0, // bounds 0..20 by 0..20 in 6-bit fields
++                0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
++                0x10, // one solid fill, one fill bit
++                0x0C, 0x27, 0x4A, 0x80, 0x69, 0xB1, 0x4D, 0x20, 0x58,
++                0x00, // move, three lines, end
++            ]
++        );
++    }
++
++    #[test]
++    fn a_curve_is_written_as_a_control_and_an_anchor_delta() {
++        let leaf = Contour {
++            start: point(10, 10),
++            edges: vec![
++                Edge::Curve {
++                    control: point(30, 10),
++                    to: point(30, 30),
++                },
++                Edge::Line(point(10, 10)),
++            ],
++        };
++
++        let body = shape(1, [0, 0, 0, 0xFF], &[leaf]).unwrap();
++
++        assert_eq!(
++            body.bytes,
++            [
++                0x01, 0x00, // the id
++                0x31, 0x4F, 0x14, 0xF0, // bounds 10..30 by 10..30 in 6-bit fields
++                0x01, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00,
++                0x10, // one solid fill, one fill bit
++                0x0C, 0xAA, 0x56, 0x45, 0x00, 0x01, 0x4D, 0x36, 0x58,
++                0x00, // move, a curve, a line, end
++            ]
++        );
++    }
++
++    #[test]
++    fn only_the_first_contour_sets_the_fill_and_every_contour_moves() {
++        let triangle = lines(point(0, 0), &[point(0, 20), point(20, 0), point(0, 0)]);
++        let outer = lines(
++            point(0, 0),
++            &[point(0, 40), point(40, 40), point(40, 0), point(0, 0)],
++        );
++        let hole = lines(
++            point(10, 10),
++            &[point(30, 10), point(30, 30), point(10, 30), point(10, 10)],
++        );
++
++        let triangle = shape(1, [0; 4], &[triangle]).unwrap();
++        let ring = shape(2, [0; 4], &[hole, outer]).unwrap();
++
++        // Bounds of 6-bit fields take 4 bytes, of 7-bit fields 5.
++        assert_eq!(record_flags(&triangle, 4), [0b00011]);
++        assert_eq!(record_flags(&ring, 5), [0b00011, 0b00001]);
++    }
++
++    #[test]
++    fn a_movie_with_a_button_says_so() {
++        let plain = movie(&[tag(END, &[])]);
++        let with_button = movie(&[tag(34, &[1, 0, 0, 0, 0, 0]), tag(END, &[])]);
++
++        assert!(!Movie::parse(&plain).unwrap().defines_buttons());
++        assert!(Movie::parse(&with_button).unwrap().defines_buttons());
++    }
++
++    #[test]
++    fn an_outline_moves_into_other_points() {
++        let contour = lines(point(1, 2), &[point(3, 4), point(1, 2)]);
++
++        let moved = contour.map(|p| [f64::from(p.x) / 2.0, f64::from(p.y)]);
++
++        assert_eq!(moved.start, [0.5, 2.0]);
++        assert_eq!(
++            moved.edges,
++            [Edge::Line([1.5, 4.0]), Edge::Line([0.5, 2.0])]
++        );
++        assert_eq!(
++            moved.points().collect::<Vec<_>>(),
++            [[0.5, 2.0], [1.5, 4.0], [1.5, 4.0], [0.5, 2.0], [0.5, 2.0]]
++        );
++    }
++
++    #[test]
++    fn a_shape_without_contours_is_empty() {
++        let body = shape(0x0102, [0, 0, 0, 0xFF], &[]).unwrap();
++
++        assert_eq!(
++            body.bytes,
++            [
++                0x02, 0x01, 0x08, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x10, 0x00
++            ]
++        );
++    }
++
++    #[test]
++    fn an_edge_too_long_for_its_record_is_refused() {
++        let long = lines(point(0, 0), &[point(1 << 16, 0), point(0, 0)]);
++        let far = lines(
++            point(i32::MAX, 0),
++            &[point(i32::MIN, 0), point(i32::MAX, 0)],
++        );
++
++        assert_eq!(shape(1, [0; 4], &[long]), None);
++        assert_eq!(shape(1, [0; 4], &[far]), None);
++    }
++
++    #[test]
++    fn a_contour_that_does_not_end_where_it_starts_is_refused() {
++        let open = lines(point(0, 0), &[point(20, 0), point(0, 20)]);
++        let empty = lines(point(0, 0), &[]);
++
++        assert_eq!(shape(1, [0; 4], &[open]), None);
++        assert_eq!(shape(1, [0; 4], &[empty]), None);
++    }
++
++    #[test]
++    fn a_header_names_a_movie_of_its_own_length() {
++        let header = *b"GFX\x0b\x20\0\0\0";
++
++        assert!(names_movie(&header, 32));
++        assert!(!names_movie(&header, 31));
++        assert!(!names_movie(b"CFX\x0b\x20\0\0\0", 32));
++    }
++}
+diff --git a/crates/victory-formats/src/lib.rs b/crates/victory-formats/src/lib.rs
+index f364177..941226b 100644
+--- a/crates/victory-formats/src/lib.rs
++++ b/crates/victory-formats/src/lib.rs
+@@ -8,3 +8,5 @@
+ pub mod bcpack;
+ pub mod texture;
+ pub mod xma;
++
++pub mod gfx;
 diff --git a/crates/victory-gpu/src/ab.rs b/crates/victory-gpu/src/ab.rs
 index fba2dfc..8f7df37 100644
 --- a/crates/victory-gpu/src/ab.rs
@@ -2305,27 +5838,85 @@ index c5c3d3b..3bd8eaa 100644
          }
          let check = check_on();
 diff --git a/crates/victory-gpu/src/host/present.rs b/crates/victory-gpu/src/host/present.rs
-index 75eabf9..1c345d1 100644
+index 75eabf9..834dea2 100644
 --- a/crates/victory-gpu/src/host/present.rs
 +++ b/crates/victory-gpu/src/host/present.rs
-@@ -124,8 +124,6 @@ pub(super) struct Meter {
+@@ -124,8 +124,27 @@ pub(super) struct Meter {
      pub(super) copy_stats_frames: u64,
      pub(super) drawn: u64,
      pub(super) logged: std::time::Instant,
 -    /// The caption the window had, once read.
 -    pub(super) caption: Option<Vec<u16>>,
++    /// The last present counted, and the intervals since the line of every 5 s.
++    last: std::time::Instant,
++    hitches: Hitches,
++}
++
++/// Present intervals: the longest (ms), and how many were over 50 and over
++/// 100 ms. Counted at every present, overlay shown or not (the overlay's p99
++/// is kept only while it shows, `panel.rs`); logged on the frame-rate line
++/// of every 5 s, for all the frames since the one before.
++#[derive(Clone, Copy, Default)]
++struct Hitches {
++    worst_ms: f64,
++    over: [u32; 2],
++}
++
++impl Hitches {
++    fn add(&mut self, ms: f64) {
++        self.worst_ms = self.worst_ms.max(ms);
++        self.over[0] += u32::from(ms > 50.0);
++        self.over[1] += u32::from(ms > 100.0);
++    }
  }
  
  impl Meter {
-@@ -139,7 +137,6 @@ impl Meter {
+@@ -139,7 +158,8 @@ impl Meter {
              copy_stats_frames: 0,
              drawn: crate::draw::drawn(),
              logged: now,
 -            caption: None,
++            last: now,
++            hitches: Hitches::default(),
          }
      }
  
-@@ -513,18 +510,8 @@ impl Meter {
+@@ -173,7 +193,11 @@ impl Meter {
+         {
+             self.copy_stats_frames += 1;
+         }
+-        let elapsed = self.since.elapsed();
++        // One clock read a present, as before: the interval and the second.
++        let now = std::time::Instant::now();
++        self.hitches.add((now - self.last).as_secs_f64() * 1000.0);
++        self.last = now;
++        let elapsed = now - self.since;
+         if elapsed < std::time::Duration::from_secs(1) {
+             return;
+         }
+@@ -189,8 +213,10 @@ impl Meter {
+         // 3 ms each second there (run ask-1), and 30 ms each 5 s (lane2-0).
+         // Their counters are taken there, a moment after the frames counted.
+         let five = self.logged.elapsed() >= std::time::Duration::from_secs(5);
++        let mut hitches = Hitches::default();
+         if five {
+             self.logged = std::time::Instant::now();
++            hitches = std::mem::take(&mut self.hitches);
+         }
+         let stats = victory_core::logging::stats_enabled();
+         // SAFETY: plain foreground window query on the presenting thread.
+@@ -226,8 +252,9 @@ impl Meter {
+                         let _ = write!(pipe_note, ", {indirect:.0} indirect_dropped");
+                     }
+                 }
++                let Hitches { worst_ms, over: [over50, over100] } = hitches;
+                 tracing::info!(
+-                    "{fps:.1} fps | {ms:.1}ms (prep {cpu:.1}ms, gpu {gpu:.1}ms, present {present_ms:.1}ms, idle {idle_ms:.1}ms, thin {thin_ms:.1}ms, readback {back_ms:.1}ms) | focused={focused} | draws={draws:.0}{pipe_note}"
++                    "{fps:.1} fps | {ms:.1}ms (prep {cpu:.1}ms, gpu {gpu:.1}ms, present {present_ms:.1}ms, idle {idle_ms:.1}ms, thin {thin_ms:.1}ms, readback {back_ms:.1}ms) | focused={focused} | draws={draws:.0}{pipe_note} | worst={worst_ms:.1}ms, over50={over50}, over100={over100}"
+                 );
+             }
+             if !stats {
+@@ -513,18 +540,8 @@ impl Meter {
                      }
                  }
          });
@@ -2346,6 +5937,26 @@ index 75eabf9..1c345d1 100644
          // Setting the text waits for the window's thread (a title thread,
          // which may not pump for a while), so a thread of ours does it and
          // presenting never waits; it takes the newest text when free.
+@@ -1183,9 +1200,18 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
+ 
+ #[cfg(test)]
+ mod present_status_tests {
+-    use super::{HWND, Meter};
++    use super::{HWND, Hitches, Meter};
+     use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, E_FAIL, S_OK};
+ 
++    #[test]
++    fn hitches_keep_the_worst_interval_and_count_those_over_50_and_100_ms() {
++        let mut h = Hitches::default();
++        for ms in [33.0, 50.0, 50.1, 100.0, 180.5] {
++            h.add(ms);
++        }
++        assert_eq!((h.worst_ms, h.over), (180.5, [3, 1]));
++    }
++
+     #[test]
+     fn the_meter_counts_successful_presents_across_a_failure() {
+         let mut meter = Meter::new();
 diff --git a/crates/victory-gpu/src/host/rec.rs b/crates/victory-gpu/src/host/rec.rs
 index b4f7a96..2828d7b 100644
 --- a/crates/victory-gpu/src/host/rec.rs
@@ -8237,10 +11848,18 @@ index 0000000..69aa8c6
 +    }
 +}
 diff --git a/crates/victory-hle/Cargo.toml b/crates/victory-hle/Cargo.toml
-index 86c0055..b3d02ee 100644
+index 86c0055..67448fb 100644
 --- a/crates/victory-hle/Cargo.toml
 +++ b/crates/victory-hle/Cargo.toml
-@@ -33,6 +33,7 @@ windows-sys = { workspace = true, features = [
+@@ -8,6 +8,7 @@ license.workspace = true
+ publish.workspace = true
+ 
+ [dependencies]
++victory-core.workspace = true
+ victory-gpu.workspace = true
+ victory-loader.workspace = true
+ victory-recomp.workspace = true
+@@ -33,6 +34,7 @@ windows-sys = { workspace = true, features = [
      "Win32_System_ProcessStatus",
      "Win32_System_SystemInformation",
      "Win32_System_Threading",
@@ -8248,7 +11867,7 @@ index 86c0055..b3d02ee 100644
      "Win32_UI_Input_KeyboardAndMouse",
      "Win32_UI_Input_XboxController",
      "Win32_UI_WindowsAndMessaging",
-@@ -48,9 +49,11 @@ windows-core = { workspace = true, optional = true }
+@@ -48,9 +50,11 @@ windows-core = { workspace = true, optional = true }
  tempfile.workspace = true
  
  [features]
@@ -8263,10 +11882,19 @@ index 86c0055..b3d02ee 100644
      "windows/Win32_System_Com_StructuredStorage", "windows/Win32_System_Threading", "windows/Win32_System_Variant",
  ]
 diff --git a/crates/victory-hle/src/lib.rs b/crates/victory-hle/src/lib.rs
-index 7e4c5cc..b16e2b9 100644
+index 7e4c5cc..e5fcc52 100644
 --- a/crates/victory-hle/src/lib.rs
 +++ b/crates/victory-hle/src/lib.rs
-@@ -62,7 +62,7 @@ pub extern "system" fn title_queue_hook(phase: i32, closure: usize) {
+@@ -23,6 +23,8 @@ mod title_stream;
+ pub use title_pump::asked as title_pump_asked;
+ #[cfg(windows)]
+ mod title_settings;
++#[cfg(windows)]
++mod title_seat;
+ #[cfg(all(windows, target_arch = "x86_64"))]
+ mod title_cheats;
+ pub mod bench;
+@@ -62,7 +64,7 @@ pub extern "system" fn title_queue_hook(phase: i32, closure: usize) {
      let _ = (phase, closure);
  }
  #[cfg(all(windows, feature = "diagnostics"))]
@@ -8291,10 +11919,508 @@ index df687d4..569e2e5 100644
                          xma().pump();
                          // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index e27d3e8..bb34da9 100644
+index e27d3e8..22dc23c 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
-@@ -1463,7 +1463,7 @@ mod host {
+@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
+ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
+ use super::xgameruntime::{HRESULT, S_OK};
+ use crate::{HleExport, HleModule};
++use victory_core::pad::{fallback_key, PadControl};
+ 
+ /// The documented errors.
+ pub const DEVICE_DISCONNECTED: HRESULT = 0x838A_0001_u32 as i32;
+@@ -61,41 +62,40 @@ const DEVICES: usize = PADS + 2;
+ const HISTORY: usize = 256;
+ const POLL: Duration = Duration::from_millis(8);
+ 
+-/// The keyboard's stand-in gamepad (virtual key, button); README lists it.
+-/// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
+-const FALLBACK_BUTTONS: [(u8, u32); 14] = [
+-    (0x1B, MENU), // Esc
+-    (0x09, VIEW), // Tab
+-    (0x0D, A),    // Enter
+-    (0x08, B),    // Backspace
+-    (b'X', X),
+-    (b'Y', Y),
+-    (0x26, UP), // arrows
+-    (0x28, DOWN),
+-    (0x25, LEFT),
+-    (0x27, RIGHT),
+-    (b'Q', LEFT_SHOULDER),
+-    (b'E', RIGHT_SHOULDER),
+-    (b'F', LEFT_STICK),
+-    (b'H', RIGHT_STICK),
+-];
++/// The keyboard's stand-in gamepad (virtual key, button); README lists it:
++/// Esc, Tab, Enter, Backspace, X, Y, the arrows, and so on. Sticks: W/A/S/D
++/// left, I/J/K/L right; triggers Z and C. The keys are
++/// [`victory_core::pad::fallback_key`]'s, which anything that shows a
++/// control to the player reads, so the input and the prompts agree.
++const FALLBACK_BUTTONS: [(u8, u32); CONTROL_BITS.len()] = {
++    let mut table = [(0, 0); CONTROL_BITS.len()];
++    let mut i = 0;
++    while i < table.len() {
++        let (control, bit) = CONTROL_BITS[i];
++        table[i] = (fallback_key(control), bit);
++        i += 1;
++    }
++    table
++};
+ 
+ /// Opt-in GTA V PC-style keyboard bindings for the stand-in gamepad
+ /// (`VICTORY_KBM_GTA=1`). Left stick stays W/A/S/D; right stick is driven by
+ /// mouse look (toggled with F2 or `` ` `` / `~`) plus I/J/K/L fallback;
+ /// triggers come from LMB (RT) and RMB (LT). `Host::keys()` reports specific
+ /// left/right modifiers (`0xA0..=0xA5`) rather than generic `0x10..=0x12`.
++/// A button's first key names it in the prompts' key caps ([`bound_keys`]):
++/// Enter and Backspace, which the title's menus ask for.
+ const GTA_BUTTONS: [(u8, u32); 26] = [
+     (0x1B, MENU),           // Esc (also unlocks mouse look)
+     (b'P', MENU),           // Pause / Map
+     (b'V', VIEW),           // Change camera perspective
++    (0x0D, A),              // Enter: Confirm (menus)
+     (0xA0, A),              // Left Shift: Sprint
+     (0xA1, A),              // Right Shift: Sprint
+-    (0x0D, A),              // Enter: Confirm (menus)
+     (0x20, X),              // Space: Jump / Climb / Vault
+     (b'X', X),              // X fallback
+-    (b'R', B),              // Reload / Melee
+     (0x08, B),              // Backspace: Back / Cancel (menus)
++    (b'R', B),              // Reload / Melee
+     (b'F', Y),              // Enter / Exit vehicle
+     (0x09, LEFT_SHOULDER),  // Tab: Weapon wheel (LB)
+     (b'Q', RIGHT_SHOULDER), // Q: Take cover / Handbrake (RB)
+@@ -114,6 +114,64 @@ const GTA_BUTTONS: [(u8, u32); 26] = [
+     (b'G', LEFT),           // G: Throw / Context left (D-pad Left)
+ ];
+ 
++/// The gamepad control each button bit is.
++const CONTROL_BITS: [(PadControl, u32); 14] = [
++    (PadControl::Menu, MENU),
++    (PadControl::View, VIEW),
++    (PadControl::A, A),
++    (PadControl::B, B),
++    (PadControl::X, X),
++    (PadControl::Y, Y),
++    (PadControl::Up, UP),
++    (PadControl::Down, DOWN),
++    (PadControl::Left, LEFT),
++    (PadControl::Right, RIGHT),
++    (PadControl::LeftShoulder, LEFT_SHOULDER),
++    (PadControl::RightShoulder, RIGHT_SHOULDER),
++    (PadControl::LeftStick, LEFT_STICK),
++    (PadControl::RightStick, RIGHT_STICK),
++];
++
++/// The mouse buttons' virtual keys, as the prompts name them.
++const VK_LBUTTON: u8 = 0x01;
++const VK_RBUTTON: u8 = 0x02;
++const VK_MBUTTON: u8 = 0x04;
++
++/// The keys that drive each control of the stand-in pad, first choice first,
++/// for the prompts' key caps; `None` with the default table, whose keys the
++/// prompts name by themselves (`victory_core::pad::fallback_key`).
++pub fn bound_keys() -> Option<Vec<(PadControl, Vec<u8>)>> {
++    bound_keys_for(gta_kbm())
++}
++
++/// [`bound_keys`] for the GTA table (`gta`): `GTA_BUTTONS` in its order,
++/// the mouse buttons for the triggers and R3 (`Host::mouse_pad`), W/A/S/D
++/// for the left stick. The right stick is the mouse: left out, its icons keep
++/// their stick pictures.
++pub fn bound_keys_for(gta: bool) -> Option<Vec<(PadControl, Vec<u8>)>> {
++    use PadControl as C;
++    if !gta {
++        return None;
++    }
++    let mut bound: Vec<(PadControl, Vec<u8>)> = CONTROL_BITS
++        .iter()
++        .map(|&(control, bit)| {
++            let keys = GTA_BUTTONS.iter().filter(|&&(_, b)| b == bit).map(|&(vk, _)| vk);
++            (control, keys.collect())
++        })
++        .collect();
++    bound.extend([
++        (C::RightTrigger, vec![VK_LBUTTON]),
++        (C::LeftTrigger, vec![VK_RBUTTON]),
++        (C::RightStick, vec![VK_MBUTTON]),
++        (C::LeftStickUp, vec![b'W']),
++        (C::LeftStickDown, vec![b'S']),
++        (C::LeftStickLeft, vec![b'A']),
++        (C::LeftStickRight, vec![b'D']),
++    ]);
++    Some(bound)
++}
++
+ /// Whether GTA mouse-look lock (`~` / `F2`) is currently active; read by
+ /// `lifecycle` on `WM_SETCURSOR` to auto-hide the Windows cursor inside the
+ /// game window's client area while locked.
+@@ -127,6 +185,86 @@ pub(crate) fn cursor_locked() -> bool {
+     CURSOR_LOCKED.load(Ordering::Relaxed)
+ }
+ 
++/// The title image whose player seat the stand-in reads; 0 while keyboard
++/// driving is off ([`use_seat_read`]).
++static SEAT_IMAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++/// Keyboard driving for the GTA table (`VICTORY_KBM_GTA=1` and
++/// `VICTORY_KBM_DRIVE=1`; off by default): in the driver's seat the stand-in
++/// is [`at_the_wheel`]. The seat is read from the title image at `base`, at
++/// addresses that hold for one title build only (`known_build`).
++pub fn use_seat_read(base: usize, known_build: bool) {
++    if !gta_kbm() || !std::env::var("VICTORY_KBM_DRIVE").is_ok_and(|v| parse_env_flag(&v)) {
++        return;
++    }
++    if !known_build {
++        tracing::warn!("keyboard driving is unavailable for this title build");
++        return;
++    }
++    SEAT_IMAGE.store(base, Ordering::Relaxed);
++    tracing::info!("keyboard driving on (VICTORY_KBM_DRIVE)");
++}
++
++/// Whether the local player drives a car or a bike ([`use_seat_read`]),
++/// once two reads agree; logs each change of seat.
++fn driving() -> bool {
++    #[cfg(windows)]
++    {
++        use crate::title_seat::{Seat, seat, settled};
++        /// The last read and the seat kept.
++        static SEATS: Mutex<(Seat, Seat)> = Mutex::new((Seat::None, Seat::None));
++        let base = SEAT_IMAGE.load(Ordering::Relaxed);
++        if base == 0 {
++            return false;
++        }
++        let read = seat(base);
++        let mut seats = lock(&SEATS);
++        let (last_read, kept) = *seats;
++        let now = settled(kept, last_read, read);
++        *seats = (read, now);
++        drop(seats);
++        if now != kept {
++            tracing::info!(seat = ?now, "player seat");
++        }
++        now == Seat::Driver
++    }
++    #[cfg(not(windows))]
++    {
++        false
++    }
++}
++
++/// Whether the seat reader ([`use_seat_read`]) is on and sees the title out
++/// of play: front end or a pause.
++#[cfg(windows)]
++fn out_of_play() -> bool {
++    let base = SEAT_IMAGE.load(Ordering::Relaxed);
++    base != 0 && !crate::title_seat::in_play(base)
++}
++
++/// The GTA table's stand-in in the driver's seat, after larp
++/// (`gameinput/mouse.rs`, `apply_driving_overrides`, c048b3a, GPL-3.0): W and
++/// S are the gas and the brake (RT, LT), Shift and Ctrl lean forward and back
++/// (the left stick's up and down, no longer A and L3), the left mouse button
++/// fires (RB) and the right one does nothing.
++fn at_the_wheel(keys: &[KeyState], mouse: PadState) -> PadState {
++    const LEAN: [u8; 4] = [0xA0, 0xA1, 0xA2, 0xA3];
++    let held = |vks: &[u8]| f32::from(u8::from(keys.iter().any(|k| vks.contains(&k.virtual_key))));
++    let others: Vec<KeyState> = keys.iter().filter(|k| !LEAN.contains(&k.virtual_key)).copied().collect();
++    let mut pad = fallback_for(&others, true);
++    pad.right_trigger = held(&[b'W']);
++    pad.left_trigger = held(&[b'S']);
++    pad.left_y = held(&LEAN[..2]) - held(&LEAN[2..]);
++    let fire = if mouse.right_trigger > 0.0 { RIGHT_SHOULDER } else { 0 };
++    let mouse = PadState {
++        buttons: mouse.buttons | fire,
++        left_trigger: 0.0,
++        right_trigger: 0.0,
++        ..mouse
++    };
++    merged(pad, mouse)
++}
++
+ /// Whether the overlay's menu has the keyboard and the mouse
+ /// (`victory_gpu::overlay`): the title then reads nothing held.
+ fn overlay_captured() -> bool {
+@@ -179,6 +317,62 @@ fn mouse_invert_y() -> bool {
+     *INVERT
+ }
+ 
++/// The mouse as a PC player expects it, with `VICTORY_KBM_GTA=1`
++/// (`VICTORY_KBM_MOUSE=1`; off by default): a left click in the game window
++/// captures the mouse for look, as F2 does, and is not passed on; captured
++/// look reads the mouse's raw counts, not the cursor, so Windows pointer
++/// speed and acceleration do not apply; the wheel presses the d-pad up and
++/// down while the mouse is not captured, for the menus.
++#[cfg(windows)]
++fn kbm_mouse() -> bool {
++    static ON: LazyLock<bool> =
++        LazyLock::new(|| std::env::var("VICTORY_KBM_MOUSE").is_ok_and(|v| parse_env_flag(&v)));
++    *ON
++}
++
++/// Wheel notches as short d-pad presses: one press of [`Self::PRESS`] per
++/// notch (Darner's timing, `bindings.ini`, GPL-3.0), then a release of
++/// [`Self::GAP`] that starts at the poll that first returns it, so a late
++/// poll never skips it. Both last longer than a frame at 22 fps (45 ms), so
++/// the title reads every press and every release.
++#[cfg(any(windows, test))]
++#[derive(Default)]
++struct WheelPresses {
++    /// Notches still to press, up positive.
++    queued: i32,
++    /// The press under way (`UP` or `DOWN`; 0 for the release after it)
++    /// and when it ends.
++    current: Option<(u32, Instant)>,
++}
++
++#[cfg(any(windows, test))]
++impl WheelPresses {
++    const PRESS: Duration = Duration::from_millis(70);
++    const GAP: Duration = Duration::from_millis(70);
++    /// A fast spin presses this many times at most.
++    const MOST_QUEUED: i32 = 5;
++
++    /// The d-pad bit to hold at `now`, `notches` more having come in.
++    fn step(&mut self, notches: i32, now: Instant) -> u32 {
++        self.queued = (self.queued + notches).clamp(-Self::MOST_QUEUED, Self::MOST_QUEUED);
++        match self.current {
++            Some((bit, until)) if now < until => return bit,
++            Some((bit, _)) if bit != 0 => {
++                self.current = Some((0, now + Self::GAP));
++                return 0;
++            }
++            _ => self.current = None,
++        }
++        if self.queued == 0 {
++            return 0;
++        }
++        let bit = if self.queued > 0 { UP } else { DOWN };
++        self.queued -= self.queued.signum();
++        self.current = Some((bit, now + Self::PRESS));
++        bit
++    }
++}
++
+ /// Exponentially smoothed mouse-delta to right-stick velocity converter.
+ ///
+ /// The poll loop runs at 125 Hz (8 ms) while 3D gameplay may render at low
+@@ -649,9 +843,10 @@ impl Hub {
+                     *pad = merged(*pad, synth);
+                 }
+         }
++        let driving = driving();
+         let events = self
+             .state()
+-            .poll(&self.devices, self.one_pad, pads, keys, mouse);
++            .poll(&self.devices, self.one_pad, pads, keys, mouse, driving);
+         self.deliver(events);
+     }
+ 
+@@ -698,10 +893,15 @@ impl State {
+         pads: [Option<PadState>; PADS],
+         keys: Vec<KeyState>,
+         mouse: PadState,
++        driving: bool,
+     ) -> Vec<Event> {
+         let now = now();
+         let mut events = std::mem::take(&mut self.pending);
+-        let stand_in = merged(fallback(&keys), mouse);
++        let stand_in = if driving {
++            at_the_wheel(&keys, mouse)
++        } else {
++            merged(fallback(&keys), mouse)
++        };
+         if one_pad {
+             let pad = pads.into_iter().flatten().fold(stand_in, merged);
+             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
+@@ -1342,6 +1542,7 @@ pub(crate) fn module() -> HleModule {
+ /// Host input: XInput pads, the keyboard while our process has focus.
+ #[cfg(windows)]
+ mod host {
++    use std::sync::atomic::{AtomicBool, AtomicI32};
+     use std::time::{Duration, Instant};
+ 
+     use windows_sys::Win32::Foundation::{HWND, POINT};
+@@ -1349,6 +1550,10 @@ mod host {
+     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+         GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+     };
++    use windows_sys::Win32::UI::Input::{
++        GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
++        RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
++    };
+     use windows_sys::Win32::UI::Input::XboxController::{
+         XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
+         XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
+@@ -1358,8 +1563,9 @@ mod host {
+         XInputSetState,
+     };
+     use windows_sys::Win32::UI::WindowsAndMessaging::{
+-        GetCursorPos, GetForegroundWindow, GetWindowInfo, GetWindowThreadProcessId, HTCLIENT,
+-        PostMessageW, SetCursorPos, WINDOWINFO, WM_MOUSEMOVE, WM_SETCURSOR,
++        CreateWindowExW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
++        GetWindowInfo, GetWindowThreadProcessId, HTCLIENT, HWND_MESSAGE, MSG, PostMessageW,
++        RI_MOUSE_WHEEL, SetCursorPos, WHEEL_DELTA, WINDOWINFO, WM_INPUT, WM_MOUSEMOVE, WM_SETCURSOR,
+     };
+ 
+     use super::*;
+@@ -1367,6 +1573,132 @@ mod host {
+     /// Asking XInput about an empty slot is slow; look again this often.
+     const EMPTY_SLOT_RECHECK: Duration = Duration::from_secs(1);
+ 
++    /// Raw mouse counts since [`Host::mouse_pad`] last took them
++    /// (`VICTORY_KBM_MOUSE`), and whether raw input has sent relative motion:
++    /// until it has (remote desktop, a VM with mouse integration, a pen
++    /// tablet send absolute motion only), look reads the cursor.
++    static RAW_DX: AtomicI32 = AtomicI32::new(0);
++    static RAW_DY: AtomicI32 = AtomicI32::new(0);
++    static RAW_RELATIVE: AtomicBool = AtomicBool::new(false);
++    /// Wheel turns not yet pressed, in `WHEEL_DELTA` units of 120 a notch
++    /// (`VICTORY_KBM_MOUSE`).
++    static WHEEL: AtomicI32 = AtomicI32::new(0);
++
++    /// Starts the mouse's raw input, once (`VICTORY_KBM_MOUSE`): a thread of
++    /// its own owns a message-only window that gets every report, also while
++    /// another window has the focus (`RIDEV_INPUTSINK`). Counts and wheel
++    /// turns so arrive as the mouse sends them, never on the title's thread
++    /// (which makes the frames), and [`Host::mouse_pad`] takes them at the
++    /// poll's rate. The thread is not the poll thread because the first poll
++    /// runs on the title's thread (`Hub::start`). If anything fails, one
++    /// warning: look reads the cursor, and the wheel does nothing.
++    fn start_raw_mouse() {
++        static ASKED: AtomicBool = AtomicBool::new(false);
++        if ASKED.swap(true, Ordering::Relaxed) {
++            return;
++        }
++        let pump = || {
++            if !raw_window() {
++                return;
++            }
++            let mut message = MSG::default();
++            // SAFETY: room for a message; the window is this thread's.
++            while unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) } > 0 {
++                if message.message == WM_INPUT {
++                    take_report(message.lParam as HRAWINPUT);
++                }
++                // SAFETY: a message GetMessageW gave; the window procedure
++                // (DefWindowProc) frees the report.
++                unsafe { DispatchMessageW(&message) };
++            }
++        };
++        if let Err(error) = std::thread::Builder::new().name("raw mouse".into()).spawn(pump) {
++            tracing::warn!(%error, "raw mouse input not started: mouse look reads the cursor, the wheel does nothing");
++        }
++    }
++
++    /// A message-only window on this thread, registered for the mouse's raw
++    /// input.
++    fn raw_window() -> bool {
++        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
++        // SAFETY: a system class and a message-only window (HWND_MESSAGE);
++        // the class name ends in a nul.
++        let window = unsafe {
++            CreateWindowExW(
++                0,
++                class.as_ptr(),
++                std::ptr::null(),
++                0,
++                0,
++                0,
++                0,
++                0,
++                HWND_MESSAGE,
++                std::ptr::null_mut(),
++                std::ptr::null_mut(),
++                std::ptr::null(),
++            )
++        };
++        let mouse = RAWINPUTDEVICE {
++            usUsagePage: 0x01, // generic desktop
++            usUsage: 0x02,     // mouse
++            dwFlags: RIDEV_INPUTSINK,
++            hwndTarget: window,
++        };
++        // SAFETY: one valid device description of the size given.
++        if window.is_null() || unsafe { RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) } == 0 {
++            tracing::warn!(
++                error = %std::io::Error::last_os_error(),
++                "raw mouse input not registered: mouse look reads the cursor, the wheel does nothing"
++            );
++            return false;
++        }
++        tracing::info!("raw mouse input registered (VICTORY_KBM_MOUSE)");
++        true
++    }
++
++    /// One raw input report: a mouse's relative motion and wheel turns go to
++    /// the counters. Absolute motion (remote desktop, pen tablets) is left to
++    /// the cursor.
++    fn take_report(input: HRAWINPUT) {
++        let mut raw = RAWINPUT::default();
++        let mut size = size_of::<RAWINPUT>() as u32;
++        // SAFETY: room for `size` bytes at `raw`; the system checks the handle.
++        let got = unsafe {
++            GetRawInputData(input, RID_INPUT, (&raw mut raw).cast(), &mut size, size_of::<RAWINPUTHEADER>() as u32)
++        };
++        if got == u32::MAX || got == 0 || raw.header.dwType != RIM_TYPEMOUSE {
++            return;
++        }
++        // SAFETY: a mouse report, so the union holds a `RAWMOUSE`; its button
++        // union is plain integers.
++        let (mouse, buttons) = unsafe { (raw.data.mouse, raw.data.mouse.Anonymous.Anonymous) };
++        if mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0 {
++            RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
++            RAW_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
++            if !RAW_RELATIVE.swap(true, Ordering::Relaxed) {
++                tracing::info!("mouse look reads raw mouse counts");
++            }
++        }
++        if u32::from(buttons.usButtonFlags) & RI_MOUSE_WHEEL != 0 {
++            WHEEL.fetch_add(i32::from(buttons.usButtonData as i16), Ordering::Relaxed);
++        }
++    }
++
++    /// The raw counts since the last call, `None` until raw input has sent
++    /// relative motion.
++    fn raw_counts() -> Option<(i32, i32)> {
++        let counts = (RAW_DX.swap(0, Ordering::Relaxed), RAW_DY.swap(0, Ordering::Relaxed));
++        RAW_RELATIVE.load(Ordering::Relaxed).then_some(counts)
++    }
++
++    /// Whole wheel notches turned since the last call, up positive.
++    fn wheel_notches() -> i32 {
++        let notches = WHEEL.load(Ordering::Relaxed) / WHEEL_DELTA as i32;
++        WHEEL.fetch_sub(notches * WHEEL_DELTA as i32, Ordering::Relaxed);
++        notches
++    }
++
+     const BUTTONS: [(u16, u32); 14] = [
+         (XINPUT_GAMEPAD_START, MENU),
+         (XINPUT_GAMEPAD_BACK, VIEW),
+@@ -1411,6 +1743,9 @@ mod host {
+         mouse_last_poll: Option<Instant>,
+         mouse_look: MouseLook,
+         mouse_buttons: MouseButtons,
++        /// The left button at the last poll (`VICTORY_KBM_MOUSE`).
++        click_was_down: bool,
++        wheel: WheelPresses,
+     }
+ 
+     impl Host {
+@@ -1442,6 +1777,10 @@ mod host {
+             self.mouse_last_poll = None;
+             self.toggle_was_down = false;
+             self.mouse_buttons.reset();
++            self.click_was_down = false;
++            self.wheel = WheelPresses::default();
++            WHEEL.store(0, Ordering::Relaxed);
++            let _ = raw_counts();
+         }
+     }
+ 
+@@ -1463,7 +1802,7 @@ mod host {
              // pad's buttons, by the stand-in pad's table: with a real pad
              // connected the stand-in is not there, and a title that listens
              // to the pad (the title's start screen) saw nothing.
@@ -8303,7 +12429,7 @@ index e27d3e8..bb34da9 100644
              if slot == 0 {
                  for vk in scripted() {
                      if let Some(&(_, button)) = super::FALLBACK_BUTTONS.iter().find(|(key, _)| *key == vk) {
-@@ -1475,9 +1475,9 @@ mod host {
+@@ -1475,9 +1814,9 @@ mod host {
          }
  
          fn keys(&mut self) -> Vec<KeyState> {
@@ -8315,7 +12441,96 @@ index e27d3e8..bb34da9 100644
              let mut down = Vec::new();
              if focused() {
                  // Left/right modifier keys only, as devices report them; no
-@@ -1633,7 +1633,7 @@ mod host {
+@@ -1511,6 +1850,9 @@ mod host {
+         }
+ 
+         fn mouse_pad(&mut self, active: bool) -> PadState {
++            if gta_kbm() && kbm_mouse() {
++                start_raw_mouse();
++            }
+             if !gta_kbm() || !active {
+                 self.disarm_mouse(foreground_window(), "stand-in inactive");
+                 return PadState::default();
+@@ -1557,12 +1899,37 @@ mod host {
+                 return PadState::default();
+             }
+ 
++            let in_client =
++                (c_left..c_right).contains(&pos.x) && (c_top..c_bottom).contains(&pos.y);
++            let lmb_down = key_down(0x01);
++            // A fresh left click in the window captures the mouse and is
++            // not passed on (the buttons are re-seeded below); not in the
++            // pause menu or the front end, as far as the seat reader tells.
++            if kbm_mouse()
++                && !self.mouse_locked
++                && in_client
++                && lmb_down
++                && !self.click_was_down
++                && !out_of_play()
++            {
++                self.set_mouse_locked(true, Some(hwnd));
++                self.just_locked = true;
++                self.mouse_look.reset();
++                self.mouse_buttons.reset();
++                tracing::info!("mouse look locked (click)");
++            }
++            self.click_was_down = lmb_down;
++
+             let now = Instant::now();
+             let dt = self
+                 .mouse_last_poll
+                 .replace(now)
+                 .map_or(POLL, |prev| now.saturating_duration_since(prev));
+ 
++            // Taken every poll so counts never pile up; the poll that locks
++            // ignores them, as it does the cursor.
++            let raw = raw_counts();
++            let fresh = self.just_locked;
+             let (right_x, right_y) = if self.mouse_locked {
+                 let cx = c_left + (c_right - c_left) / 2;
+                 let cy = c_top + (c_bottom - c_top) / 2;
+@@ -1593,6 +1960,12 @@ mod host {
+                         (0, 0)
+                     }
+                 };
++                // Raw counts (`VICTORY_KBM_MOUSE`) replace the cursor's
++                // offset; the cursor is still recentred above.
++                let (dx, dy) = match raw {
++                    Some(counts) if !fresh => counts,
++                    _ => (dx, dy),
++                };
+                 if self.mouse_locked {
+                     self.mouse_look
+                         .step(dx, dy, dt, mouse_sens(), mouse_invert_y())
+@@ -1604,10 +1977,8 @@ mod host {
+                 (0.0, 0.0)
+             };
+ 
+-            let in_client =
+-                (c_left..c_right).contains(&pos.x) && (c_top..c_bottom).contains(&pos.y);
+             let [lmb, rmb, mmb] = self.mouse_buttons.update(
+-                [key_down(0x01), key_down(0x02), key_down(0x04)],
++                [lmb_down, key_down(0x02), key_down(0x04)],
+                 self.mouse_locked || in_client,
+             );
+             let mut pad = PadState {
+@@ -1615,6 +1986,15 @@ mod host {
+                 right_y,
+                 ..Default::default()
+             };
++            // The wheel is for the menus: while look is captured it does
++            // nothing (`VICTORY_KBM_MOUSE`).
++            pad.buttons |= if self.mouse_locked {
++                self.wheel = WheelPresses::default();
++                WHEEL.store(0, Ordering::Relaxed);
++                0
++            } else {
++                self.wheel.step(wheel_notches(), now)
++            };
+             if lmb {
+                 pad.right_trigger = 1.0; // LMB: Shoot / Attack / Gas (RT)
+             }
+@@ -1633,7 +2013,7 @@ mod host {
      /// time), with or without focus. A key is a
      /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
      /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
@@ -8324,6 +12539,108 @@ index e27d3e8..bb34da9 100644
      fn scripted() -> Vec<u8> {
          static SCRIPT: LazyLock<(Instant, Vec<(Duration, Duration, u8)>)> = LazyLock::new(|| {
              let list = std::env::var("VICTORY_KEYS").unwrap_or_default();
+@@ -2282,6 +2662,101 @@ mod tests {
+         assert_eq!(buttons.update([false, false, false], false), [false; 3]);
+     }
+ 
++    #[test]
++    fn bound_keys_follow_the_gta_table() {
++        use PadControl as C;
++        assert_eq!(bound_keys_for(false), None);
++        let bound = bound_keys_for(true).unwrap();
++        let keys = |control| -> Vec<u8> {
++            bound
++                .iter()
++                .filter(|(c, _)| *c == control)
++                .flat_map(|(_, keys)| keys.iter().copied())
++                .collect()
++        };
++        let first = |control| keys(control).first().copied();
++        assert_eq!(first(C::Y), Some(b'F'));
++        assert_eq!(first(C::LeftShoulder), Some(0x09));
++        assert_eq!(first(C::RightTrigger), Some(VK_LBUTTON));
++        assert_eq!(first(C::LeftTrigger), Some(VK_RBUTTON));
++        assert_eq!(first(C::A), Some(0x0D));
++        assert_eq!(first(C::B), Some(0x08));
++        assert_eq!(first(C::RightStickUp), None);
++        // Every button has a key, and each key named for it presses it.
++        for (control, bit) in CONTROL_BITS {
++            let named = keys(control);
++            assert!(!named.is_empty(), "{control:?}");
++            for vk in named.into_iter().filter(|&vk| vk > VK_MBUTTON) {
++                let pressed = fallback_for(&[key(vk)], true).buttons;
++                assert_ne!(pressed & bit, 0, "{control:?} {vk:#x}");
++            }
++        }
++        assert_eq!(fallback_for(&[key(first(C::LeftStickUp).unwrap())], true).left_y, 1.0);
++        assert_eq!(fallback_for(&[key(first(C::LeftStickLeft).unwrap())], true).left_x, -1.0);
++    }
++
++    #[test]
++    fn at_the_wheel_w_and_s_are_the_triggers() {
++        let mouse = PadState {
++            left_trigger: 1.0,
++            right_trigger: 1.0,
++            right_x: 0.5,
++            ..Default::default()
++        };
++        // W is gas, not the stick; Shift leans, no longer A; both mouse
++        // buttons held: the left fires (RB, as Q's handbrake), the right
++        // does nothing.
++        let pad = at_the_wheel(&[key(b'W'), key(0xA0), key(b'Q')], mouse);
++        assert_eq!((pad.right_trigger, pad.left_trigger), (1.0, 0.0));
++        assert_eq!((pad.left_y, pad.right_x), (1.0, 0.5));
++        assert_eq!(pad.buttons, RIGHT_SHOULDER);
++        assert_eq!(at_the_wheel(&[key(b'W')], PadState::default()).left_y, 0.0);
++        // S brakes, Ctrl leans back (no longer L3), A still steers.
++        let pad = at_the_wheel(&[key(b'S'), key(0xA3), key(b'A')], PadState::default());
++        assert_eq!((pad.left_trigger, pad.right_trigger), (1.0, 0.0));
++        assert_eq!((pad.left_y, pad.left_x), (-1.0, -1.0));
++        assert_eq!(pad.buttons, 0);
++        // Off the seat the same keys walk and sprint.
++        let walk = fallback_for(&[key(b'W'), key(0xA0)], true);
++        assert_eq!((walk.left_y, walk.right_trigger, walk.buttons), (1.0, 0.0, A));
++    }
++
++    #[test]
++    fn wheel_notches_become_short_dpad_presses() {
++        let t0 = Instant::now();
++        let at = |ms: u64| t0 + Duration::from_millis(ms);
++        let mut wheel = WheelPresses::default();
++        // Two notches up: a 70 ms press, a 70 ms release, the second press.
++        assert_eq!(wheel.step(2, at(0)), UP);
++        assert_eq!(wheel.step(0, at(69)), UP);
++        assert_eq!(wheel.step(0, at(70)), 0);
++        assert_eq!(wheel.step(0, at(139)), 0);
++        assert_eq!(wheel.step(0, at(140)), UP);
++        // One down, turned while the press is held, waits for its release.
++        assert_eq!(wheel.step(-1, at(210)), 0);
++        assert_eq!(wheel.step(0, at(280)), DOWN);
++        assert_eq!(wheel.step(0, at(350)), 0);
++        assert_eq!(wheel.step(0, at(500)), 0);
++        // A late poll still gets the release, and the full gap after it.
++        assert_eq!(wheel.step(2, at(1000)), UP);
++        assert_eq!(wheel.step(0, at(1200)), 0);
++        assert_eq!(wheel.step(0, at(1269)), 0);
++        assert_eq!(wheel.step(0, at(1270)), UP);
++        assert_eq!(wheel.step(0, at(1340)), 0);
++        assert_eq!(wheel.step(0, at(1410)), 0);
++        // A fast spin presses five times, no more.
++        let mut presses = 0;
++        let mut was = 0;
++        for ms in 1500..4000 {
++            let bit = wheel.step(if ms == 1500 { 100 } else { 0 }, at(ms));
++            if bit == UP && was != UP {
++                presses += 1;
++            }
++            was = bit;
++        }
++        assert_eq!(presses, 5);
++    }
++
+     #[test]
+     fn physical_controller_takeover_disarms_mouse_pad_when_not_one_pad() {
+         let (hub, host) = fake_with(false);
 diff --git a/crates/victory-hle/src/modules/xgamesave.rs b/crates/victory-hle/src/modules/xgamesave.rs
 index 0e5547f..745ccb7 100644
 --- a/crates/victory-hle/src/modules/xgamesave.rs
@@ -8455,6 +12772,468 @@ index a244e89..fe3dd02 100644
              crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
              hle_export!(XMemAlloc),
              hle_export!(XMemFree),
+diff --git a/crates/victory-hle/src/title_seat.rs b/crates/victory-hle/src/title_seat.rs
+new file mode 100644
+index 0000000..8b750fb
+--- /dev/null
++++ b/crates/victory-hle/src/title_seat.rs
+@@ -0,0 +1,383 @@
++//! Where the local player sits, read from the title's entity state, for
++//! keyboard driving (`gameinput::use_seat_read`, `VICTORY_KBM_DRIVE=1`).
++//! Build b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93
++//! only: the caller checks the hash; the addresses are offsets from the
++//! image base.
++//!
++//! Ported from larp (`crates/larp-hle/src/vehicle.rs`, c048b3a: `seat`,
++//! `in_play`, `vehicle_ped_is_in`, `is_driver_of`, `is_aircraft` and the
++//! component lookups), which took it from Darner
++//! (`crates/darner-hle/src/mousehook.rs`, TrustNo1); both GPL-3.0. Ours:
++//! every read goes through the kernel ([`peek`]), so a stale or wrong
++//! pointer reads as "on foot" instead of faulting; larp reads through raw
++//! pointers after a shape check. larp's map check is left out (the pause
++//! flags are read).
++
++use crate::title_settings::peek;
++
++const UI_FRONTEND_ACTIVE: u64 = 0x0984_8c01;
++const USER_PAUSE: u64 = 0x0abb_e2e0;
++const MENU_PAUSE: u64 = 0x0abb_e2e1;
++const SYS_PAUSE: u64 = 0x0744_6278;
++const LOCAL_PLAYER: u64 = 0x0ab5_6e38;
++
++const ENTITY_TYPE_VEHICLE: u8 = 2;
++const ENTITY_TYPE_PED: u8 = 3;
++const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
++/// The vehicle's model info (`[veh + 0x20]`): `(u8 [+0x99] & 7) == 5` is a
++/// vehicle's; `u32 [+0x1dc]` its type (1 plane, 5 helicopter, 6 blimp).
++const MODEL_TYPE_MASK: u8 = 0x07;
++const MODEL_TYPE_VEHICLE: u8 = 5;
++const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
++const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
++/// The peds' component table: stride (u32), map (*u16), pools.
++const PED_COMP_STRIDE: u64 = 0x0abb_eecc;
++const PED_COMP_MAP: u64 = 0x0abb_eed8;
++const PED_COMP_POOLS: u64 = 0x0abb_eee8;
++const PED_COMP_VEH_ALT: u64 = 0x46;
++const PED_COMP_VEHICLE: u64 = 0x47;
++const PED_IN_VEHICLE_BIT: u32 = 0x20;
++/// The ped pool, and the entity pools' ped entry.
++const PED_POOL: u64 = 0x0abb_6918;
++const ENTITY_POOL_PED: u64 = 0x0abb_e7d8;
++/// The per-entity-type component registry; `+0x77` the seat component's slot.
++const GLOBAL_COMP_REGISTRY: u64 = 0x0abb_f3b0;
++const GLOBAL_COMP_REG_STRIDE: u64 = 0x238;
++const VEH_SEAT_COMP_SLOT_OFF: u64 = 0x77;
++
++/// Where the local player sits.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(crate) enum Seat {
++    #[default]
++    None,
++    Driver,
++    AircraftPilot,
++    Passenger,
++}
++
++fn u8_at(at: u64) -> Option<u8> {
++    peek(at as usize, 1).map(|v| v as u8)
++}
++
++fn u16_at(at: u64) -> Option<u16> {
++    peek(at as usize, 2).map(|v| v as u16)
++}
++
++fn u32_at(at: u64) -> Option<u32> {
++    peek(at as usize, 4).map(|v| v as u32)
++}
++
++fn u64_at(at: u64) -> Option<u64> {
++    peek(at as usize, 8)
++}
++
++fn ptr_ok(at: u64) -> bool {
++    at >= 0x1_0000 && (at >> 47) == 0 && (at & 3) == 0
++}
++
++fn ptr_ok_u16(at: u64) -> bool {
++    at >= 0x1_0000 && (at >> 47) == 0 && (at & 1) == 0
++}
++
++/// Where the local player of the title image at `base` sits: none on foot,
++/// out of play (front end, a pause) or when a read fails.
++pub(crate) fn seat(base: usize) -> Seat {
++    if !in_play(base) {
++        return Seat::None;
++    }
++    let base = base as u64;
++    let in_vehicle = || {
++        let player = u64_at(base + LOCAL_PLAYER).filter(|&p| ptr_ok(p))?;
++        let handle = u32_at(player + 0x9c)?;
++        let veh = vehicle_ped_is_in(base, player, handle)?;
++        Some(if driver_of(base, veh) == Some(player) {
++            if is_aircraft(veh) { Seat::AircraftPilot } else { Seat::Driver }
++        } else {
++            Seat::Passenger
++        })
++    };
++    in_vehicle().unwrap_or_default()
++}
++
++/// The seat to act on, from the one `kept` so far, the last read and this
++/// `read`: a new seat counts once two reads in a row agree, so one read of
++/// title state caught halfway through a change does not switch the keys.
++pub(crate) fn settled(kept: Seat, last_read: Seat, read: Seat) -> Seat {
++    if read == last_read { read } else { kept }
++}
++
++/// No front end and no pause flag (the pause menu sets one), and a local
++/// player, in the title image at `base`.
++pub(crate) fn in_play(base: usize) -> bool {
++    let base = base as u64;
++    [UI_FRONTEND_ACTIVE, USER_PAUSE, MENU_PAUSE, SYS_PAUSE]
++        .iter()
++        .all(|&flag| u8_at(base + flag) == Some(0))
++        && u64_at(base + LOCAL_PLAYER).is_some_and(|p| p != 0)
++}
++
++/// Component `comp_id` of entity `ent_idx` in a component table.
++fn ecs_slot_ptr(ent_idx: u64, stride: u64, map: u64, pools: u64, comp_id: u64) -> Option<u64> {
++    if ent_idx == u64::from(INVALID_HANDLE_IDX)
++        || !(1..=512).contains(&stride)
++        || comp_id >= stride
++        || !ptr_ok_u16(map)
++        || !ptr_ok(pools)
++    {
++        return None;
++    }
++    let slot = u16_at(map + (ent_idx * stride + comp_id) * 2)?;
++    if slot == 0xffff {
++        return None;
++    }
++    let pool_base = u64_at(pools + comp_id * 16)?;
++    let elem_size = u64_at(pools + comp_id * 16 + 8)?;
++    if !ptr_ok(pool_base) || !(1..=0x4_0000).contains(&elem_size) {
++        return None;
++    }
++    let comp = pool_base.checked_add(u64::from(slot).checked_mul(elem_size)?)?;
++    ptr_ok(comp).then_some(comp)
++}
++
++fn ped_comp(base: u64, ped_handle: u32, comp_id: u64) -> Option<u64> {
++    if (ped_handle & 0x003e_0000) != 0x0006_0000 {
++        return None;
++    }
++    let stride = u64::from(u32_at(base + PED_COMP_STRIDE)?);
++    let map = u64_at(base + PED_COMP_MAP)?;
++    let pools = u64_at(base + PED_COMP_POOLS)?;
++    ecs_slot_ptr(u64::from(ped_handle & INVALID_HANDLE_IDX), stride, map, pools, comp_id)
++}
++
++/// The ped a seat's reference names, from the ped pool.
++fn ped_from_pool_ref(base: u64, ped_ref: u32) -> Option<u64> {
++    let idx = ped_ref & INVALID_HANDLE_IDX;
++    if idx == INVALID_HANDLE_IDX {
++        return None;
++    }
++    let pool = u64_at(base + PED_POOL)
++        .filter(|&p| ptr_ok(p))
++        .or_else(|| u64_at(base + ENTITY_POOL_PED).filter(|&p| ptr_ok(p)))?;
++    let storage = u64_at(pool)?;
++    let elem_size = u64::from(u32_at(pool + 0x08)?);
++    let flags_ptr = u64_at(pool + 0x28)?;
++    let occ_mask = u32_at(pool + 0x30)?;
++    if !ptr_ok(storage) || !ptr_ok(flags_ptr) || occ_mask == 0 || !(1..=0x4_0000).contains(&elem_size) {
++        return None;
++    }
++    let flag = u32_at(flags_ptr + u64::from(idx) * 4)?;
++    if (flag & occ_mask) != occ_mask || (flag & 0x07fe_0000) != (ped_ref & 0xfffe_0000) {
++        return None;
++    }
++    let ped = storage.checked_add(u64::from(idx).checked_mul(elem_size)?)?;
++    (ptr_ok(ped) && u8_at(ped + 0x30) == Some(ENTITY_TYPE_PED)).then_some(ped)
++}
++
++/// The vehicle the ped `player` (handle `ped_handle`) is in.
++fn vehicle_ped_is_in(base: u64, player: u64, ped_handle: u32) -> Option<u64> {
++    if u8_at(player + 0x30)? != ENTITY_TYPE_PED {
++        return None;
++    }
++    let is_vehicle = |veh: u64| ptr_ok(veh) && u8_at(veh + 0x30) == Some(ENTITY_TYPE_VEHICLE);
++    if let Some(comp) = ped_comp(base, ped_handle, PED_COMP_VEHICLE)
++        && u32_at(comp + 0x10).is_some_and(|flags| flags & PED_IN_VEHICLE_BIT != 0)
++        && let Some(veh) = u64_at(comp + 0x898).filter(|&v| is_vehicle(v))
++    {
++        return Some(veh);
++    }
++    if let Some(comp) = ped_comp(base, ped_handle, PED_COMP_VEH_ALT)
++        && u8_at(comp + 0xdb2).is_some_and(|b| b & 1 != 0)
++        && let Some(veh) = u64_at(comp + 0xda0).filter(|&v| is_vehicle(v))
++    {
++        return Some(veh);
++    }
++    None
++}
++
++fn veh_seat_comp(base: u64, veh_handle: u32) -> Option<u64> {
++    if (veh_handle & 0x003e_0000) != 0x0004_0000 {
++        return None;
++    }
++    let ent_idx = u64::from(veh_handle & INVALID_HANDLE_IDX);
++    let type_idx = u64::from((veh_handle >> 17) & 0x1f);
++    let reg = base + GLOBAL_COMP_REGISTRY + type_idx * GLOBAL_COMP_REG_STRIDE;
++    let stride = u64::from(u32_at(reg + 0x14)?);
++    let comp_slot = u8_at(reg + VEH_SEAT_COMP_SLOT_OFF)?;
++    if comp_slot == 0xff {
++        return None;
++    }
++    let map = u64_at(reg + 0x20)?;
++    let pools = u64_at(reg + 0x30)?;
++    ecs_slot_ptr(ent_idx, stride, map, pools, u64::from(comp_slot))
++}
++
++/// The ped in the driver's seat of `veh`, from its seat manager
++/// (`seat_comp + 0x40`).
++fn driver_of(base: u64, veh: u64) -> Option<u64> {
++    let seat_mgr = veh_seat_comp(base, u32_at(veh + 0x9c)?)? + 0x40;
++    let driver_seat = u64::from(u8_at(seat_mgr)?);
++    if driver_seat > 0x0f {
++        return None;
++    }
++    ped_from_pool_ref(base, u32_at(seat_mgr + 0x44 + driver_seat * 4)?)
++}
++
++fn is_aircraft(veh: u64) -> bool {
++    let veh = veh & !0x0f;
++    let model_type = || {
++        let model_info = u64_at(veh + 0x20).filter(|&m| ptr_ok(m))?;
++        if u8_at(model_info + 0x99)? & MODEL_TYPE_MASK != MODEL_TYPE_VEHICLE {
++            return None;
++        }
++        u32_at(model_info + VEH_MODEL_TYPE_OFF)
++    };
++    ptr_ok(veh) && model_type().is_some_and(|t| t <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> t) & 1 != 0)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Memory the reads can reach: 16-byte aligned (`is_aircraft` rounds the
++    /// vehicle down to 16), zeroed.
++    struct Mem(Vec<u128>);
++
++    impl Mem {
++        fn new(bytes: usize) -> Mem {
++            Mem(vec![0; bytes.div_ceil(16)])
++        }
++        fn at(&self) -> u64 {
++            self.0.as_ptr() as u64
++        }
++        fn put<T: Copy>(&mut self, offset: u64, value: T) {
++            assert!(offset as usize + size_of::<T>() <= self.0.len() * 16);
++            // SAFETY: in bounds (checked above); unaligned write.
++            unsafe { self.0.as_mut_ptr().cast::<u8>().add(offset as usize).cast::<T>().write_unaligned(value) };
++        }
++    }
++
++    /// The tables larp reads, laid out for one player in one car.
++    struct World {
++        image: Mem,
++        player: Mem,
++        ped_map: Mem,
++        ped_pools: Mem,
++        ped_vehicle: Mem,
++        veh: Mem,
++        model: Mem,
++        veh_map: Mem,
++        veh_pools: Mem,
++        seats: Mem,
++        ped_pool: Mem,
++        ped_flags: Mem,
++    }
++
++    const PED_IDX: u32 = 5;
++    const PED_REF: u32 = 0x0002_0000 | PED_IDX;
++    const VEH_IDX: u32 = 7;
++    const PED_STRIDE: u64 = 0x48;
++    const VEH_STRIDE: u64 = 4;
++
++    fn world() -> World {
++        let mut w = World {
++            // Up to the vehicle registry entry (type 2) and its fields.
++            image: Mem::new((GLOBAL_COMP_REGISTRY + 3 * GLOBAL_COMP_REG_STRIDE) as usize),
++            player: Mem::new(0x100),
++            ped_map: Mem::new(((PED_IDX as u64 + 1) * PED_STRIDE * 2) as usize),
++            ped_pools: Mem::new((PED_STRIDE * 16) as usize),
++            ped_vehicle: Mem::new(4 * 0x900),
++            veh: Mem::new(0x100),
++            model: Mem::new(0x200),
++            veh_map: Mem::new(((VEH_IDX as u64 + 1) * VEH_STRIDE * 2) as usize),
++            veh_pools: Mem::new((VEH_STRIDE * 16) as usize),
++            seats: Mem::new(0x100),
++            ped_pool: Mem::new(0x40),
++            ped_flags: Mem::new(((PED_IDX + 1) * 4) as usize),
++        };
++        // The player, a ped, in the image's local player slot.
++        let player = w.player.at();
++        w.image.put(LOCAL_PLAYER, player);
++        w.player.put(0x30, ENTITY_TYPE_PED);
++        w.player.put(0x9c, 0x0006_0000 | PED_IDX);
++        // Its vehicle component: slot 3 of a pool of 0x900-byte items.
++        w.ped_map.0.fill(u128::MAX);
++        w.ped_map.put((u64::from(PED_IDX) * PED_STRIDE + PED_COMP_VEHICLE) * 2, 3u16);
++        w.ped_pools.put(PED_COMP_VEHICLE * 16, w.ped_vehicle.at());
++        w.ped_pools.put(PED_COMP_VEHICLE * 16 + 8, 0x900u64);
++        w.image.put(PED_COMP_STRIDE, PED_STRIDE as u32);
++        w.image.put(PED_COMP_MAP, w.ped_map.at());
++        w.image.put(PED_COMP_POOLS, w.ped_pools.at());
++        let veh = w.veh.at();
++        w.ped_vehicle.put(3 * 0x900 + 0x10, PED_IN_VEHICLE_BIT);
++        w.ped_vehicle.put(3 * 0x900 + 0x898, veh);
++        // The car: a vehicle of model type 0.
++        w.veh.put(0x30, ENTITY_TYPE_VEHICLE);
++        w.veh.put(0x9c, 0x0004_0000 | VEH_IDX);
++        w.veh.put(0x20, w.model.at());
++        w.model.put(0x99, MODEL_TYPE_VEHICLE);
++        // Its seat component (registry entry 2, slot 1) names the driver.
++        let reg = GLOBAL_COMP_REGISTRY + 2 * GLOBAL_COMP_REG_STRIDE;
++        w.image.put(reg + 0x14, VEH_STRIDE as u32);
++        w.image.put(reg + VEH_SEAT_COMP_SLOT_OFF, 1u8);
++        w.image.put(reg + 0x20, w.veh_map.at());
++        w.image.put(reg + 0x30, w.veh_pools.at());
++        w.veh_map.0.fill(u128::MAX);
++        w.veh_map.put((u64::from(VEH_IDX) * VEH_STRIDE + 1) * 2, 0u16);
++        w.veh_pools.put(16, w.seats.at());
++        w.veh_pools.put(16 + 8, 0x100u64);
++        // The seat manager at +0x40: the driver's seat index, then the refs.
++        w.seats.put(0x40, 0u8);
++        w.seats.put(0x40 + 0x44, PED_REF);
++        // The ped pool holds the player at its index.
++        w.image.put(PED_POOL, w.ped_pool.at());
++        w.ped_pool.put(0, player - u64::from(PED_IDX) * 0x100);
++        w.ped_pool.put(0x08, 0x100u32);
++        w.ped_pool.put(0x28, w.ped_flags.at());
++        w.ped_pool.put(0x30, 0x8000_0000u32);
++        w.ped_flags.put(u64::from(PED_IDX) * 4, 0x8000_0000u32 | (PED_REF & 0xfffe_0000));
++        w
++    }
++
++    #[test]
++    fn the_driver_passenger_pilot_and_walker_are_told_apart() {
++        let mut w = world();
++        let base = w.image.at() as usize;
++        assert_eq!(seat(base), Seat::Driver);
++        // A plane (type 1) at the controls.
++        w.model.put(VEH_MODEL_TYPE_OFF, 1u32);
++        assert_eq!(seat(base), Seat::AircraftPilot);
++        w.model.put(VEH_MODEL_TYPE_OFF, 0u32);
++        // Paused: not in play.
++        w.image.put(USER_PAUSE, 1u8);
++        assert_eq!(seat(base), Seat::None);
++        w.image.put(USER_PAUSE, 0u8);
++        // Someone else drives (another generation of the slot).
++        w.seats.put(0x40 + 0x44, PED_REF + 0x0004_0000);
++        assert_eq!(seat(base), Seat::Passenger);
++        w.seats.put(0x40 + 0x44, PED_REF);
++        // Out of the car.
++        w.ped_vehicle.put(3 * 0x900 + 0x10, 0u32);
++        assert_eq!(seat(base), Seat::None);
++    }
++
++    #[test]
++    fn a_new_seat_counts_after_two_equal_reads() {
++        // On foot, one read in the driver's seat: still on foot; two: driving.
++        assert_eq!(settled(Seat::None, Seat::None, Seat::Driver), Seat::None);
++        assert_eq!(settled(Seat::None, Seat::Driver, Seat::Driver), Seat::Driver);
++        // A stray read changes nothing, also the read after it.
++        assert_eq!(settled(Seat::Driver, Seat::Driver, Seat::Passenger), Seat::Driver);
++        assert_eq!(settled(Seat::Driver, Seat::Passenger, Seat::Driver), Seat::Driver);
++    }
++
++    #[test]
++    fn a_pointer_to_nothing_reads_as_on_foot() {
++        let mut w = world();
++        let base = w.image.at() as usize;
++        // A pointer-shaped address with nothing mapped: larp would fault.
++        w.ped_vehicle.put(3 * 0x900 + 0x898, 0x10u64 << 40);
++        assert_eq!(seat(base), Seat::None);
++        w.image.put(LOCAL_PLAYER, 0x10u64 << 40);
++        assert_eq!(seat(base), Seat::None);
++    }
++}
+diff --git a/crates/victory-hle/src/title_settings.rs b/crates/victory-hle/src/title_settings.rs
+index 2720b9c..ff67a07 100644
+--- a/crates/victory-hle/src/title_settings.rs
++++ b/crates/victory-hle/src/title_settings.rs
+@@ -35,13 +35,19 @@ const SETTINGS_OF: usize = 0x507_3a10;
+ const SETTINGS_OF_BYTES: [u8; 7] = [0x48, 0x8d, 0x81, 0x48, 0x08, 0x00, 0x00];
+ const COLLECTION: usize = 0x848 + 0x450;
+ 
+-/// `n` bytes at `address` of our own process, if they can be read.
++/// `n` bytes at `address` of our own process, if they can be read. A guard
++/// page is not read: the read would take its guard away (a thread's stack
++/// then no longer grows), so it counts as unreadable.
+ pub(crate) fn peek(address: usize, n: usize) -> Option<u64> {
+     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+-    if n > 8 || address == 0 {
++    if n == 0 || n > 8 || address == 0 {
+         return None;
+     }
++    let last = address.checked_add(n - 1)?;
++    if last >= readable_until(address)? {
++        readable_until(last)?;
++    }
+     let mut value = [0u8; 8];
+     // SAFETY: the kernel copies at most eight bytes into `value`, and fails
+     // where there is nothing to read.
+@@ -51,6 +57,18 @@ pub(crate) fn peek(address: usize, n: usize) -> Option<u64> {
+     (ok != 0).then(|| u64::from_le_bytes(value))
+ }
+ 
++/// Where the region holding `address` ends, if it is committed and neither
++/// a guard page nor no-access.
++fn readable_until(address: usize) -> Option<usize> {
++    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
++    let mut info = MEMORY_BASIC_INFORMATION::default();
++    let size = size_of::<MEMORY_BASIC_INFORMATION>();
++    // SAFETY: the kernel fills `info` and touches nothing at `address`.
++    let got = unsafe { VirtualQuery(address as *const _, &mut info, size) };
++    (got == size && info.State == MEM_COMMIT && info.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0)
++        .then(|| info.BaseAddress as usize + info.RegionSize)
++}
++
+ pub(crate) fn same_bytes(at: usize, bytes: &[u8]) -> bool {
+     bytes.iter().enumerate().all(|(i, &b)| peek(at + i, 1) == Some(u64::from(b)))
+ }
+@@ -456,4 +474,27 @@ mod tests {
+             VirtualFree(base as *mut _, 0, MEM_RELEASE);
+         }
+     }
++
++    /// A guard page is not read, also not by a read that starts before it,
++    /// and keeps its guard.
++    #[test]
++    fn peek_leaves_guard_pages_alone() {
++        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_GUARD, PAGE_READWRITE, VirtualAlloc, VirtualFree};
++        // SAFETY: memory of our own: one readable page, then a guard page.
++        unsafe {
++            let base = VirtualAlloc(std::ptr::null(), 0x2000, MEM_RESERVE, PAGE_READWRITE) as usize;
++            assert_ne!(base, 0);
++            assert_ne!(VirtualAlloc(base as *const _, 0x1000, MEM_COMMIT, PAGE_READWRITE), std::ptr::null_mut());
++            let guard = base + 0x1000;
++            assert_ne!(VirtualAlloc(guard as *const _, 0x1000, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD), std::ptr::null_mut());
++            ((guard - 8) as *mut u64).write(0x1122_3344_5566_7788);
++            assert_eq!(peek(guard - 8, 8), Some(0x1122_3344_5566_7788));
++            assert_eq!(peek(guard - 2, 2), Some(0x1122));
++            assert_eq!(peek(guard - 4, 8), None);
++            assert_eq!(peek(guard, 1), None);
++            assert_eq!(peek(base, 0), None);
++            assert_eq!(readable_until(guard), None, "the guard is gone");
++            VirtualFree(base as *mut _, 0, MEM_RELEASE);
++        }
++    }
+ }
 diff --git a/crates/victory-loader/src/console_insn.rs b/crates/victory-loader/src/console_insn.rs
 index 465ff7b..41d0e38 100644
 --- a/crates/victory-loader/src/console_insn.rs
@@ -8880,7 +13659,7 @@ index b5755c4..e5ff142 100644
      /// on a 60 Hz display and on a 120 Hz one.
      #[test]
 diff --git a/crates/victory-loader/src/lib.rs b/crates/victory-loader/src/lib.rs
-index df4c933..0a361e7 100644
+index df4c933..dbf1bca 100644
 --- a/crates/victory-loader/src/lib.rs
 +++ b/crates/victory-loader/src/lib.rs
 @@ -35,6 +35,8 @@ mod minidump;
@@ -8901,6 +13680,16 @@ index df4c933..0a361e7 100644
  pub mod write_sites;
  #[cfg(windows)]
  mod windows;
+@@ -83,7 +87,8 @@ pub use threads::{disable_thread_calls, set_before_thread_shutdown};
+ pub use thunks::{UnimplementedPolicy, unimplemented_call_count};
+ #[cfg(windows)]
+ pub use windows::{
+-    BindReport, LoadedImage, MissingImport, WithTitleDlls, load, load_title_dll, load_title_dlls,
++    BindReport, LoadedImage, MissingImport, SlotError, WithTitleDlls, load, load_title_dll,
++    load_title_dlls,
+ };
+ 
+ /// `DLL_PROCESS_ATTACH`, for TLS callbacks.
 diff --git a/crates/victory-loader/src/profile.rs b/crates/victory-loader/src/profile.rs
 index 2888d9d..77c6e71 100644
 --- a/crates/victory-loader/src/profile.rs
@@ -9695,6 +14484,135 @@ index 0000000..54f6001
 +        }
 +    }
 +}
+diff --git a/crates/victory-loader/src/windows.rs b/crates/victory-loader/src/windows.rs
+index a0375ef..1873334 100644
+--- a/crates/victory-loader/src/windows.rs
++++ b/crates/victory-loader/src/windows.rs
+@@ -182,6 +182,48 @@ impl ImportResolver for WithTitleDlls<'_> {
+     }
+ }
+ 
++/// Why an address in an image could not be used for a hook.
++#[derive(Debug, thiserror::Error)]
++pub enum SlotError {
++    #[error("{rva:#x} is outside the image")]
++    OutsideImage { rva: u32 },
++    #[error("the pointer slot at {rva:#x} is not 8-byte aligned")]
++    Misaligned { rva: u32 },
++    #[error("the pointer slot at {rva:#x} is not in a data section")]
++    NotData { rva: u32 },
++    #[error("{rva:#x} is not in a code section")]
++    NotCode { rva: u32 },
++    #[error("the page of the slot at {rva:#x} could not be made writable: {error}")]
++    Unwritable { rva: u32, error: std::io::Error },
++}
++
++// A pointer slot is read and written as one `usize`.
++const _: () = assert!(std::mem::size_of::<usize>() == 8);
++
++/// Writes `value` into the slot at `slot`, whose offset in its image is
++/// `rva`, making its page writable for the write only.
++///
++/// # Safety
++///
++/// `slot` is an 8-byte aligned slot inside a mapped image that no other
++/// thread uses while it is written.
++unsafe fn write_slot(slot: *mut usize, rva: u32, value: usize) -> Result<(), SlotError> {
++    let mut old = 0;
++    // SAFETY: the slot is inside a mapped image, per the caller.
++    if unsafe { VirtualProtect(slot as *const c_void, 8, PAGE_READWRITE, &mut old) } == 0 {
++        return Err(SlotError::Unwritable {
++            rva,
++            error: std::io::Error::last_os_error(),
++        });
++    }
++    // SAFETY: inside the image, now writable, 8-byte aligned per the caller.
++    unsafe { slot.write_volatile(value) };
++    let mut ignored = 0;
++    // SAFETY: restoring the protection we just changed.
++    unsafe { VirtualProtect(slot as *const c_void, 8, old, &mut ignored) };
++    Ok(())
++}
++
+ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
+     crate::publish::write_if_changed(path, bytes)
+         .with_context(|| format!("publishing {}", path.display()))
+@@ -279,6 +321,75 @@ impl LoadedImage {
+         Ok(report)
+     }
+ 
++    /// Whether the `len` bytes at `rva` lie in one section whose code flag
++    /// is `code`; `None` when no section holds them.
++    fn in_code(&self, rva: u32, len: u32) -> Option<bool> {
++        let end = rva.checked_add(len)?;
++        self.info
++            .sections
++            .iter()
++            .find(|section| {
++                let section_end = section.rva.checked_add(section.virtual_size);
++                rva >= section.rva && section_end.is_some_and(|section_end| end <= section_end)
++            })
++            .map(|section| section.characteristics & 0x2000_0000 != 0)
++    }
++
++    /// The 8-byte pointer slot at `rva`: aligned, and in a data section.
++    fn pointer_slot(&self, rva: u32) -> Result<*mut usize, SlotError> {
++        if !rva
++            .checked_add(8)
++            .is_some_and(|end| end <= self.info.size_of_image)
++        {
++            return Err(SlotError::OutsideImage { rva });
++        }
++        if !rva.is_multiple_of(8) {
++            return Err(SlotError::Misaligned { rva });
++        }
++        if self.in_code(rva, 8) != Some(false) {
++            return Err(SlotError::NotData { rva });
++        }
++        Ok((self.base() + rva as usize) as *mut usize)
++    }
++
++    /// The address of the code at `rva`, in a code section.
++    pub fn code_address(&self, rva: u32) -> Result<usize, SlotError> {
++        if rva >= self.info.size_of_image {
++            return Err(SlotError::OutsideImage { rva });
++        }
++        if self.in_code(rva, 1) != Some(true) {
++            return Err(SlotError::NotCode { rva });
++        }
++        Ok(self.base() + rva as usize)
++    }
++
++    /// The pointer in the slot at `rva`, read before a hook is placed there.
++    ///
++    /// # Safety
++    ///
++    /// No title thread runs yet, and the slot's page is readable.
++    pub unsafe fn read_pointer(&self, rva: u32) -> Result<usize, SlotError> {
++        let slot = self.pointer_slot(rva)?;
++        // SAFETY: eight aligned bytes inside the mapped image, checked by
++        // `pointer_slot`; readable and not written by the title, per the
++        // caller.
++        Ok(unsafe { slot.read_volatile() })
++    }
++
++    /// Puts `pointer` in the slot at `rva`, for a hook placed before the
++    /// title runs.
++    ///
++    /// # Safety
++    ///
++    /// No title thread runs yet: the slot's page is writable until the
++    /// write is done.
++    pub unsafe fn write_pointer(&self, rva: u32, pointer: usize) -> Result<(), SlotError> {
++        let slot = self.pointer_slot(rva)?;
++        // SAFETY: an aligned slot inside the image, checked by
++        // `pointer_slot`; the caller has no title thread running.
++        unsafe { write_slot(slot, rva, pointer) }
++    }
++
+     /// Protects and restores each slot on its own: import tables can sit in
+     /// sections with different protections (delay-load tables in `.didat`).
+     fn write_slots(&self, slots: &[(u32, usize)]) -> Result<()> {
 diff --git a/crates/victory-shader/src/agility_test.rs b/crates/victory-shader/src/agility_test.rs
 new file mode 100644
 index 0000000..b7c4491

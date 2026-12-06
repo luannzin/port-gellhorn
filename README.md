@@ -363,7 +363,7 @@ costs that only show on a PC like this one.
 
 ## What the patch changes
 
-Seventy-three files of ReVIctory 0.5.0 changed or added, 6,774 lines added and 493 taken out. In the order they
+Eighty-four files of ReVIctory 0.5.0 changed or added, 11,302 lines added and 526 taken out. In the order they
 mattered:
 
 - **The Agility SDK from the executable.** `victory.exe` exports `D3D12SDKVersion` and
@@ -518,6 +518,16 @@ mattered:
   back places in the list of views, and 51 to 295 tables a frame found none.
 - **More in the log**: how much of the submit thread's time is presenting, and profiles of the
   processor's threads with function names.
+- **Hitches on the frame-rate line** (`host/present.rs`). The line of every 5 seconds gave the mean frame of one
+  second, which hid the drops that feel like stutter. It now ends with the longest gap between two presents since the
+  line before and how many were over 50 and over 100 ms (`| worst=212.3ms, over50=4, over100=1`), overlay shown or
+  not. The new fields come last, so what read the old ones reads them as before.
+- **Keyboard and mouse closer to GTA V on PC**, off by default, each switch only with ReVIctory's GTA set
+  (`VICTORY_KBM_GTA=1`). `VICTORY_KBM_MOUSE=1`: a left click captures the mouse, the camera reads its raw counts, and
+  the wheel steps through menus. `VICTORY_KBM_DRIVE=1`: in the driver's seat `W` and `S` are gas and brake
+  (`title_seat.rs`, after larp and Darner, GPL-3.0). `VICTORY_PROMPTS=keyboard`: the button hints show key caps
+  (`prompts.rs`, after SovietBearz0r's in ReVIctory, GPL-3.0). The last two hold for one build of the game only;
+  another gets a warning. The launcher sets none of the three yet, and I have not played with them.
 - **An early start for the copies the card will read** (`VICTORY_SUBMIT_PREP=pre`, `host/prep.rs`,
   off). ReVIctory's own modes put the early work in place of the later one, and next to all of it
   was thrown away here. This one only adds to it. It gives nothing in the first room, where few
