@@ -40,8 +40,7 @@ const MICROSOFT: &str = "Microsoft Corporation";
 /// its commit 44406e7, which every run here used. Each is kept only with its SHA-256, and a DLL only with AMD's
 /// signature.
 const FSR: &str = "2.4.0";
-const FSR_FROM: &str =
-    "https://raw.githubusercontent.com/ReTerryDavis/ReVIctory/44406e7aafc7b2185bd691c17f81d053223223b9/bin/fidelityfx-2.4.0";
+const FSR_FROM: &str = "https://raw.githubusercontent.com/ReTerryDavis/ReVIctory/44406e7aafc7b2185bd691c17f81d053223223b9/bin/fidelityfx-2.4.0";
 const FSR_FILES: [(&str, &str); 4] = [
     ("LICENSE.txt", "30ff9c2bbc8c30557785e9c4858eb445374ced643eaa6f7c9f49ef64a90ae689"),
     ("amd_fidelityfx_framegeneration_dx12.dll", "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"),
@@ -596,7 +595,9 @@ mod tests {
             assert!(read(&good.replacen(old, new, 1)).is_err(), "{new}");
         }
         // NVIDIA's files, which no engine here holds.
-        for path in ["dlss/nvngx_dlss.dll", "nvngx_dlssg.dll", "streamline/sl.interposer.dll", "sl.common.dll", "nvapi64.dll"] {
+        for path in
+            ["dlss/nvngx_dlss.dll", "nvngx_dlssg.dll", "streamline/sl.interposer.dll", "sl.common.dll", "nvapi64.dll"]
+        {
             assert!(read(&format!("{good}file cd 3 {path}\n")).is_err(), "{path}");
         }
         assert!(read(&format!("{good}file cd 3 shader-replace/heap-2097152/0123456789abcdef.pixel.dxil\n")).is_ok());
@@ -619,8 +620,7 @@ mod tests {
         let dirs = Dirs { local: folder("package") };
         let file = dirs.local.join("package.zip");
         let exe = fs::read(fake()).unwrap();
-        let good: [(&str, &[u8]); 3] =
-            [("larp.exe", &exe), ("D3D12/LICENSE.txt", b"one"), ("fsr/LICENSE.txt", b"two")];
+        let good: [(&str, &[u8]); 3] = [("larp.exe", &exe), ("D3D12/LICENSE.txt", b"one"), ("fsr/LICENSE.txt", b"two")];
         let list = |entries: &[(&str, &[u8])]| -> List {
             entries.iter().map(|(n, b)| (n.to_string(), (b.len() as u64, net::hex(&Sha256::digest(b))))).collect()
         };

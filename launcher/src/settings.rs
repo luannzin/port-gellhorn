@@ -99,7 +99,7 @@ fn ini_entry(line: &str) -> Option<(&str, &str)> {
 
 /// A value of settings.ini: the last line of its key, as larp takes it. None for `default`, the game's own value.
 pub fn ini_get<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let value = text.lines().filter_map(ini_entry).filter(|(k, _)| *k == key).last().map(|(_, v)| v);
+    let value = text.lines().filter_map(ini_entry).rfind(|(k, _)| *k == key).map(|(_, v)| v);
     value.filter(|v| !v.is_empty() && *v != "default")
 }
 
@@ -111,7 +111,8 @@ pub fn ini_with(text: &str, key: &str, value: &str) -> String {
     if let Some(i) = lines.iter().rposition(|l| ini_entry(l).is_some_and(|(k, _)| k == key)) {
         lines[i] = line;
     } else if let Some(start) = lines.iter().position(|l| l.trim() == "[picture]") {
-        let end = lines[start + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |n| start + 1 + n);
+        let end =
+            lines[start + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |n| start + 1 + n);
         let after = (start + 1..end).rev().find(|&i| ini_entry(&lines[i]).is_some()).unwrap_or(start);
         lines.insert(after + 1, line);
     } else {
@@ -323,7 +324,9 @@ pub mod tests {
         let dir = folder("settings");
         let path = dir.join("settings.ini");
         let larp = |upscaler| {
-            format!("; larp's words\n[picture]\nupscaler = {upscaler} ; mine\nresolution = default\n\n[untested]\ntaa = on\n")
+            format!(
+                "; larp's words\n[picture]\nupscaler = {upscaler} ; mine\nresolution = default\n\n[untested]\ntaa = on\n"
+            )
         };
         std::fs::write(&path, larp("fsr")).unwrap();
         let mut file = File::ini(path.clone());
@@ -386,7 +389,8 @@ pub mod tests {
             assert_eq!(there[name], value, "{name}");
         }
         assert!(!there.contains_key("LARP_CONTROLS") && !there.contains_key("LARP_KEYBOARD_DRIVING"));
-        assert!(!variables("fsr_version=5\n", true).contains_key("LARP_FSR_VERSION"));
+        // A version larp does not know stays out, and the preset's goes.
+        assert_eq!(variables("fsr_version=5\n", false)["LARP_FSR_VERSION"], "3");
         // The card's budget only on the card it is for, and none where larp's menu chose one.
         assert_eq!(arguments("", "", true), ["--console", "series-s", "--stream-budget=2500"]);
         assert_eq!(arguments("console=series-x\n", "", false), ["--console", "series-x"]);

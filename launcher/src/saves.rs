@@ -479,7 +479,8 @@ mod tests {
     fn the_saves_of_revictory_come_along_once_as_copies() {
         let d = dirs("carry");
         let old = d.old_title_data();
-        for (path, text) in [("saves/a/0", "save"), ("storage/b", "kept"), ("settings.ini", "theirs"), ("temp/c", "x")] {
+        for (path, text) in [("saves/a/0", "save"), ("storage/b", "kept"), ("settings.ini", "theirs"), ("temp/c", "x")]
+        {
             fs::create_dir_all(old.join(path).parent().unwrap()).unwrap();
             fs::write(old.join(path), text).unwrap();
         }

@@ -316,10 +316,10 @@ impl App {
             Ok(Err(problem)) => self.update_problem = Some(problem),
             Err(_) => {}
         }
-        if let Some((what, work)) = &self.work
+        if let Some((_, work)) = &self.work
             && let Some(end) = work.state().ended
         {
-            let (what, stopped) = (*what, work.stopped());
+            let stopped = work.stopped();
             self.work = None;
             match end {
                 Ok(()) => {
@@ -755,7 +755,9 @@ impl App {
         section(ui, &t("Good to know"), |ui| {
             ui.label(prose(t("On the first start the engine prepares, at the menu, everything the card needs to draw the game. It keeps what it made, so later starts are quicker.")));
             ui.add_space(8.0);
-            ui.label(prose(t("This window closes while you play, as the game needs the memory. When the game ends it comes back.")));
+            ui.label(prose(t(
+                "This window closes while you play, as the game needs the memory. When the game ends it comes back.",
+            )));
             ui.add_space(8.0);
             self.memory(ui);
         });
@@ -962,7 +964,8 @@ impl App {
         self.refresh();
         self.before_reset = Some((self.own.text.clone(), self.larp.text.clone()));
         let mut own = self.own.text.clone();
-        for (key, usual) in [("full_screen", "0"), ("console", "series-s"), ("keyboard_mouse", "1"), ("fsr_version", "3")]
+        for (key, usual) in
+            [("full_screen", "0"), ("console", "series-s"), ("keyboard_mouse", "1"), ("fsr_version", "3")]
         {
             own = settings::with(&own, key, usual);
         }
@@ -996,7 +999,9 @@ impl App {
             } else {
                 t("The game's hints show keys. In the driver's seat W is gas, S brakes, Shift and Ctrl lean, and the right and left mouse buttons press LB and RB.")
             }));
-            ui.label(muted(t("Left-click in the game to look with the mouse. F10 or Alt+Tab give it back to Windows.")));
+            ui.label(muted(t(
+                "Left-click in the game to look with the mouse. F10 or Alt+Tab give it back to Windows.",
+            )));
             ui.label(muted(t("F10 opens the engine's menu in the game, F9 shows how fast it runs, and Alt+Enter switches to a window without borders.")));
         });
         section(ui, &t("Keys"), |ui| {
@@ -1397,9 +1402,8 @@ mod tests {
     #[test]
     fn every_step_goes_on_where_it_was() {
         let mut own = String::new();
-        let step = |own: &str, game, engine: bool| {
-            next_step(own, game, if engine { Status::Ready } else { Status::Missing })
-        };
+        let step =
+            |own: &str, game, engine: bool| next_step(own, game, if engine { Status::Ready } else { Status::Missing });
         assert_eq!(step(&own, false, false), Step::Welcome);
         own.push_str("welcome=1\n");
         assert_eq!(step(&own, false, false), Step::Pc);
