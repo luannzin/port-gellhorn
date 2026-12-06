@@ -161,3 +161,13 @@ RESEARCH.md and backlog.md as well.
   as fast per page in the bench (64 KiB unchanged: 4.67 against 1.70 us in cache, 1.2 us saved from RAM), but in
   up6 only the copies without a card copy go through it, 1 to 2 pages of 64 KiB a frame in today's logs, so about
   0.006 ms a frame. Parked: worth it only in a scene that sends many such pages.
+- The boot crashes with known causes (helper, reading our crash log `revictory\data\7952987A\crashes.log`): six
+  entries, not four alike. `+0x2219650` is the title's own break when an allocation aligned to 64 KiB fails, a
+  general out-of-memory point; only two entries (rdx 0x882000) are larp's "Series S at scale 1.0". `+0x28f03e8`
+  (12-01, 1280x720) is a divide by zero: on the Series S with the upscaler off, the game's own FidelityFX has
+  tables for 1920x1080 only. The launcher could reach it: Series S with the upscaler off set no output, so a
+  `settings.xml` written at another size would crash or not start. Fixed in main (5f0d1b7): on the Series S the
+  launcher always sets `VICTORY_OUTPUT=1920x1080` (what the engine already pins with FSR on), and a test checks
+  that no console and upscaler choice sets an output, scale or upscaler that crashes; 38 tests, clippy, fmt pass.
+  The owner's in-play break of 12-05 (a 32 MB allocation after a stall at frame 1659) is another path, still open
+  (B55). Engine-side guards proposed (B58).
