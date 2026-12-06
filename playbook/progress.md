@@ -10,3 +10,12 @@ RESEARCH.md and backlog.md as well.
 - The owner's city save backed up (`C:\vt-pr\saves-spots\owner-2026-12-05`), the cell's too
   (`default-cell-2026-12-01`); test copy `City1` made in `save-profiles`.
 - Owner: test runs muted and on the second monitor; work goes on with helpers, checkpoints committed.
+  `run-game.ps1` moves the window and mutes the game itself; `locked.ps1` runs builds under the same mutex.
+- Plan pushed (e8c8ffa). C1 started: `matrix22.ps1 -Which city-pics, city, city` (City1, stats and slow
+  presents logged); window checked on the second monitor.
+- Helpers started, each in its own worktree: release 0.2.0 engine side (R1 checks and review, B40, R3 patch,
+  plain and diagnostics builds for R4), launcher side (B53, B41), the hitch counter (T5), keyboard and mouse
+  (B54, release 0.2.1).
+- Owner: "Gone Fishing" passes on the up5 engine (issue #3's crash). Release 0.2.0 goes out as soon as plan.md's
+  "Before a release" holds; then the issue gets a reply quoting it, and the GitHub description and README are
+  brought to the release.

@@ -43,7 +43,7 @@ to it is the largest gain we can hand out today, and it carries the crash fixes 
 | R2 | Launcher: the Detail option fixed (text and behaviour, default "Like the console"); its preset brought to today's measured settings; `VICTORY_NATIVE_FP16` and `VICTORY_SHADER_OPT=63` into `play-rx7600.ps1`; `matrix22.ps1` keys cut to `30:Enter` | no | B53, B41, B40 |
 | R3 | `patches\rx7600.patch` regenerated against ReVIctory v0.5.0 (44406e7) from up5 plus R1; `setup.ps1`'s base commit; the launcher's engine commit; the patch checked on a clean worktree | no | B42 |
 | R4 | Plain build with `--features keys`, by turns against the diagnostics build (2 and 2), **in the city and the cell**, pictures, 15 minutes in the city in one run with the hitch count | yes, no driving | B8, B35 |
-| R5 | Release 0.2.0: version bump, build and pack from a fresh clone, signatures, notes shown in the chat; answer on issue #3 that the fixes are in, untested in that mission here | no | — |
+| R5 | Release 0.2.0: version bump, build and pack from a fresh clone, signatures, notes shown in the chat; a reply on issue #3 quoting the release (the owner passed "Gone Fishing" on this engine, 2026-12-06); the GitHub description and both READMEs brought to the release | no | — |
 
 ## The city first (new, 2026-12-06)
 

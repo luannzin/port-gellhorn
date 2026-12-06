@@ -2014,5 +2014,9 @@ The owner's progress went into a save profile of its own (`save-profiles/`), so 
 untouched. A copy, `City1`, is what the test runs boot (`VICTORY_SAVE_PROFILE=City1`), so the owner's own save is
 never written by a test; both are backed up in `C:\vt-pr\saves-spots`.
 
+"Gone Fishing", the mission issue #3 crashed in on release 0.1.1: the owner reports it passes on the up5 engine
+(ReVIctory 0.5.0 with our changes, which include upstream's AMD crash fixes c8e29fa; the released engine 925ac0a
+has none of them). That is the case for release 0.2.0.
+
 The plan moves the city first (`playbook/plan.md`, steps C1 to C5): its baseline, a hitch count beside the middle
 frame, stutter by its cause, the interior light, and which of the card or the threads limits the city.
