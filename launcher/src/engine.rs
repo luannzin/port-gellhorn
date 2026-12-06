@@ -24,7 +24,7 @@ const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION")
 const REPOSITORY: &str = "https://github.com/gamingwithhomie/larp";
 /// Git names a commit after what is in it, so this is also the check of the source. It is on larp's channel for AMD
 /// cards, `amd-test`.
-pub const COMMIT: &str = "2a5bc74724e7becfe6ea0d9b7078c6a382155840";
+pub const COMMIT: &str = "ce348092685660b771abfbcd8792b73c7b30a4f8";
 /// This repository's changes to larp. Empty while there are none, and then nothing is applied.
 const PATCH: &str = include_str!("../../patches/larp-rx7600.patch");
 

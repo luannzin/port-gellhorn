@@ -9,7 +9,7 @@
 # place. No file of NVIDIA's is fetched: larp's source at this commit has none, and nothing here asks for one.
 $root = $PSScriptRoot
 $larp = Join-Path $root 'larp'
-$commit = '2a5bc74724e7becfe6ea0d9b7078c6a382155840'
+$commit = 'ce348092685660b771abfbcd8792b73c7b30a4f8'
 $patch = Join-Path $root 'patches\larp-rx7600.patch'
 $agility = '1.621.0'
 $fsr = '2.4.0'
