@@ -74,6 +74,7 @@ When a row is done: one line in RESEARCH.md with run numbers, the row's status u
 | B43 | **The save read error** "no save version has a readable manifest" (run 011800) | none | M: seen once, never explained | read `xgamesave.rs` | an hour | open |
 | B44 | **Offer our fixes upstream** (BC7 decoding, face dots, others ReVIctory lacks) | none | R | small pull requests | hours each | **Owner**: each public post, text shown first |
 | B45 | **Upstream memory policies for small cards**: debafeb (#68, `VICTORY_LEVELS_ALL`), #148 (`VICTORY_SMALL_CARD`), #157, #123 and #160 | memory line | R: none measured anywhere. 6261a70 (#77) is out: title memory by address holds 5 pages (0 MB) here, log 235503 line 20752 | read; port only what B5 shows we need | 60 to 600 lines each | open, after B5 (upstream.md) |
+| B57 | **Our early pipeline list for a new user**: ship `early-pipelines.txt` (5,257 keys, up5cache) with a release so the launcher's first run starts them before play; the key is the same on every PC with this game build | hitches and black world on a user's first run | M: larp's 1,970 keys, sampled, are 93 % inside ours. R: the key is BLAKE3 of stages, container hashes and state (`make.rs:55-82`) | boot with an empty `VICTORY_CACHE_DIR`, with and without the list (`early-list` branch, `VICTORY_EARLY_LIST`) | hours | new; parked behind N3 |
 
 ## Tooling for faster answers
 

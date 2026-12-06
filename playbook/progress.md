@@ -141,3 +141,9 @@ RESEARCH.md and backlog.md as well.
   with less haze at the windows. The pictures runs' frames (49.3, 50.5, 53.4, 50.0 ms) cannot price it, so next:
   0.3 against none swapped every 10 s in one run without pictures (`house-ab-amb`), 0.3's pictures in the city
   (it must not lift the street's shadows), and 0.5 in the house.
+- larp's early pipeline list (helper, branch `early-list` 4aa6483, `VICTORY_EARLY_LIST=<file>`, off when unset;
+  11 + 9 tests and the diag build pass): the keys are made the same way in both ports, but 186 of 200 sampled larp
+  keys are already in our own `early-pipelines.txt` (5,257 keys), so on this PC it adds about 140 pipelines. And no
+  larp code reads that list at its head; larp replays its own record of every pipeline made. So no gain here;
+  parked. What it shows: our own list is a ready start for a new user's cold cache (the launcher's first run), a
+  candidate for a later release.
