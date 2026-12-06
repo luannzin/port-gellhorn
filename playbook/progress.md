@@ -102,3 +102,18 @@ RESEARCH.md and backlog.md as well.
   ReVIctory 5ccd6e4 and 631b2ed, both older than 0.2.0's 44406e7. The repository has only `main` now.
 - Owner: the frame rate swings a lot in play and hitches. A helper reads everything we noted, the code's pacing
   paths and the other helpers' reports, for a ranked plan of fixes and input-free tests for smoothness.
+- N1 done: `up6` (ef1030d) = up5 + `crash-fixes` (2da3783) + `hitch` + `kbm`, no conflicts; hle 264, loader 115,
+  prompts 38 tests pass; exe `C:\vt-pr\up6-target\diag\victory.exe`. N2 (its patch into main) under way.
+- The house, first two pictures runs: the preset leaves the room nearly black but for windows and the TV
+  (112715); `VICTORY_AMBIENT_AIR=0` is as dark and adds light specks on floor and ceiling (114043), so the air bound
+  stays. The pictures runs cost about 12 ms a frame (49 ms against 37), so they score pictures, not frames.
+- Smoothness plan (helper, scratchpad `smoothness.md`): standing still the city is steady (040152: every second
+  34 to 40 ms over 15 minutes; all presents over 150 ms in 013950 fall in the load), so the swings come with
+  moving: pipelines made in play (the preset waits 50 ms then drops the draw; larp waits for all and pre-starts a
+  shipped list of 1,970), streaming threads left at idle priority (`VICTORY_TITLE_PRIORITIES=0`, only ever tested
+  standing in the cell), our 33.3 ms cap that never holds a 35 to 56 ms frame (so the interval follows the work),
+  and the driver's features on the focused window (Present 3 to 5 ms focused against 0.3 unfocused, 112715).
+  Started on branches from `up6`: A/B names for the pipeline wait, a 50 ms cap and the texture pieces, with the
+  hitch counts on the A/B phase line (`smooth-ab`); a waitable swap chain with a frame latency of 1
+  (`present-wait`); larp's early pipeline list (`early-list`). Also asked: the launcher row for keyboard and mouse
+  (`launcher-kbm`).
