@@ -32,6 +32,9 @@ LARP_FRAME_THREAD_PRIORITY=1
 # Ported from eyyun's larp PR #1386: the title's second clzero loop is done in one exception, not one a 64-byte line.
 # Intel processors have no clzero.
 LARP_CLZERO_PTR_LOOP=1
+# Ours: the title's first clzero loop, which faulted about 30,000 times a second in the city, is patched once into
+# plain x86-64 (rep stosb over the same lines). Measured: 41.9 ms a frame in the city against 43.7 ms, one boot each.
+LARP_CLZERO_PATCH=1
 # Ported from larp PR #424 by kirksw: copy-queue recording on a worker of its own, contiguous uploads coalesced.
 # kirksw measured submission preparation at 7.1 to 10.3 ms without the six LARP_OPT_ lines and 1.8 to 2.2 ms with
 # them, on an i7-12700K.
@@ -80,7 +83,7 @@ LARP_PIPELINE_WAIT_MS=8
 LARP_FSR_VERSION=3
 # Only larp itself runs: no DLL from a folder of mods is loaded, as on ReVIctory.
 LARP_NO_MODS=1
-# This card only: D3D12's device-removed data (breadcrumbs and page faults), forced on. Measured: a save inside a
-# house lost the device at world entry (0x887A0006) in 3 boots of 3 without it and in none of 2 with it. It costs
-# about 3.6 ms a frame in the city (47.3 against 43.7 ms, one boot each); a crash costs more.
-LARP_D3D12_DRED=1
+# Not set: D3D12's device-removed data (LARP_D3D12_DRED=1). Release 0.3.0 forced it on after a save inside a house
+# lost the device at world entry (0x887A0006) in 3 boots of 3 without it and in none of 2 with it. Then the owner's
+# own save lost the device with it on, so it is no cure, and it costs about 3.6 ms a frame in the city (47.3 against
+# 43.7 ms, one boot each). A save that loses the device at world entry can still try it in the environment.

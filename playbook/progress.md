@@ -315,3 +315,15 @@ RESEARCH.md and backlog.md as well.
   right); City1 with it 47.3 ms (21.1 fps), 3 frames over 100 ms. DRED goes into the preset; RESEARCH.md section 13.
 - larp-base merged into main (3a117cc); launcher 0.3.0 tagged (89fcd34); the engine built for the release in
   `C:\pg-release-030`.
+- After the release: the owner's save (emy, frame generation on) lost the device at world entry with DRED on and
+  passed with it off (52.4 ms rendered). DRED is no cure; the owner said to keep it off; 0.3.1's preset drops it.
+- The emy boot's counter showed the title's first clzero loop trapping about 30,000 times a second in the world.
+  `LARP_CLZERO_PATCH` (ours, 1256da6 in `gellhorn-port`) patches each loop once into a `rep stosb` stub. City1 with
+  it (194224): **41.9 ms (23.9 fps)** against CP6's 43.7, 2 frames over 100 ms, pictures right. The owner's play the
+  same evening: 24 to 25 fps by the owner's count, "smooth". Into the preset and release 0.3.1.
+- larp PR #1629 (`LARP_WAIT_SPIN_US`, vanya890), from the research helper's report: the one City1 boot with it and
+  the clzero patch lost the device at world entry (194005). Parked on `park/wait-spin`; measure it alone later.
+- The rest of that report, checked: no `rdpid` traps in our logs; HVCI already off; the RAM is 2 x 8 GB (two
+  channels of four; the owner buys no RAM); the E5 v4 takes no turbo unlock (only v3 does); large pages do not fit
+  in 16 GB; PR #1611 (scratch on the card) works on the card, which is not the limit. The kernel's Meltdown
+  mitigation off is the owner's call (a security loss).

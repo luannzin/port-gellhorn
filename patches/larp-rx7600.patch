@@ -10065,7 +10065,7 @@ index 0e35dc8..32dddfe 100644
  }
  
 diff --git a/crates/larp-loader/src/console_insn.rs b/crates/larp-loader/src/console_insn.rs
-index 76c35ce..20ef023 100644
+index 76c35ce..92119cf 100644
 --- a/crates/larp-loader/src/console_insn.rs
 +++ b/crates/larp-loader/src/console_insn.rs
 @@ -22,6 +22,10 @@
@@ -10256,7 +10256,7 @@ index 76c35ce..20ef023 100644
  /// A 64-bit general register's number in the encoding (RAX 0 to R15 15).
  fn gpr_number(reg: Register) -> Option<usize> {
      reg.is_gpr64().then(|| reg.number())
-@@ -332,6 +439,86 @@ fn field_of(control: u64) -> (u8, u8) {
+@@ -332,6 +439,112 @@ fn field_of(control: u64) -> (u8, u8) {
      ((control & 63) as u8, ((control >> 8) & 63) as u8)
  }
  
@@ -10340,10 +10340,36 @@ index 76c35ce..20ef023 100644
 +    Some(code)
 +}
 +
++/// port-gellhorn: the title's zeroing loop ([`Op::ZeroLoop`]: `clzero`,
++/// `add rax, 40h`, `cmp rax, limit`, `jb` back) as plain x86-64 at `stub`,
++/// which jumps to `back`, the address after the `jb`: RAX run to where the
++/// loop leaves it, the lines it passes zeroed in one `rep stosb`, the flags
++/// of its last `cmp`, every other register as it was. None when `limit` is
++/// RAX or RSP.
++fn zero_loop_stub(limit: usize, stub: u64, back: u64) -> Option<Vec<u8>> {
++    if limit == 0 || limit == 4 || limit > 15 {
++        return None;
++    }
++    let l = limit as u8;
++    let cmp = [0x48 | ((l >> 3) << 2), 0x39, 0xc0 | ((l & 7) << 3)]; // cmp rax, limit
++    let mut code = vec![0x9c, 0x51, 0x57, 0x50]; // pushfq; push rcx; push rdi; push rax
++    code.extend([0x48, 0x83, 0xc0, 0x40]); // add rax, 40h
++    code.extend(cmp);
++    code.extend([0x72, 0xf7]); // jb to the add
++    code.extend([0x5f, 0x48, 0x89, 0xc1, 0x48, 0x29, 0xf9]); // pop rdi (RAX at the start); mov rcx, rax; sub rcx, rdi
++    code.extend([0x48, 0x83, 0xe7, 0xc0]); // and rdi, -64
++    code.extend([0x50, 0x31, 0xc0, 0xfc, 0xf3, 0xaa, 0x58]); // push rax; xor eax, eax; cld; rep stosb; pop rax
++    code.extend([0x5f, 0x59, 0x9d]); // pop rdi; pop rcx; popfq
++    code.extend(cmp);
++    let end = stub + code.len() as u64;
++    code.extend(jump(end, back)?);
++    Some(code)
++}
++
  /// The arithmetic flags of `cmp a, b` (of `a - b`).
  fn cmp_flags(a: u64, b: u64) -> u32 {
      let r = a.wrapping_sub(b);
-@@ -482,9 +669,97 @@ static ZEROED: AtomicU64 = AtomicU64::new(0);
+@@ -482,9 +695,117 @@ static ZEROED: AtomicU64 = AtomicU64::new(0);
  /// The kinds of [`Op`] logged once, by [`Op::kind`]'s bits.
  #[cfg(windows)]
  static LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -10382,6 +10408,26 @@ index 76c35ce..20ef023 100644
 +            tracing::info!(
 +                "console instructions: extrq and insertq with immediates are replaced by plain code at \
 +                 their first fault (LARP_SSE4A_PATCH=1)"
++            );
++        }
++        on
++    })
++}
++
++/// port-gellhorn: `LARP_CLZERO_PATCH=1` (off unless set): the title's
++/// zeroing loop ([`Op::ZeroLoop`]) is replaced the first time it faults by a
++/// jump to the same work in plain x86-64 ([`zero_loop_stub`]), so a processor
++/// without `clzero` takes no exception there again. On this repository's Xeon
++/// the loop faulted about 33,000 times a second in the city.
++#[cfg(windows)]
++pub(crate) fn clzero_patch() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = std::env::var_os("LARP_CLZERO_PATCH").is_some_and(|v| v == "1");
++        if on {
++            tracing::info!(
++                "console instructions: the clzero zeroing loop is replaced by plain code at its first fault \
++                 (LARP_CLZERO_PATCH=1)"
 +            );
 +        }
 +        on
@@ -10442,7 +10488,7 @@ index 76c35ce..20ef023 100644
  
  /// Does the work of the instruction at `ctx.Rip` if it is one the console's
  /// processor has and this one may lack. Returns -1
-@@ -502,14 +777,31 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+@@ -502,14 +823,38 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
      // SAFETY: `room` bytes from `Rip` stay inside its page, which the
      // processor fetched the instruction from.
      unsafe { std::ptr::copy_nonoverlapping(rip as *const u8, bytes.as_mut_ptr(), room) };
@@ -10471,10 +10517,17 @@ index 76c35ce..20ef023 100644
 +        // its bytes as decoded. Done or not, this pass is emulated below.
 +        unsafe { patch_sse4a(rip, op, bytes.get(..len).unwrap_or(&[])) };
 +    }
++    if let Op::ZeroLoop { limit } = op
++        && clzero_patch()
++    {
++        // SAFETY: as above; the jump covers the `clzero` and the start of
++        // the `add`, which no thread runs (the `clzero` always faults here).
++        unsafe { patch_zero_loop(rip, limit, decoded.next, bytes.get(..5).unwrap_or(&[])) };
++    }
      // SAFETY: forwarded from the caller.
      if !unsafe { apply(ctx, op, decoded.next) } {
          return 0;
-@@ -521,14 +813,36 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+@@ -521,14 +866,36 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
              "console instruction: emulating {name}"
          );
      }
@@ -10517,7 +10570,7 @@ index 76c35ce..20ef023 100644
      }
      -1
  }
-@@ -562,6 +876,10 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
+@@ -562,6 +929,10 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
              // SAFETY: forwarded from the caller.
              return unsafe { zero(ctx, limit, next) };
          }
@@ -10528,7 +10581,7 @@ index 76c35ce..20ef023 100644
          Op::Rdpru => {
              // MPERF and APERF; any other register reads as zero.
              let value = if ctx.Rcx as u32 <= 1 {
-@@ -630,7 +948,7 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
+@@ -630,7 +1001,7 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
                  High: 0,
              };
          }
@@ -10537,7 +10590,7 @@ index 76c35ce..20ef023 100644
      }
      ctx.Rip = next;
      true
-@@ -679,6 +997,62 @@ unsafe fn zero(ctx: &mut CONTEXT, limit: u64, end: u64) -> bool {
+@@ -679,6 +1050,62 @@ unsafe fn zero(ctx: &mut CONTEXT, limit: u64, end: u64) -> bool {
      true
  }
  
@@ -10600,7 +10653,7 @@ index 76c35ce..20ef023 100644
  /// The general register of this number in `ctx`.
  #[cfg(windows)]
  fn gpr(ctx: &mut CONTEXT, number: usize) -> Option<&mut u64> {
-@@ -819,3 +1193,324 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
+@@ -819,3 +1246,386 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
      REPLACING.store(false, std::sync::atomic::Ordering::Release);
      replaced
  }
@@ -10645,8 +10698,9 @@ index 76c35ce..20ef023 100644
 +    if len < 5 || (at & 15) + len > 16 || REPLACING.swap(true, Acquire) {
 +        return false;
 +    }
++    let back = at + len;
 +    // SAFETY: forwarded; this thread holds `REPLACING`.
-+    let replaced = unsafe { patch_held(at, op, code) };
++    let replaced = unsafe { patch_held(at, code, |stub| sse4a_stub(op, stub, back)) };
 +    REPLACING.store(false, Release);
 +    if replaced {
 +        let n = PATCHED.fetch_add(1, Relaxed) + 1;
@@ -10660,14 +10714,42 @@ index 76c35ce..20ef023 100644
 +    replaced
 +}
 +
-+/// [`patch_sse4a`]'s work, with [`REPLACING`] held: the stub written to the
-+/// room (made at the first), then the jump to it over the instruction. The
-+/// room is taken only once the jump is there.
++/// port-gellhorn: [`clzero_patch`]: the zeroing loop at `at`, `end` the
++/// address after its `jb`, replaced by a jump to its [`zero_loop_stub`] over
++/// its first 5 bytes `code` (the rest is never run). Not where those 5 lie
++/// over the end of their aligned 16 bytes, nor while another thread changes
++/// code: it is emulated then, and the next fault there tries again.
++///
++/// # Safety
++/// `at` is the loop's `clzero` in the title's code, which stays mapped, and
++/// `code` its first 5 bytes.
++#[cfg(windows)]
++unsafe fn patch_zero_loop(at: u64, limit: usize, end: u64, code: &[u8]) -> bool {
++    use std::sync::atomic::Ordering::{Acquire, Release};
++    if code.len() != 5 || (at & 15) + 5 > 16 || REPLACING.swap(true, Acquire) {
++        return false;
++    }
++    // SAFETY: forwarded; this thread holds `REPLACING`.
++    let replaced = unsafe { patch_held(at, code, |stub| zero_loop_stub(limit, stub, end)) };
++    REPLACING.store(false, Release);
++    if replaced {
++        tracing::info!(
++            at = format_args!("{at:#x}"),
++            "console instruction: clzero loop replaced by plain code (LARP_CLZERO_PATCH)"
++        );
++    }
++    replaced
++}
++
++/// [`patch_sse4a`]'s and [`patch_zero_loop`]'s work, with [`REPLACING`]
++/// held: the stub `body` makes for its address written to the room (made at
++/// the first), then the jump to it over `code`. The room is taken only once
++/// the jump is there.
 +///
 +/// # Safety
 +/// As [`patch_sse4a`].
 +#[cfg(windows)]
-+unsafe fn patch_held(at: u64, op: Op, code: &[u8]) -> bool {
++unsafe fn patch_held(at: u64, code: &[u8], body: impl FnOnce(u64) -> Option<Vec<u8>>) -> bool {
 +    use std::sync::atomic::Ordering::Release;
 +    if STUBS.load(Relaxed) == 0 {
 +        STUBS.store(near(at).unwrap_or(NO_STUBS), Release);
@@ -10678,8 +10760,7 @@ index 76c35ce..20ef023 100644
 +    }
 +    let used = STUBS_USED.load(Relaxed);
 +    let stub = base + used;
-+    let back = at + code.len() as u64;
-+    let (Some(body), Some(jump)) = (sse4a_stub(op, stub, back), jump(at, stub)) else {
++    let (Some(body), Some(jump)) = (body(stub), jump(at, stub)) else {
 +        return false;
 +    };
 +    if used + body.len() as u64 > STUBS_LEN {
@@ -10774,6 +10855,40 @@ index 76c35ce..20ef023 100644
 +mod tests {
 +    use super::*;
 +    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
++
++    /// port-gellhorn: the zeroing loop's stub ([`zero_loop_stub`]), run on
++    /// this processor: RAX where the loop leaves it (from an unaligned start,
++    /// five passes) and the five lines it passes zeroed, nothing around them.
++    /// R11 is the limit, as the title has it.
++    #[test]
++    fn the_zeroing_loop_stub_does_what_the_loop_does() {
++        // SAFETY: memory of our own; the code written there is run once.
++        unsafe {
++            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as u64;
++            let data = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as u64;
++            assert!(page != 0 && data != 0);
++            std::ptr::write_bytes(data as *mut u8, 0xab, 4096);
++            let start = data + 64 + 8;
++            let limit = start + 64 * 5 - 10;
++            let mut code = vec![0x49, 0xbb]; // mov r11, limit
++            code.extend(limit.to_le_bytes());
++            code.extend([0x48, 0xb8]); // mov rax, start
++            code.extend(start.to_le_bytes());
++            let back = page + 0x200;
++            code.extend(zero_loop_stub(11, page + code.len() as u64, back).unwrap());
++            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
++            *(back as *mut u8) = 0xc3; // ret
++            let run: extern "C" fn() -> u64 = std::mem::transmute(page);
++            assert_eq!(run(), start + 64 * 5);
++            let bytes = std::slice::from_raw_parts(data as *const u8, 4096);
++            assert!(bytes[..64].iter().all(|&b| b == 0xab));
++            assert!(bytes[64..64 * 6].iter().all(|&b| b == 0));
++            assert!(bytes[64 * 6..].iter().all(|&b| b == 0xab));
++            assert!(zero_loop_stub(0, page, back).is_none() && zero_loop_stub(4, page, back).is_none());
++            VirtualFree(page as *mut _, 0, MEM_RELEASE);
++            VirtualFree(data as *mut _, 0, MEM_RELEASE);
++        }
++    }
 +
 +    /// The other zeroing loop (`mov rax, r10; add r10, 40h; clzero; cmp r10,
 +    /// r11; jb` to the `mov`), faulting at its `clzero`, is done whole: RAX's
@@ -10939,10 +11054,10 @@ index 8afdd46..74caa18 100644
      // given; the title's own filter, once it sets one, takes the place of
      // ours and calls `report_unhandled` first.
 diff --git a/docs/environment-variables.md b/docs/environment-variables.md
-index ce2a7f2..18f9b76 100644
+index ce2a7f2..c365dc1 100644
 --- a/docs/environment-variables.md
 +++ b/docs/environment-variables.md
-@@ -111,6 +111,11 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
+@@ -111,6 +111,12 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
  | `LARP_DSTORAGE_STAGING_MB` | `<16..512>` (clamped) | `32` (the title's requested size when unset) | DirectStorage staging buffer size in MiB for fast NVMe drives. |
  | `LARP_STACKS_AT_KILL` | `0`, `1` | `0` | `1` prints every thread's stack when the title's 30 s watchdog kills the run (write to address 0, `+0x23cf683`), to name what the frame loop was stuck in. |
  | `LARP_TITLE_WATCHDOG` | `0` | unset (left alone) | `0` tells the title's 30 s watchdog to quit (1.0.2.1 only), so a long stall is not ended as a crash at `+0x23cf683`. A real hang then stays a hang. |
@@ -10951,10 +11066,11 @@ index ce2a7f2..18f9b76 100644
 +| `LARP_SSE4A_PATCH` | `0`, `1` | `0` | Intel processors only (they lack AMD's SSE4a): each `extrq` / `insertq` with immediates of the title is replaced at its first fault by a jump to the same work in plain x86-64, instead of being emulated in the exception handler at every pass. On a Xeon E5-2680 v4 one `insertq` (`+0x2e7ff1`) faulted 450 to 2,300 times a second for a whole run; with the replacement, none (12 places replaced). From port-gellhorn's ReVIctory-based engine, as foxhound PR #386 does. The log says `console instruction: insertq replaced by plain code` once per place. |
 +| `LARP_LOD_HOLD` | `0`, `1` | `0` | 1.0.2.1 only. Keeps the world LOD scale (`+0xa15e200`), the distance made of it (`+0x6b520b0`, `clamp(s, 0, 1) * 950 + 50` m), the small-object cull threshold (`+0x684984c`) and the vehicle LOD bias (`+0x8fe0850`) at what the last settings apply was given (`lod_scale`, `small_cull_threshold`, `vehicle_lod_bias` of `settings.ini`, `LARP_TITLE_SETTINGS` or the menu), looked at twice a second. Without it the title's LOD start-up (`+0x1df5040`) stores 1.0 into the scale during the load, so a `lod_scale` set here is lost before the world shows. The apply's three copies (`+0x224360a`, `+0x2243651`, `+0x2243720`) are compared first; another build holds nothing. The log says `lod hold: put back` for the first 16 values it puts back. Detail pops nearer at a lower scale, and a change the game's own scripts make is undone. After up5's `detail.rs` (ReVIctory) and the extreme fork. |
 +| `LARP_CLZERO_PTR_LOOP` | `1`/`on`/`true` to enable | off | Processors without `clzero` (every Intel one, AMD before Zen): the title's second zeroing loop, `mov rax, ptr; add ptr, 40h; clzero; cmp ptr, limit; jb` back to the `mov`, is done whole in one exception, as the first (`clzero; add rax, 40h; cmp rax, limit; jb`) always was, instead of one exception per 64-byte line. The head before the `clzero` is checked in its page; elsewhere the `clzero` is done alone, as before. eyyun's PR #1386 names this form (it rewrites both at load time); how often the title runs it was not counted there or here. With the switch, the report of exceptions handled (at 65,536 and every power of two after) comes at info level as `console instructions: clzero N, clzero loop N, clzero pointer loop N, ...`, so a run shows how many single `clzero` faults are left. |
++| `LARP_CLZERO_PATCH` | `1` to enable | off | Processors without `clzero`: the title's first zeroing loop (`clzero; add rax, 40h; cmp rax, limit; jb`) is replaced at its first fault by a jump to the same work in plain x86-64 (`rep stosb` over the same 64-byte lines, the same `rax` and flags after it), so it no longer faults at all. In the city on a Xeon E5-2680 v4 that loop faulted about 30,000 times a second (the `clzero loop` count); with the switch the count stays at the five places it patches during boot, and port-gellhorn measured 41.9 ms a frame against 43.7 ms in its City1 save (one boot each, same evening). The log says `console instruction: clzero loop replaced by plain code` once per place. From port-gellhorn. |
  | `LARP_MEMORY_ORPHANS` | `0`, `1` | `0` | Experimental (#468): releases the host copies of buffers the game has freed that only the address table of memory-reading shaders still holds, once idle for 8 frames, instead of keeping them until all 1,023 numbers are in use. Not yet checked in play; the `memory:` lines in the log (once a minute) show what it lets go. |
  | `LARP_HOST_RAM_FLOOR_MB` | `<MiB>`, `0` | `768` | Least free physical RAM (MiB) for making a new card-side shadow copy; below it copies stay on the host instead. `0` = off. Uploads that return host memory are never gated. |
  | `LARP_NO_ADVISOR` | `0`, `1` | `0` | Silences startup NVIDIA shader heap and XMP/EXPO RAM speed warnings. |
-@@ -135,7 +140,19 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
+@@ -135,7 +141,19 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
  | `LARP_HEAP_FIRST_LANE` | `0`, `1` | `1` on Windows AMD, `0` on NVIDIA / Wine | Shader translation: scalarizes non-constant, uniform pixel-shader descriptor heap indices via `WaveReadLaneFirst` before the view/sampler heap clamp. Fixes `0x887A0006` (`DXGI_ERROR_DEVICE_HUNG`) view-heap page faults on Windows AMD (`amdxc64.dll`, RDNA 2/3/4 — #151, #636) without touching compute shaders (no green water/lights). Part of the shader cache key. |
  | `LARP_EVEN_PACING` | `0`, `1` | `0` | Frame pacing: a frame begins at least one frame interval after the last one began, and is never begun early to catch up after a late one (otherwise a 45 ms frame at a 33 ms cap is followed by one 14 ms later, which frame generation shows as judder). From Zelbrad/VIda-LARP; not yet measured here. |
  | `LARP_AUDIO_LOCK` | `1` to enable, `0`/`off` to disable | off | Locks APU heap pages (XMA input and rings) in the process's working set, up to 1 GiB, so a long session that has paged most of larp's committed memory out does not make a burst of new voices wait on those pages and miss the mixer's deadline. |

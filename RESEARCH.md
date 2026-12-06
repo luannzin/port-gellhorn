@@ -2149,3 +2149,26 @@ announced are sent), `LARP_COPY_RUNS_ORDERED`, `LARP_JOURNAL_INDEX`, `LARP_CLZER
 title's 1.0 back to 0.5 after its start-up). All together, so which of them gave the 7.6 ms is not split. DRED's forced
 breadcrumbs change the driver's work enough that the house's hang goes away; why is open (a stack of the hang with
 DRED's page-fault part alone, or larp's issue #430's fixes, are the next steps).
+
+### The clzero patch (2026-12-06, night; release 0.3.1)
+
+After the release the owner's own save (profile emy, frame generation on) lost the device at world entry with DRED
+on, and passed with it off (192737: 52.4 ms rendered, 43 frames over 100 ms, frame generation on). So DRED is no cure
+for the hang at world entry, and 0.3.1's preset leaves it off.
+
+The `console instructions:` counter of that boot showed the title's first clzero loop (`clzero; add rax, 40h; cmp rax,
+limit; jb`) trapping about 30,000 times a second in the world: 609,311 at 22:29:12, 3,686,869 at 22:30:54, about 200 MiB
+a second zeroed by the exception handler. larp already did each loop run in one exception; `LARP_CLZERO_PATCH=1`
+(ours) replaces the loop at its first fault by a jump to a stub that does the same work with `rep stosb` and leaves
+`rax` and the flags as the loop does (a unit test runs the stub against an unaligned start). The count then stays at
+the 5 places patched during boot.
+
+| Boot | Middle frame | Frames over 100 ms | Note |
+|---|---|---|---|
+| CP6 (183657), City1, the preset without DRED | 43.7 ms (22.9 fps) | 10 | the baseline, the same evening |
+| 194005, City1, CP6 with `LARP_CLZERO_PATCH=1` and `LARP_WAIT_SPIN_US=50` | | | device lost at world entry (0x887A0005 then 0x887A0006) |
+| 194224, City1, CP6 with `LARP_CLZERO_PATCH=1` | 41.9 ms (23.9 fps) | 2 | 87 over 50 ms, the card busy 84 %, pictures right |
+
+`LARP_WAIT_SPIN_US` is larp PR #1629 by vanya890 (title waits polled briefly before blocking; 6 to 8 % on a 5800X3D in
+the research report). It is parked on the branch `park/wait-spin` of our larp checkout and not in the patch: the one
+boot with it lost the device, and the hang at world entry comes and goes, so one boot proves nothing either way.
