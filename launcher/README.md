@@ -29,7 +29,7 @@ The test PC has an RX 7600, a processor with 28 threads and 16 GB of memory. A s
 - **Play.** What is ready, how much memory is free, and the button. The window closes while you play, because the game
   needs the memory. A small process without a window stays, backs up your saves before and after, and opens the
   launcher again when the game ends.
-- **Video.** Screen, detail, upscaler, frame generation, frame limit. Those with F1 beside them can also be changed
+- **Video.** Screen, the console the game sees, upscaler, frame generation, frame limit. Those with F1 beside them can also be changed
   while you play, in the menu that F1 opens.
 - **Controls.** Which key does what. Keys cannot be changed yet.
 - **Saves.** Backups before and after each play, backups with a name, restore, undo, and zips in and out. No save
@@ -59,8 +59,9 @@ Only when the engine is built on your PC:
 | Git, Rust, Visual Studio Build Tools, only when missing | Microsoft's winget, in its own window, when you press Install | winget's own checks; it asks you first |
 
 Either way, Microsoft's and AMD's DLLs must carry their signatures, the new engine must answer before it is used, and
-the one before is kept: Updates has a button that goes back to it. The button for AMD's drivers opens AMD's page in your
-browser.
+the one before is kept: Updates has a button that goes back to it when it is of this launcher's version. The game
+starts only with the engine of this launcher's version, because its settings are for that engine: when an update of the
+launcher brings a new engine, the Engine step comes back first. The button for AMD's drivers opens AMD's page in your browser.
 
 A launcher built without the owner's key (see "Make a release") cannot check a signature. It looks for no updates and
 no ready-made engine, and builds the engine on your PC.

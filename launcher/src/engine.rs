@@ -75,8 +75,12 @@ pub fn said(dirs: &Dirs, key: &str) -> String {
     get(&text, key).unwrap_or_default().to_owned()
 }
 
+/// An engine before the one in use that this launcher can play with: one of its own recipe. One of an older launcher
+/// would only bring the Engine step back.
 pub fn has_previous(dirs: &Dirs) -> bool {
-    dirs.engine().join("previous").join("victory.exe").is_file()
+    let previous = dirs.engine().join("previous");
+    previous.join("victory.exe").is_file()
+        && fs::read_to_string(previous.join("engine.txt")).is_ok_and(|text| text.starts_with(&recipe()))
 }
 
 /// A program the build needs.
@@ -493,11 +497,12 @@ mod tests {
         assert!(install(&dirs).is_err());
         assert_eq!(status(&dirs), Status::Ready);
 
-        // A newer one does, and the old one can come back.
+        // A newer one does, and the old one can come back, but only one of this launcher is offered.
         compile(&dirs, &program, &job).unwrap();
         install(&dirs).unwrap();
-        fs::write(dirs.engine().join(r"previous\engine.txt"), "commit=old\n").unwrap();
         assert!(has_previous(&dirs));
+        fs::write(dirs.engine().join(r"previous\engine.txt"), "commit=old\n").unwrap();
+        assert!(!has_previous(&dirs));
         go_back(&dirs).unwrap();
         assert_eq!(status(&dirs), Status::Older);
         go_back(&dirs).unwrap();
