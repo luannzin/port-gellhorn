@@ -171,3 +171,16 @@ RESEARCH.md and backlog.md as well.
   that no console and upscaler choice sets an output, scale or upscaler that crashes; 38 tests, clippy, fmt pass.
   The owner's in-play break of 12-05 (a 32 MB allocation after a stall at frame 1659) is another path, still open
   (B55). Engine-side guards proposed (B58).
+- larp's sweep without the card's drain (helper, branch `sweep-no-drain` 3201253 and 658e8aa): our preset does reach
+  the drain (relay on, late stage 3; at most once every 1.5 s, when flights are in the air). `VICTORY_SWEEP_SETTLE=0`
+  skips it (default 1 = as before; kept when `VICTORY_UPCOPY_CHECK=1`); the frame line now ends with
+  `sweep_drains=N (worst X ms), undrained=M`. Every path the sweep can free was read and goes through `retire`, a
+  pool filled only after its submission ran, or the fence (table in the helper's report); none had to change. 701
+  graphics tests pass both ways, but no test reaches the new branch, so the game run is the test. Merged into
+  `smooth1` (566da8c) with the rest.
+- The disk was down to 6.8 GB free (owner). Build folders of merged or parked branches deleted (cargo output, no
+  links inside, rebuilt on demand): 50 GB, now 56.7 GB free. Left for the owner to decide: old pictures folders
+  of 12-03 to 12-05 (about 16 GB, scored in RESEARCH.md), an old session's temporary clones of 12-02 (15.8 GB), the
+  lab recordings in `C:\victory-captures` (21.7 GB).
+- `smooth1` rebuilt with the sweep; the smoothness runs started in the city at the 33.3 ms cap: `sm-even`, `sm-sweep`,
+  `sm-pw1`, `sm-hot`, `sm-cap50`, `sm-pw2`, `sm-cold`.

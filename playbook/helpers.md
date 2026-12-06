@@ -64,4 +64,5 @@ the repository and out of reports beyond setting names and small values.
 | A launcher screenshot job ran behind a Windows dialog and held the build and run lock 25 minutes | README.md rule 2 | helpers never run the launcher's GUI |
 | A release-tree run (`wt-clean`) opened the title's fresh setup: no `victory.toml`, so the launcher's data folder | README.md rule 2 | copy `C:\vt-pr\up5\victory.toml` into every worktree that runs the game; check the log's `saves=` points at `C:\vt-pr\updata` |
 | The AVX2 helper read `locked.ps1` once with `cat` in Bash | the owner's native-tools rule | read with Read, even scripts; the brief says so, repeat it |
+| The lead read a build's output file with `Get-Content` | the owner's native-tools rule | read output files with Read |
 | A port of larp code raised the harness's "untrusted code" warning | malware care | expected for a port: checked that larp's clone has no build folder and no change, and that the port is one file of ours |
