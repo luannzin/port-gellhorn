@@ -2040,5 +2040,11 @@ threads, backlog B37 and the recompiled functions) and about 2 ms off the card. 
 still does not show the drops the owner feels while moving. Those need the hitch counter in the owner's own play
 (T5). Not measured yet: whether the second monitor, the missing foreground boost or the mute change the frame.
 
+Where the threads run, swapped every 10 s in the city (`VICTORY_AB=10,VICTORY_LANE_CORE,VICTORY_TITLE_FREE`, run
+020103, phases 14 to 40 after the load, the middle of each phase's median): neither 43.3 ms, our submitting thread on
+a core of its own 44.6, the title's threads on any processor 44.5, both 45.0. The phases wander from 40.1 to 49.0 ms
+on their own, so none of the three is ahead. As in the cell (section 11), where the threads are put does not give
+the card its idle time back. Set aside, off.
+
 The plan moves the city first (`playbook/plan.md`, steps C1 to C5): its baseline, a hitch count beside the middle
 frame, stutter by its cause, the interior light, and which of the card or the threads limits the city.

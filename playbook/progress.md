@@ -27,6 +27,10 @@ RESEARCH.md and backlog.md as well.
   functions, half floats, clean-up 63; six switches 0.5.0 no longer reads dropped), and an older engine no longer
   counts as ready, so Play cannot run the 0.1.1 engine with the new preset. Build and 37 tests pass. The engine
   helper merges it with the new patch and runs the preset test against a 0.5.0 base.
+- `city-ab-cores` (020103): the submitting thread on its own core, the title's threads anywhere, both: 44.6, 44.5
+  and 45.0 ms against 43.3 with neither. Nothing; set aside as in the cell.
+- A launcher screenshot job of a helper stuck behind a Windows dialog and held the build and run lock for 25
+  minutes (02:13 to 02:37); stopped. The launcher's GUI is not run by helpers any more.
 - T5 done on branch `hitch` (c58277b, not merged): the frame-rate line of every 5 s ends with
   `| worst=<ms>ms, over50=<n>, over100=<n>` over all presents since the line before, overlay or not;
   `run-medians3.ps1` prints hitches a minute and the worst frame beside its old line. In the city half the frames
