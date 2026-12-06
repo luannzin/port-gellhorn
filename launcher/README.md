@@ -59,8 +59,9 @@ Only when the engine is built on your PC:
 | Git, Rust, Visual Studio Build Tools, only when missing | Microsoft's winget, in its own window, when you press Install | winget's own checks; it asks you first |
 
 Either way, Microsoft's and AMD's DLLs must carry their signatures, the new engine must answer before it is used, and
-the one before is kept: Updates has a button that goes back to it. The button for AMD's drivers opens AMD's page in your
-browser.
+the one before is kept: Updates has a button that goes back to it when it is of this launcher's version. The game
+starts only with the engine of this launcher's version, because its settings are for that engine: when an update of the
+launcher brings a new engine, the Engine step comes back first. The button for AMD's drivers opens AMD's page in your browser.
 
 A launcher built without the owner's key (see "Make a release") cannot check a signature. It looks for no updates and
 no ready-made engine, and builds the engine on your PC.

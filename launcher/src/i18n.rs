@@ -555,7 +555,6 @@ const LINES: &[(&str, &str)] = &[
     ("It was made", "Foi feito"),
     ("by this project", "por este projeto"),
     ("on this PC", "neste PC"),
-    ("This launcher has a newer one.", "Este launcher tem um mais novo."),
     ("It has all the changes of this launcher.", "Ele tem todas as mudanças deste launcher."),
     ("Make the new engine", "Fazer o motor novo"),
     ("Get the new engine", "Baixar o motor novo"),
