@@ -147,3 +147,12 @@ RESEARCH.md and backlog.md as well.
   larp code reads that list at its head; larp replays its own record of every pipeline made. So no gain here;
   parked. What it shows: our own list is a ready start for a new user's cold cache (the launcher's first run), a
   candidate for a later release.
+- N3's first two fix branches done and merged into a test build `smooth1` (up6 + both, 38f502a; exe
+  `C:\vt-pr\smooth1-target\diag\victory.exe`): `smooth-ab` (c282410) puts the worst frame and the counts over 50 and
+  100 ms on every A/B phase line and adds A/B names for the 5 ms pipeline wait (`VICTORY_PIPELINE_WAIT_SHORT`), a
+  50 ms cap (`VICTORY_CAP_50`) and 4 ms texture pieces (`VICTORY_TEXTURE_PIECE_SHORT`); it also stops a menu change
+  of the cap from being saved for later runs when only the A/B made it. `present-wait` (53213b4): a waitable swap
+  chain (`VICTORY_PRESENT_WAIT=1|2`, read at start, not with frame generation) and larp's even pacing
+  (`VICTORY_EVEN_PACING=1`, live, from larp fb0a3f0). All off by default; unit tests and diag builds pass. Runs
+  planned in the city at the launcher's 33.3 ms cap: `sm-even`, `sm-pw1`, `sm-pw2`, `sm-cap50`, `sm-hot`,
+  `sm-cold` (matrix22).
