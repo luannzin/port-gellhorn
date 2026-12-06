@@ -268,7 +268,7 @@ pub mod tests {
         let there = variables("keyboard_mouse=0\nfull_screen=1\nquality=console\n", "", false, 12);
         assert_eq!(there["VICTORY_THIN_THREADS"], "8");
         assert_eq!(there["VICTORY_BORDERLESS"], "1");
-        for name in ["VICTORY_INPLACE", "VICTORY_POOL_SMALL", "VICTORY_KBM_GTA", "VICTORY_TITLE_QUALITY"] {
+        for name in ["VICTORY_INPLACE", "VICTORY_CARD_ROOM_FOR_WINDOWS", "VICTORY_KBM_GTA", "VICTORY_TITLE_QUALITY"] {
             assert!(!there.contains_key(name), "{name}");
         }
         assert!(here.contains_key("VICTORY_CARD_WINDOWS_MB"));
@@ -313,12 +313,12 @@ pub mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        // (The folder of AMD's files is a place on this PC and not a setting.)
+        // (The folder of AMD's files, and whether the card is NVIDIA's, are facts of this PC and not settings.)
         let set: BTreeMap<&str, &str> = text
             .lines()
             .filter(|l| l.starts_with("VICTORY_"))
             .filter_map(|l| l.trim_end().split_once('='))
-            .filter(|(k, _)| *k != "VICTORY_FIDELITYFX_DIR")
+            .filter(|(k, _)| !["VICTORY_FIDELITYFX_DIR", "VICTORY_NVIDIA"].contains(k))
             .collect();
         let ours: BTreeMap<&str, &str> = preset().into_iter().map(|v| (v.name, v.value)).collect();
         assert!(!set.is_empty(), "the script printed nothing: {text}{}", String::from_utf8_lossy(&out.stderr));
