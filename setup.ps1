@@ -18,10 +18,10 @@ $fsrFrom = 'https://raw.githubusercontent.com/ReTerryDavis/ReVIctory/44406e7aafc
 $hashes = @{
     'D3D12Core.dll' = '156098a8827828f378fc62d1a148b44cd062429e7dec14f109540f7b5b2048df'
     'd3d12SDKLayers.dll' = 'c88965578df1e99c12beb178c77aee0c0359c85f0f50e506cb08afe12ec10cdd'
-    'LICENSE.txt' = 'FSR-LICENSE'
-    'amd_fidelityfx_framegeneration_dx12.dll' = 'FSR-FRAMEGENERATION'
-    'amd_fidelityfx_loader_dx12.dll' = 'FSR-LOADER'
-    'amd_fidelityfx_upscaler_dx12.dll' = 'FSR-UPSCALER'
+    'LICENSE.txt' = '30ff9c2bbc8c30557785e9c4858eb445374ced643eaa6f7c9f49ef64a90ae689'
+    'amd_fidelityfx_framegeneration_dx12.dll' = 'e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6'
+    'amd_fidelityfx_loader_dx12.dll' = 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'
+    'amd_fidelityfx_upscaler_dx12.dll' = 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'
 }
 
 # True when each file has its hash and, if it is a DLL, the signature of $maker. Says what is wrong otherwise.

@@ -43,10 +43,10 @@ const FSR: &str = "2.4.0";
 const FSR_FROM: &str =
     "https://raw.githubusercontent.com/ReTerryDavis/ReVIctory/44406e7aafc7b2185bd691c17f81d053223223b9/bin/fidelityfx-2.4.0";
 const FSR_FILES: [(&str, &str); 4] = [
-    ("LICENSE.txt", "FSR-LICENSE"),
-    ("amd_fidelityfx_framegeneration_dx12.dll", "FSR-FRAMEGENERATION"),
-    ("amd_fidelityfx_loader_dx12.dll", "FSR-LOADER"),
-    ("amd_fidelityfx_upscaler_dx12.dll", "FSR-UPSCALER"),
+    ("LICENSE.txt", "30ff9c2bbc8c30557785e9c4858eb445374ced643eaa6f7c9f49ef64a90ae689"),
+    ("amd_fidelityfx_framegeneration_dx12.dll", "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"),
+    ("amd_fidelityfx_loader_dx12.dll", "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"),
+    ("amd_fidelityfx_upscaler_dx12.dll", "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"),
 ];
 const AMD: &str = "Advanced Micro Devices";
 
