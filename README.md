@@ -12,9 +12,9 @@ ReVIctory runs the Xbox Series build of Grand Theft Auto VI on Windows from your
 for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
-frames a second. Release 0.2.0 renders about **[[N]] frames a second** in the first room (22 in release 0.1.1),
-[[N to N]] in the city and 8 to 16 in the prologue's cutscene. FSR frame generation shows about double that, **up to
-[[N]]**, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
+frames a second. Release 0.2.0 renders about **27 frames a second** in the first room (22 in release 0.1.1),
+24 to 28 in the city standing still and 8 to 16 in the prologue's cutscene. FSR frame generation shows about double
+that, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
 ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
 failed too.
 
@@ -37,13 +37,13 @@ failed too.
 ## Status
 
 Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.2.0, as of
-[[date]]:
+2026-12-06:
 
 | Part | Status | How far |
 |---|---|---|
 | Menus, with the keyboard | Works | Every run below starts through them |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right |
-| The first playable room | Works | About [[N]] frames a second rendered in release 0.2.0, 22 in release 0.1.1 |
+| The first playable room | Works | About 27 frames a second rendered in release 0.2.0, 22 in release 0.1.1 |
 | FSR frame generation, FSR 3.1 and 4 | Works | Up to 40 frames a second shown |
 | Sound | Works | 97 to 100 % of real time in the cutscene |
 | Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
@@ -52,11 +52,11 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
 | Launcher, English and Portuguese | [Version 0.2.0](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
 | Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room |
-| 30 frames a second rendered | Open | Some runs in the first room pass it (the best 31.6 ms), not the middle of them ([[N]] ms), and not the city |
-| The open world | Works, slow | I played the city for about 100 minutes on the 0.5.0 engine: 15 to 20 frames a second by my count, with drops and hitches. [[from the lead: C1's measured number, or nothing]] |
+| 30 frames a second rendered | Open | Some runs in the first room pass it (the best 31.6 ms), not the middle of them (36.7 and 37.6 ms in release 0.2.0's runs), and not the city |
+| The open world | Works, slow | I played the city for about 100 minutes on the 0.5.0 engine: 15 to 20 frames a second by my count, with drops and hitches. Standing still, release 0.2.0 renders 24 to 28 (35 to 41 ms a frame) |
 
-Each change to the layer's code comes with unit tests: [[N]] in the graphics part, [[N]] in the shader
-translator, [[N]] in the texture formats and [[N]] in the system part passed on the engine of release 0.2.0
+Each change to the layer's code comes with unit tests: 700 in the graphics part, 320 in the shader
+translator, 44 in the texture formats and 257 in the system part passed on the engine of release 0.2.0
 (`cargo test`). Those that draw run on the RX 7600 itself.
 
 ## Launcher
@@ -127,7 +127,7 @@ Each row adds to the one above it. Every figure is from that run's own log, per 
 | Textures seen through another format are read in place, not copied (play-20261203-022057, the measuring build; 22.1 in the same hour's run without it) | 21.9 to 22.5 | 44 to 46 ms | 36 to 38 ms | 93 to 100 % |
 | The list of views fits the part of the card the processor can write (play-20261203-204028 to 211816, the measuring build, no frame generation; 22.8 in the same evening's run without it) | **24.3 to 25.5** | **39.2 to 41.1 ms** | 36 to 37 ms | 98 to 99 % |
 | Memory the game leaves alone sleeps (swapped every 8 s inside play-20261203-211816) | 25.1, the card being the limit | 39.8 ms | **34.6 ms**, 36.5 without | 98 to 99 % |
-| Release 0.2.0: ReVIctory 0.5.0 with the patch, 2.5 GB of the game's memory on the card, the plain build ([[runs]]) | **[[N]]** | **[[N]] ms** | [[N]] ms | [[N]] % |
+| Release 0.2.0: ReVIctory 0.5.0 with the patch, 2.5 GB of the game's memory on the card, the plain build (play-20261206-044501 and 045108, the window on the second screen and not in front) | **26.6 to 27.2** | **36.7 to 37.6 ms** | 33 to 34 ms | 88 to 91 % |
 
 Two of the middle rows (152458 and 153918) are from a PC that was in other use for part of the day.
 The step "stays on the card" was also swapped on and off every 10 seconds in one run
@@ -379,7 +379,7 @@ mattered:
   kind the device does not take (ReVIctory PR #175), a compare list sent in the same call as the lists that change
   its buffer (PR #52), and windows the card wrote dropped while the game still maps them (627da77). 0.5.0 itself
   brings c8e29fa, upstream's fix for two crashes on AMD cards, which 0.1.1's engine lacked. I played "Gone Fishing"
-  to the end on the 0.5.0 engine before the guards went in. [[from the lead: "And again with them." if so]]
+  to the end on the 0.5.0 engine before the guards went in; not yet again with them.
 - **Room on the card for the game's memory** (`VICTORY_CARD_WINDOWS_MB=2560`, `VICTORY_CARD_ROOM_FOR_WINDOWS=1` in
   the script, `VICTORY_POOL_TIGHT` on). 2.5 GB of it on the card instead of 1 GB, with room kept while the world
   loads so that textures do not fill the card first: 34.8, 32.4, 35.3 and 32.8 ms a frame against 36.2 and 36.1, by
@@ -575,13 +575,14 @@ compared at full size yet.
 
 ## Known problems
 
-- **About [[N]] frames a second rendered** in the first room, [[N to N]] in the city and 8 to 16 in the prologue's
-  cutscene, not 30; up to [[N]] shown only with frame generation.
+- **About 27 frames a second rendered** in the first room, 24 to 28 in the city standing still and 8 to 16 in the
+  prologue's cutscene, not 30; about double shown only with frame generation.
 - **Drops and hitches in the city** make it feel like stutter even where the middle frame holds. I am counting them
   now.
 - **The game can still close.** In about 100 minutes of the city on the 0.5.0 engine, before the crash guards went
   in, it ended three times: one hang ended by the game's own watchdog, the kind the guards are for, and two lost
-  devices (0x887A0007), not explained yet. [[from the lead: R4's 15 minutes, with or without an error]]
+  devices (0x887A0007), not explained yet. With the guards, one 15-minute run standing in the city ended without
+  an error; that is not a long play yet.
 - **The picture is below the consoles'.** It is the Series S profile at 1280x720, upscaled, and
   the title's ray-traced light has no structures to hit (see Light and air).
 - **Characters in the prologue's cutscene stopped following it** with the texture limit at 2 GB

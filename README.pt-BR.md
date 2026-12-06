@@ -15,22 +15,22 @@ bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tela), na versão 0.2.0, até [[data]]:
+Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tela), na versão 0.2.0, até 2026-12-06:
 
 | Parte | Como está |
 |---|---|
 | Menus, com o teclado | Funciona |
 | Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo |
-| Primeira sala jogável | Funciona: cerca de [[N]] frames por segundo na versão 0.2.0 (22 na 0.1.1) |
-| Geração de frames FSR | Funciona: até [[N]] frames por segundo na tela |
+| Primeira sala jogável | Funciona: cerca de 27 frames por segundo na versão 0.2.0 (22 na 0.1.1) |
+| Geração de frames FSR | Funciona: cerca do dobro na tela |
 | Som e saves | Funcionam |
 | Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 frames por segundo na primeira sala |
-| A cidade | Funciona, devagar: joguei uns 100 minutos, 15 a 20 frames por segundo na minha contagem, com travadas. Os interiores ficam claros ou escuros demais |
+| A cidade | Funciona, devagar: joguei uns 100 minutos, 15 a 20 frames por segundo na minha contagem, com travadas. Parado, a versão 0.2.0 desenha 24 a 28 (35 a 41 ms por frame). Os interiores ficam claros ou escuros demais |
 | "Gone Fishing", o crash da [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passa: joguei até o fim no motor 0.5.0, a ilha inclusive |
 | 30 frames por segundo de verdade | Ainda não: só em alguns testes na primeira sala |
 
 Desde a versão 0.2.0 o motor do launcher é o ReVIctory 0.5.0 com as minhas mudanças e as correções de crash. A
-primeira sala leva [[N]] ms por frame no meio de [[N]] testes ([[N]] frames por segundo), e [[N]] ms no melhor. Em
+primeira sala levou 36,7 e 37,6 ms por frame em dois testes da versão 0.2.0 (27,2 e 26,6 frames por segundo). Em
 2026-12-05 liguei o Resizable BAR na BIOS e, com um driver mais novo, o
 processador passou a ver os 7,98 GB da placa. Três testes assim deram 35,9, 33,9 e 35,2 ms: nada mudou no frame. O
 ReVIctory pede ao Direct3D 12 memória da placa que o processador escreve, e neste Windows 10 a resposta é que não tem
