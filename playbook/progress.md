@@ -22,6 +22,16 @@ RESEARCH.md and backlog.md as well.
 - Release prep helper done: runbook, notes, issue reply, description and README drafts (scratchpad). Its risks
   passed on: the start-page pictures (294733f) and NVIDIA's files must stay out of the new patch; an old engine
   must not run with the new preset.
+- R2 done on branch `rel-launcher` (not merged): the Detail row removed (0.1.x "Lower" asked levels above the Series
+  S's), the preset brought to the 0.5.0 engine (windows 2.5 GB, room kept, the memory half of the recompiled
+  functions, half floats, clean-up 63; six switches 0.5.0 no longer reads dropped), and an older engine no longer
+  counts as ready, so Play cannot run the 0.1.1 engine with the new preset. Build and 37 tests pass. The engine
+  helper merges it with the new patch and runs the preset test against a 0.5.0 base.
+- T5 done on branch `hitch` (c58277b, not merged): the frame-rate line of every 5 s ends with
+  `| worst=<ms>ms, over50=<n>, over100=<n>` over all presents since the line before, overlay or not;
+  `run-medians3.ps1` prints hitches a minute and the worst frame beside its old line. In the city half the frames
+  pass 50 ms, so `over100` and `worst` are the stutter numbers there. Found on the way: the frame-rate line's own
+  fields cover only the last second of each 5 s, so a 120 s middle rests on about 23 one-second samples.
 - Owner: "Gone Fishing" passes on the up5 engine (issue #3's crash). Release 0.2.0 goes out as soon as plan.md's
   "Before a release" holds; then the issue gets a reply quoting it, and the GitHub description and README are
   brought to the release.

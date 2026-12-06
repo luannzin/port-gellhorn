@@ -33,7 +33,8 @@ changes them.
    (`30:Enter`, allowed by the owner on 2026-12-05); anything more needs the owner's yes. Runs that need no
    input may be started by us.
 2. **Builds at Idle priority, never while the game runs.** Both take the mutex `port-gellhorn-run`
-   (`run-game.ps1`, `C:\vt-pr\tools\locked.ps1`). Test runs are muted and on the second monitor (owner,
+   (`run-game.ps1`; for builds `powershell -NoProfile -ExecutionPolicy Bypass -File C:\vt-pr\tools\locked.ps1
+   -WorkDir <dir> -Command "<command>"`, without the bypass this PC's policy refuses the script). Test runs are muted and on the second monitor (owner,
    2026-12-06). Numbers taken while the PC is in other use are rough; say so next to them.
 3. **Native tools for files.** Read, Grep, Glob, Write and Edit for every file read and write. Never `cat`,
    `sed`, `Get-Content`, `Set-Content`, redirects (`>`), `python -c` or one-off scripts for file I/O. The shell
