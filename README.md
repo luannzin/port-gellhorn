@@ -59,6 +59,13 @@ Each change to the layer's code comes with unit tests: 700 in the graphics part,
 translator, 44 in the texture formats and 257 in the system part passed on the engine of release 0.2.0
 (`cargo test`). Those that draw run on the RX 7600 itself.
 
+**Next: the engine moves to [larp](https://github.com/gamingwithhomie/larp)'s AMD channel** (decided
+2026-12-06). larp has the three things my patch on ReVIctory lacks, each weeks of work here: the game's graphics
+memory fed to the card without page guards or comparing copies, real ray tracing (so interiors are lit right),
+and every pipeline made at the menu (so no pipeline hitches while playing). Its smaller fixes, ported one by one,
+gave almost nothing on this PC. I am moving this PC's settings, the launcher and my own fixes onto larp; release
+0.3.0 ships it once it runs here and I have its numbers. Release 0.2.0 stays as it is until then.
+
 ## Launcher
 
 One program, `port-gellhorn.exe`, that gets the PC ready, keeps settings and saves, and starts the game.

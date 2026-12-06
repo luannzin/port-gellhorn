@@ -45,6 +45,14 @@ De 41 testes entre a noite de 2026-12-04 e 2026-12-05, 5 foram rápidos (31,6 a 
 o lento é o normal, e nenhuma linha do log separa os dois. Como eu testo, o que aprendi e a lista do que falta
 tentar estão em [playbook/](playbook/README.md), em inglês.
 
+**Próximo passo: o motor vai para o canal AMD do [larp](https://github.com/gamingwithhomie/larp)** (decidido em
+2026-12-06). O larp tem as três coisas que o meu patch no ReVIctory não tem, cada uma semanas de trabalho aqui: a
+memória gráfica do jogo vai pra placa sem páginas vigiadas nem comparação de cópias, ray tracing de verdade (os
+interiores ficam com a luz certa) e todos os pipelines feitos no menu (sem travadas de pipeline jogando). Os fixes
+menores dele, portados um a um, quase não mudaram nada neste PC. Estou levando as configurações deste PC, o launcher
+e as minhas correções pro larp; a versão 0.3.0 sai com ele quando rodar aqui e eu tiver os números. A 0.2.0 fica
+como está até lá.
+
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 
 ## Como usar
