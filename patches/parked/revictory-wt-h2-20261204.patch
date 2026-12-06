@@ -1,0 +1,633 @@
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 4e1f945..d1f0e97 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -3409,6 +3409,118 @@ fn own_needs_no_records() -> bool {
+     crate::toggled!("VICTORY_PRESENT_ALONE")
+ }
+ 
++/// Whether the swap chain's Present of a frame sent ahead is called by the
++/// send stage, behind the frame's copy, while the submitting thread goes on
++/// with the next frame (`VICTORY_PRESENT_ASIDE=1`; off by default; needs
++/// `VICTORY_SEND_STAGE=1` and `VICTORY_ASYNC_SUBMIT=1`).
++///
++/// The submitting thread waited until the send stage had sent everything,
++/// then stood in Present, with nothing of it needed by what it prepares
++/// next. Nothing is shown earlier or later by this: the next frame's lists
++/// go to the queue behind Present as before, only their preparing begins
++/// sooner, and a frame counts as in the line until it has been shown
++/// (`crate::queue::shown`), so the title is no further ahead.
++fn present_aside() -> bool {
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = crate::ab::pick("VICTORY_PRESENT_ASIDE") {
++        return on;
++    }
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| crate::switch::on("VICTORY_PRESENT_ASIDE"))
++}
++
++std::thread_local! {
++    /// The present this thread made was left to the send stage
++    /// ([`present_aside`]).
++    static SHOWN_LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Whether the present this thread just made is still to be shown by the
++/// send stage, which says so when it was (`crate::queue::shown`).
++pub(crate) fn shown_later() -> bool {
++    SHOWN_LATER.take()
++}
++
++/// What the swap chain last said to a Present.
++static PRESENT_STATUS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
++
++/// Diagnostics, since the last frame-rate line, for [`present_line`]:
++/// nanoseconds by the numbers below; presents, those left to the send stage,
++/// those called with the card not done with the copy of the frame before.
++#[cfg(feature = "diagnostics")]
++static PRESENT_PARTS: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
++const PRESENT_BEFORE: usize = 0;
++const PRESENT_RECORDING: usize = 1;
++const PRESENT_SUBMITTING: usize = 2;
++const PRESENT_SENDING: usize = 3;
++const PRESENT_AFTER: usize = 4;
++#[cfg(feature = "diagnostics")]
++const PRESENT_CALL: usize = 5;
++#[cfg(feature = "diagnostics")]
++const PRESENT_CALL_RAN: usize = 6;
++#[cfg(feature = "diagnostics")]
++const PRESENTS: usize = 7;
++#[cfg(feature = "diagnostics")]
++const PRESENTS_ASIDE: usize = 8;
++#[cfg(feature = "diagnostics")]
++const PRESENTS_CARD_BEHIND: usize = 9;
++
++/// The fence values behind the last two presents' copies.
++#[cfg(feature = "diagnostics")]
++static PRESENT_FENCES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
++
++/// What came since `since` was part `part` of a present; the next begins.
++fn present_part(part: usize, since: &mut std::time::Instant) {
++    #[cfg(feature = "diagnostics")]
++    {
++        let now = std::time::Instant::now();
++        let spent = now - std::mem::replace(since, now);
++        PRESENT_PARTS[part].fetch_add(spent.as_nanos() as u64, Ordering::Relaxed);
++    }
++    #[cfg(not(feature = "diagnostics"))]
++    let _ = (part, since);
++}
++
++/// The processor cycles this thread has run, and the processor's clock.
++#[cfg(feature = "diagnostics")]
++fn thread_cycles() -> (u64, u64) {
++    #[link(name = "kernel32")]
++    unsafe extern "system" {
++        fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
++    }
++    let mut ran = 0;
++    // SAFETY: this thread's own pseudo handle and a live number.
++    unsafe {
++        QueryThreadCycleTime(windows_sys::Win32::System::Threading::GetCurrentThread(), &mut ran);
++        (ran, std::arch::x86_64::_rdtsc())
++    }
++}
++
++/// What a present is made of, per frame, for the frame-rate line.
++#[cfg(feature = "diagnostics")]
++fn present_line(frames: f64) {
++    let n: Vec<f64> = PRESENT_PARTS.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
++    let ms = |i: usize| n[i] / 1e6;
++    tracing::info!(
++        "presenting per frame: {:.2} presents, {:.2} of them left to the send stage (VICTORY_PRESENT_ASIDE); the submitting thread: \
++         {:.2} ms waiting for the frame before to be shown, {:.2} recording the list (copy or composite, overlay), {:.2} submitting it, \
++         {:.2} waiting until the send stage has sent everything, {:.2} counting (statistics, overlay, meter); \
++         the swap chain's Present {:.2} ms, {:.2} of them running, {:.2} standing; {:.2} Presents were called with the card not \
++         done with the copy of the frame before",
++        n[PRESENTS],
++        n[PRESENTS_ASIDE],
++        ms(PRESENT_BEFORE),
++        ms(PRESENT_RECORDING),
++        ms(PRESENT_SUBMITTING),
++        ms(PRESENT_SENDING),
++        ms(PRESENT_AFTER),
++        ms(PRESENT_CALL),
++        ms(PRESENT_CALL_RAN),
++        ms(PRESENT_CALL) - ms(PRESENT_CALL_RAN),
++        n[PRESENTS_CARD_BEHIND],
++    );
++}
++
+ /// Whether anything is in the air.
+ fn flying() -> bool {
+     if !late() {
+@@ -6330,11 +6442,16 @@ impl Host {
+     /// others. The caller keeps the list and does not reset it before the
+     /// submission whose number comes back has finished ([`FINISHED`]); 0 if
+     /// it ran and was waited for after all.
++    #[cfg_attr(not(test), allow(dead_code))]
+     fn execute_own(&self, list: &HostList) -> u64 {
+-        self.execute_owns(&[list])
++        let number = self.execute_owns(&[list]);
++        // With the send stage: the list is on the queue before this returns.
++        send_stage::drain();
++        number
+     }
+ 
+-    /// [`Host::execute_own`] of several lists, in order.
++    /// [`Host::execute_own`] of several lists, in order; with the send stage
++    /// they may not be on the queue yet when this returns.
+     fn execute_owns(&self, lists: &[&HostList]) -> u64 {
+         late_threads();
+         OWN_LIST.set(own_needs_no_records());
+@@ -6369,13 +6486,11 @@ impl Host {
+             }));
+             items.extend(sent.writes.into_iter().map(|(at, what, bytes)| Late::Write(at, what, bytes)));
+         }
++        #[cfg(feature = "diagnostics")]
++        PRESENT_FENCES[0].store(PRESENT_FENCES[1].swap(*submitted, Ordering::Relaxed), Ordering::Relaxed);
+         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
+         LINE_MOVED.notify_one();
+         RELAY_MOVED.notify_one();
+-        // With the send stage: the copy is on the queue before this
+-        // returns, so the swap chain's Present goes behind it and behind
+-        // every submission before it.
+-        send_stage::drain();
+         drop(submitted);
+         number
+     }
+@@ -11421,6 +11536,8 @@ impl Meter {
+             crate::shadow::kinds_line(frames);
+             #[cfg(feature = "diagnostics")]
+             split_line(frames);
++            #[cfg(feature = "diagnostics")]
++            present_line(frames);
+             {
+                 let [passes, pieces, compares] = [0, 1, 2].map(|i| CARD_PASSES[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                 if passes + compares > 0.0 {
+@@ -11724,6 +11841,11 @@ impl Host {
+         frame: u64,
+     ) -> Option<bool> {
+         aside::shown();
++        let mut at = std::time::Instant::now();
++        // The swap chain is not touched (its current buffer, its size) while
++        // the send stage shows the frame before ([`present_aside`]).
++        send_stage::wait_shown();
++        present_part(PRESENT_BEFORE, &mut at);
+         // SAFETY: a live resource.
+         let desc = unsafe { texture.GetDesc() };
+         let planes = overlay.and_then(|(over, over_state)| {
+@@ -12101,9 +12223,10 @@ impl Host {
+                 list.ResourceBarrier(&post);
+             }
+             copy.close();
++            present_part(PRESENT_RECORDING, &mut at);
+             let flown = match slot {
+                 Some(i) => {
+-                    let flown = self.execute_own(copy);
++                    let flown = self.execute_owns(&[copy]);
+                     p.ahead[i].1 = flown;
+                     flown
+                 }
+@@ -12112,6 +12235,25 @@ impl Host {
+                     0
+                 }
+             };
++            present_part(PRESENT_SUBMITTING, &mut at);
++            // Left to the send stage ([`present_aside`]): a frame sent ahead
++            // by the thread of the line (the title's own thread, presenting,
++            // has to have shown it), nothing generated before it (the swap
++            // chain then calls back into `crate::framegen` from Present), and
++            // no frame recorder, which has work of its own between the two.
++            #[cfg(feature = "diagnostics")]
++            let recorder = crate::replay::record::on();
++            #[cfg(not(feature = "diagnostics"))]
++            let recorder = false;
++            let aside =
++                slot.is_some() && !generated && !recorder && present_aside() && send_stage::on() && crate::queue::on_line();
++            if !aside {
++                // With the send stage: the copy is on the queue, so the swap
++                // chain's Present goes behind it and behind every submission
++                // before it.
++                send_stage::drain();
++            }
++            present_part(PRESENT_SENDING, &mut at);
+             #[cfg(feature = "diagnostics")]
+             if let Some(taken) = watched {
+                 crate::popwatch::sent(taken, flown, frame);
+@@ -12128,9 +12270,18 @@ impl Host {
+             }
+             #[cfg(feature = "diagnostics")]
+             crate::replay::record::present(texture, state);
+-            let mut showing = crate::timeline::span("the host's Present");
+-            let status = p.swap_chain.Present(0, DXGI_PRESENT(0));
+-            showing.next("the frame meter");
++            // Left to the send stage: what the Present before it came to is
++            // what this one is counted by, and it goes last, so that the
++            // swap chain is asked nothing while it is being shown.
++            let status = if aside {
++                windows::core::HRESULT(PRESENT_STATUS.load(Ordering::Acquire))
++            } else {
++                present_part(PRESENT_AFTER, &mut at);
++                let status = self.show(&p.swap_chain);
++                at = std::time::Instant::now();
++                status
++            };
++            let showing = crate::timeline::span("the frame meter");
+             if status == windows::Win32::Foundation::S_OK {
+                 if let Some(fg) = p.framegen.as_mut() {
+                     fg.after_present(&p.swap_chain, generated);
+@@ -12140,6 +12291,13 @@ impl Host {
+             }
+             let presented = p.meter.record_present(p.hwnd, status);
+             showing.end();
++            present_part(PRESENT_AFTER, &mut at);
++            if aside {
++                #[cfg(feature = "diagnostics")]
++                PRESENT_PARTS[PRESENTS_ASIDE].fetch_add(1, Ordering::Relaxed);
++                SHOWN_LATER.set(true);
++                send_stage::show(p.swap_chain.clone());
++            }
+             if !presented { return None; }
+             #[cfg(feature = "diagnostics")]
+             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
+@@ -12148,6 +12306,34 @@ impl Host {
+         }
+     }
+ 
++    /// Calls the swap chain's Present: the presenting thread, or the send
++    /// stage for it ([`present_aside`]). Takes no lock of ours: whoever waits
++    /// for the send stage may hold any of them.
++    fn show(&self, swap_chain: &IDXGISwapChain3) -> windows::core::HRESULT {
++        let _showing = crate::timeline::span("the host's Present");
++        #[cfg(feature = "diagnostics")]
++        let (began, (ran, clock), behind) = {
++            // SAFETY: a plain query of our fence.
++            let done = unsafe { self.fence.GetCompletedValue() };
++            (std::time::Instant::now(), thread_cycles(), done < PRESENT_FENCES[0].load(Ordering::Relaxed))
++        };
++        // SAFETY: our swap chain, with the frame's copy on the queue.
++        let status = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
++        PRESENT_STATUS.store(status.0, Ordering::Release);
++        #[cfg(feature = "diagnostics")]
++        {
++            let wall = began.elapsed().as_nanos() as f64;
++            let (ran_after, clock_after) = thread_cycles();
++            let share = ran_after.saturating_sub(ran) as f64 / clock_after.saturating_sub(clock).max(1) as f64;
++            let add = |i: usize, n: u64| PRESENT_PARTS[i].fetch_add(n, Ordering::Relaxed);
++            add(PRESENT_CALL, wall as u64);
++            add(PRESENT_CALL_RAN, (wall * share.min(1.0)) as u64);
++            add(PRESENTS, 1);
++            add(PRESENTS_CARD_BEHIND, u64::from(behind));
++        }
++        status
++    }
++
+     fn presenter(
+         &self,
+         width: u32,
+diff --git a/crates/victory-gpu/src/host/send_stage.rs b/crates/victory-gpu/src/host/send_stage.rs
+index 41bf438..d2fba58 100644
+--- a/crates/victory-gpu/src/host/send_stage.rs
++++ b/crates/victory-gpu/src/host/send_stage.rs
+@@ -28,8 +28,10 @@
+ //!   `QUEUE_ORDER` keeps its meaning: what it numbers goes to the queue
+ //!   under it, behind every earlier submission; with `super::sync_aside`
+ //!   they are part of the job, in front of its lists), a present sent ahead
+-//!   (`Host::execute_own` returns only once its copy is on the queue, so
+-//!   DXGI's Present follows every earlier `ExecuteCommandLists`).
++//!   (its copy is on the queue before DXGI's Present is called, so Present
++//!   follows every earlier `ExecuteCommandLists`; with
++//!   `VICTORY_PRESENT_ASIDE` the Present itself is handed here behind its
++//!   copy, [`show`], and nobody waits for the copy).
+ //! - A step of the next submission that writes a heap's title memory first
+ //!   waits for the round of the heaps' records handed here
+ //!   ([`before_heap_write`]): that round must not see records written for a
+@@ -42,6 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Condvar, Mutex, OnceLock};
+ 
+ use windows::Win32::Graphics::Direct3D12::ID3D12CommandList;
++use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
+ 
+ /// Whether the send stage is on: `VICTORY_SEND_STAGE=1`, submissions are
+ /// sent ahead ([`super::late`]) and its thread could be started.
+@@ -101,17 +104,33 @@ pub(super) struct Job {
+ // hold; the rest is plain data.
+ unsafe impl Send for Job {}
+ 
++/// What the thread does next.
++enum Next {
++    Send(Job),
++    Show(Show),
++}
++
++/// A frame whose copy was handed before it is shown ([`show`]).
++struct Show(IDXGISwapChain3);
++
++// SAFETY: one thread at a time uses the swap chain: the presenting thread
++// does not touch it between [`show`] and [`wait_shown`].
++unsafe impl Send for Show {}
++
+ struct Sends {
+-    jobs: VecDeque<Job>,
+-    /// Jobs handed so far, and of them done (sent, signalled).
++    jobs: VecDeque<Next>,
++    /// Jobs handed so far, and of them done (sent, signalled; shown).
+     given: u64,
+     done: u64,
++    /// `given` when the last frame to show was handed.
++    show: u64,
+ }
+ 
+ static SENDS: Mutex<Sends> = Mutex::new(Sends {
+     jobs: VecDeque::new(),
+     given: 0,
+     done: 0,
++    show: 0,
+ });
+ /// Told when a job is handed.
+ static MORE: Condvar = Condvar::new();
+@@ -148,12 +167,39 @@ pub(super) fn hand(job: Job) {
+         HANDED_ROUND.fetch_max(round, Ordering::AcqRel);
+     }
+     let mut s = sends();
+-    s.jobs.push_back(job);
++    s.jobs.push_back(Next::Send(job));
+     s.given += 1;
+     drop(s);
+     MORE.notify_one();
+ }
+ 
++/// Hands the swap chain's Present of the frame whose copy was handed last
++/// (`VICTORY_PRESENT_ASIDE`): it goes behind that copy, in front of whatever
++/// is handed later, as if the presenting thread had waited for the copy and
++/// called it. That thread must not touch the swap chain, nor show another
++/// frame, before [`wait_shown`].
++pub(super) fn show(swap_chain: IDXGISwapChain3) {
++    let mut s = sends();
++    s.jobs.push_back(Next::Show(Show(swap_chain)));
++    s.given += 1;
++    s.show = s.given;
++    drop(s);
++    MORE.notify_one();
++}
++
++/// Waits until the frame handed last ([`show`]) has been shown. Nothing if
++/// none was.
++pub(super) fn wait_shown() {
++    let mut s = sends();
++    if s.done >= s.show {
++        return;
++    }
++    let _waiting = crate::timeline::span("waiting for the frame before to be shown");
++    while s.done < s.show {
++        s = DONE.wait(s).unwrap_or_else(|e| e.into_inner());
++    }
++}
++
+ /// Waits until every job handed so far is on the queue. Nothing if the
+ /// stage is off, or on its own thread.
+ pub(super) fn drain() {
+@@ -202,23 +248,37 @@ fn worker() {
+         return;
+     };
+     loop {
+-        let job = {
++        let next = {
+             let mut s = sends();
+             loop {
+-                if let Some(job) = s.jobs.pop_front() {
+-                    break job;
++                if let Some(next) = s.jobs.pop_front() {
++                    break next;
+                 }
+                 s = MORE.wait(s).unwrap_or_else(|e| e.into_inner());
+             }
+         };
+-        let value = job.value;
+-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send(host, job))).is_err() {
+-            super::fail(format_args!("the send stage panicked sending the submission of fence value {value} (VICTORY_SEND_STAGE=1)"));
++        let (value, shows) = match &next {
++            Next::Send(job) => (job.value, false),
++            Next::Show(_) => (sent_fence(), true),
++        };
++        // (A frame that could not be shown is told at the next present.)
++        let work = || match next {
++            Next::Send(job) => send(host, job),
++            Next::Show(Show(swap_chain)) => {
++                let _ = host.show(&swap_chain);
++            }
++        };
++        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
++            let what = if shows { "showing the frame behind" } else { "sending" };
++            super::fail(format_args!("the send stage panicked {what} the submission of fence value {value} (VICTORY_SEND_STAGE=1)"));
+         }
+         let mut s = sends();
+         s.done += 1;
+         drop(s);
+         DONE.notify_all();
++        if shows {
++            crate::queue::shown();
++        }
+         let landing = std::time::Instant::now();
+         let _landing = crate::timeline::span("send stage: landed lists reset and given back");
+         super::land();
+diff --git a/crates/victory-gpu/src/queue.rs b/crates/victory-gpu/src/queue.rs
+index 981bd5b..61df2a0 100644
+--- a/crates/victory-gpu/src/queue.rs
++++ b/crates/victory-gpu/src/queue.rs
+@@ -460,6 +460,19 @@ pub(crate) fn no_drain_here() {
+     behind::no_drain_here();
+ }
+ 
++/// Whether this thread does what is in the line ([`behind`]).
++#[cfg(windows)]
++pub(crate) fn on_line() -> bool {
++    behind::ours()
++}
++
++/// The send stage has shown a frame that the line's thread left to it
++/// (`crate::host::shown_later`).
++#[cfg(windows)]
++pub(crate) fn shown() {
++    behind::shown();
++}
++
+ /// Submissions the title made that the host has not begun ([`behind`]).
+ #[cfg(windows)]
+ pub(crate) fn queued() -> u64 {
+diff --git a/crates/victory-gpu/src/queue/behind.rs b/crates/victory-gpu/src/queue/behind.rs
+index 31c4bdd..3886f6f 100644
+--- a/crates/victory-gpu/src/queue/behind.rs
++++ b/crates/victory-gpu/src/queue/behind.rs
+@@ -116,8 +116,10 @@ pub(super) trait Work: Send {
+     /// What came of taking another queue's entries along for a refused wait:
+     /// whether the wait was taken after them.
+     fn borrow_done(_taken: bool) {}
+-    /// Does it. `forced`: its wait was not met.
+-    fn go(self, forced: bool);
++    /// Does it. `forced`: its wait was not met. Whether it is a present that
++    /// another thread is still to show: it counts as in the line until that
++    /// thread says it has ([`Lane::shown`]).
++    fn go(self, forced: bool) -> bool;
+     /// Renderer port #7 (`crate::port_journal`, from renderer patch #4): a mark taken when an entry is
+     /// put in the line (by the thread that puts it, before the line's lock):
+     /// the round of the heaps' records begun after that. 0: none.
+@@ -184,7 +186,8 @@ struct State<W> {
+     /// whole look has followed.
+     asked: u64,
+     served: u64,
+-    /// Presents and submissions in the line or being done.
++    /// Presents and submissions in the line or being done (a present until
++    /// it has been shown, [`Work::go`]).
+     presents: usize,
+     runs: usize,
+     /// Per queue, the highest [`Work::mark_later`] of the waits it went past:
+@@ -319,6 +322,12 @@ impl<W: Work> Lane<W> {
+         }
+     }
+ 
++    /// A present left to another thread ([`Work::go`]) has been shown.
++    fn shown(&self) {
++        self.lock().presents -= 1;
++        self.moved.notify_all();
++    }
++
+     /// Waits until at most `most` submissions are in the line, or what is
+     /// left of it stands at something.
+     pub(super) fn wait_runs(&self, most: usize) {
+@@ -648,11 +657,11 @@ impl<W: Work> Lane<W> {
+             let floor = self.lock().floor(entry.queue);
+             entry.what.marked(mark.max(floor));
+         }
+-        entry.what.go(forced);
++        let later = entry.what.go(forced);
+         {
+             let mut state = self.lock();
+             state.running = None;
+-            state.presents -= usize::from(shows);
++            state.presents -= usize::from(shows && !later);
+             state.runs -= runs;
+         }
+         self.moved.notify_all();
+@@ -957,9 +966,10 @@ impl Work for Job {
+         Ok(run)
+     }
+ 
+-    fn go(self, forced: bool) {
++    fn go(self, forced: bool) -> bool {
+         let began = Instant::now();
+         let presents = matches!(self, Job::Present(..));
++        let mut later = false;
+         let _doing = crate::timeline::span(match self {
+             Job::Run(..) => "the line: a submission",
+             Job::Joined(..) => "the line: submissions joined",
+@@ -1020,6 +1030,7 @@ impl Work for Job {
+                         (&ov.texture, st)
+                     });
+                     super::show_planes(&texture.texture, state, over, shown);
++                    later = crate::host::shown_later();
+                 }
+                 QUEUED.fetch_sub(1, Relaxed);
+             }
+@@ -1031,6 +1042,7 @@ impl Work for Job {
+         if presents {
+             STATS[PRESENTING].fetch_add(spent, Relaxed);
+         }
++        later
+     }
+ }
+ 
+@@ -1238,6 +1250,17 @@ pub(super) fn wake() {
+     LANE.wake();
+ }
+ 
++/// Whether this is the thread that does what is in the line (or one that does
++/// work the line waits for).
++pub(super) fn ours() -> bool {
++    OURS.get()
++}
++
++/// A frame left to another thread has been shown ([`Work::go`]).
++pub(super) fn shown() {
++    LANE.shown();
++}
++
+ /// This thread does work the line waits for.
+ pub(super) fn no_drain_here() {
+     OURS.set(true);
+@@ -1504,6 +1527,8 @@ mod tests {
+         Slow(&'static str, Log, Arc<(Mutex<bool>, Condvar)>),
+         Signal(usize, u64, Log),
+         Present(&'static str, Log),
++        /// A present another thread is still to show.
++        Later(&'static str, Log),
+         /// Takes others of its kind, waits that are met, and signals along.
+         Group(Vec<&'static str>, Log, Vec<(usize, u64)>),
+         /// A wait for a memory value: met in a group that has a part of that
+@@ -1525,7 +1550,7 @@ mod tests {
+             crate::fence::completed(ask.0 as This) >= ask.1
+         }
+         fn shows(&self) -> bool {
+-            matches!(self, T::Present(..))
++            matches!(self, T::Present(..) | T::Later(..))
+         }
+         fn runs(&self) -> bool {
+             matches!(self, T::Run(..) | T::Slow(..) | T::Group(..) | T::Folded(..))
+@@ -1578,7 +1603,8 @@ mod tests {
+         fn borrow_done(taken: bool) {
+             DONE.with(|d| d.borrow_mut().push(taken));
+         }
+-        fn go(self, forced: bool) {
++        fn go(self, forced: bool) -> bool {
++            let later = matches!(self, T::Later(..));
+             match self {
+                 T::Value(_) | T::Folded(..) => {}
+                 T::Wait(..) => {
+@@ -1586,7 +1612,7 @@ mod tests {
+                         FORCED_HERE.with(|f| f.set(f.get() + 1));
+                     }
+                 }
+-                T::Run(name, log) | T::Present(name, log) => log.lock().unwrap().push(name.into()),
++                T::Run(name, log) | T::Present(name, log) | T::Later(name, log) => log.lock().unwrap().push(name.into()),
+                 T::Slow(name, log, gate) => {
+                     let mut open = gate.0.lock().unwrap();
+                     while !*open {
+@@ -1605,6 +1631,7 @@ mod tests {
+                     }
+                 }
+             }
++            later
+         }
+         fn mark_now() -> u64 {
+             NOW.get()
+@@ -1919,6 +1946,29 @@ mod tests {
+         }
+     }
+ 
++    /// A present left to another thread counts as in the line until that
++    /// thread has shown it: the title gets no further ahead, while what is
++    /// behind it in the line goes on.
++    #[test]
++    fn a_present_left_to_another_thread_counts_until_it_is_shown() {
++        let lane = Lane::new();
++        let log: Log = Default::default();
++        lane.push(1, [T::Later("a", log.clone()), T::Run("next", log.clone()), T::Present("b", log.clone())]);
++        look(&lane);
++        assert_eq!(*log.lock().unwrap(), ["a", "next", "b"]);
++        // ("b" was shown at once.)
++        assert_eq!(lane.lock().presents, 1);
++        lane.wait_presents(1);
++        std::thread::scope(|s| {
++            let held = s.spawn(|| lane.wait_presents(0));
++            std::thread::sleep(Duration::from_millis(20));
++            assert!(!held.is_finished());
++            lane.shown();
++            held.join().unwrap();
++        });
++        assert_eq!(lane.lock().presents, 0);
++    }
++
+     /// R2 wait-floor and `has_wait`: a queued wait is visible per queue, and
+     /// passing a `raises()` wait notifies `prep_wait_passed` for that queue alone.
+     #[test]

@@ -1,0 +1,138 @@
+diff --git a/crates/victory-gpu/src/pipeline/library.rs b/crates/victory-gpu/src/pipeline/library.rs
+index 1977875..ea03483 100644
+--- a/crates/victory-gpu/src/pipeline/library.rs
++++ b/crates/victory-gpu/src/pipeline/library.rs
+@@ -1005,6 +1005,7 @@ pub(crate) fn save(now: bool) {
+             made = MADE.load(Ordering::Relaxed),
+             loaded = LOADED.load(Ordering::Relaxed),
+             started_early = EARLY.load(Ordering::Relaxed),
++            started_from_list = EARLY_FROM_LIST.load(Ordering::Relaxed),
+             "host pipeline library saved"
+         ),
+         Err(e) => tracing::warn!(error = %e, "host pipeline library not saved"),
+@@ -1150,7 +1151,8 @@ fn used() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
+     used
+ }
+ 
+-/// Whether the title pipeline with `key` was requested in this or an earlier run.
++/// Whether the title pipeline with `key` was requested in this or an earlier
++/// run, or is named by [`early_list`].
+ ///
+ /// `VICTORY_EARLY_ALL=1`: every title pipeline is started at creation,
+ /// requested before or not, so that the driver's own cache holds it for
+@@ -1160,7 +1162,61 @@ pub(crate) fn wanted_early(key: &str) -> bool {
+     if *ALL.get_or_init(|| std::env::var_os("VICTORY_EARLY_ALL").is_some_and(|v| v == "1")) {
+         return true;
+     }
+-    used().as_ref().is_some_and(|s| s.contains(key))
++    if used().as_ref().is_some_and(|s| s.contains(key)) {
++        return true;
++    }
++    let listed = early_list().contains(key);
++    if listed {
++        EARLY_FROM_LIST.fetch_add(1, Ordering::Relaxed);
++    }
++    listed
++}
++
++/// Title pipelines started at creation for [`early_list`] alone.
++pub(crate) static EARLY_FROM_LIST: AtomicU64 = AtomicU64::new(0);
++
++/// Title pipeline keys from a list file (`VICTORY_EARLY_LIST=<file>`, unset:
++/// none), started at creation as if this cache's early list named them, so a
++/// cold cache starts during loading what a warm one would. The keys are made
++/// as larp's are (BLAKE3 of the stages, the shader containers' hashes and the
++/// graphics state; larp `pipeline/make.rs`, `Pending::new`), so larp's list
++/// for build b99f876b74d4a77f fits (186 of two samples of 100 of its 1,970
++/// keys were in an RX 7600's own early list of 5,257), and so does another cache's
++/// `early-pipelines.txt`. The list is read, never written: a key reaches this
++/// cache's own list only when a draw asks for it.
++fn early_list() -> &'static HashSet<String> {
++    static LIST: OnceLock<HashSet<String>> = OnceLock::new();
++    LIST.get_or_init(|| {
++        let Some(path) = std::env::var_os("VICTORY_EARLY_LIST").filter(|p| !p.is_empty()) else {
++            return HashSet::new();
++        };
++        let keys = match std::fs::read_to_string(&path) {
++            Ok(text) => parse_key_list(&text),
++            Err(e) => {
++                tracing::warn!(path = %std::path::Path::new(&path).display(), error = %e, "early list not read");
++                return HashSet::new();
++            }
++        };
++        let own = used().as_ref().map_or(0, |s| keys.iter().filter(|k| s.contains(*k)).count());
++        tracing::info!(
++            path = %std::path::Path::new(&path).display(),
++            keys = keys.len(),
++            new_to_own_list = keys.len() - own,
++            "title pipelines to start early from a list (VICTORY_EARLY_LIST)"
++        );
++        keys
++    })
++}
++
++/// The keys of a list file: the first word of each line if it is 32 hex
++/// digits; `#` begins a comment (larp's header), a word after the key is
++/// left (`slow-pipelines.txt`'s times).
++fn parse_key_list(text: &str) -> HashSet<String> {
++    text.lines()
++        .filter_map(|l| l.split('#').next()?.split_whitespace().next())
++        .filter(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit()))
++        .map(str::to_ascii_lowercase)
++        .collect()
+ }
+ 
+ /// A draw or dispatch requested the title pipeline with `key`.
+@@ -1176,6 +1232,27 @@ pub(crate) fn note_used(key: &str) {
+ mod tests {
+     use super::*;
+ 
++    /// larp's header and keys, another cache's early list and its slow list.
++    #[test]
++    fn a_key_list_takes_the_first_word_of_each_line() {
++        let keys = parse_key_list(
++            "# Title pipelines ... (larp_game::early_pipelines). One key per line\r\n\
++             0002de32eb160820dc1658b25b67dd56\r\n\
++             \r\n\
++             0034E9C5AB7181F1F00E4AF4743F7628 5542\n\
++             004780ab1da56237314daef4d8b7129d # a note\n\
++             not-a-key\n\
++             00c366f90c6998468e375277770b701\n\
++             00c366f90c6998468e375277770b701ez\n",
++        );
++        let mut keys: Vec<String> = keys.into_iter().collect();
++        keys.sort();
++        assert_eq!(
++            keys,
++            ["0002de32eb160820dc1658b25b67dd56", "0034e9c5ab7181f1f00e4af4743f7628", "004780ab1da56237314daef4d8b7129d"]
++        );
++    }
++
+     #[test]
+     fn names_change_with_what_goes_into_the_pipeline() {
+         let a = name("graphics", b"root", &[b"vs", b"ps"], "state");
+diff --git a/crates/victory-gpu/src/pipeline/make.rs b/crates/victory-gpu/src/pipeline/make.rs
+index 632bf48..6bb7661 100644
+--- a/crates/victory-gpu/src/pipeline/make.rs
++++ b/crates/victory-gpu/src/pipeline/make.rs
+@@ -863,6 +863,20 @@ mod tests {
+         assert!(super::super::library::wanted_early(&p.key));
+     }
+ 
++    /// A title pipeline's key is made as larp's is (larp `pipeline/make.rs`,
++    /// `key_of`): a list of its keys (`VICTORY_EARLY_LIST`) fits only while
++    /// it is.
++    #[test]
++    fn keys_are_made_as_larps_are() {
++        let shader = super::super::shader("pixel", b"a container");
++        let p = Pending::new(vec![shader.clone()], None);
++        let mut larp = blake3::Hasher::new();
++        larp.update(b"pixel");
++        larp.update(shader.hash.as_bytes());
++        larp.update(b"");
++        assert_eq!(p.key(), &larp.finalize().to_hex()[..32]);
++    }
++
+     #[test]
+     fn draws_promote_early_pipelines_without_claiming_them_twice() {
+         let earlier = Arc::new(Pending::new(Vec::new(), None));

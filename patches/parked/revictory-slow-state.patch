@@ -1,0 +1,162 @@
+diff --git a/crates/victory-gpu/src/host/spans.rs b/crates/victory-gpu/src/host/spans.rs
+index 9b3557c..3a53b27 100644
+--- a/crates/victory-gpu/src/host/spans.rs
++++ b/crates/victory-gpu/src/host/spans.rs
+@@ -211,6 +211,7 @@ pub(crate) fn viewport(width: u32, height: u32) {
+ /// For the frame-rate line: what the stamps read since the last one say, per
+ /// frame (they are of some [`SPANS`] submissions ago).
+ pub(super) fn line(frames: f64) {
++    probe_line();
+     {
+         let mut s = STAMPED.lock().unwrap_or_else(|e| e.into_inner());
+         if s.0 > 0 {
+@@ -243,6 +244,149 @@ pub(super) fn line(frames: f64) {
+     );
+ }
+ 
++/// Bytes of each of the probe's two big copies.
++const PROBE_BYTES: u64 = 16 << 20;
++/// The probe's small copies, a command each, and their bytes.
++const SMALL: u64 = 2048;
++const SMALL_BYTES: u64 = 256;
++
++/// The same work timed by the card's own stamps at every frame-rate line
++/// (`VICTORY_CARD_PROBE=1`, with `VICTORY_STATS_LOG=1`): 16 MB copied inside
++/// the card's memory, 16 MB copied from the PC's memory over the bus, and
++/// 2,048 copies of 256 bytes inside the card, a command each. Runs of one
++/// build settle at about 32 or about 35 ms a frame at the load and keep it
++/// (RESEARCH.md, "Fast and slow runs"), the CPU's side the same and the card
++/// about 3 ms longer over the same work. If this work takes longer in a
++/// slow run too, the card itself is slower there (its clocks, the bus); if
++/// not, the title's own memory is placed or set up otherwise. It costs 32 MB
++/// of the card's memory and 16 MB of the PC's, made at the first line.
++struct Probe {
++    _allocator: ID3D12CommandAllocator,
++    _buffers: [ID3D12Resource; 3],
++    _heap: ID3D12QueryHeap,
++    _back: ID3D12Resource,
++    list: ID3D12CommandList,
++    /// The mapped stamps: four, around the three parts.
++    data: usize,
++    ticks_per_ms: f64,
++    /// Every probe read so far: the ms of each part.
++    seen: Vec<[f64; 3]>,
++}
++
++// SAFETY: free-threaded objects and a mapping only read behind a lock.
++unsafe impl Send for Probe {}
++
++fn probe_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_PROBE").is_some_and(|v| v == "1"))
++}
++
++static PROBE: Mutex<Option<Option<Probe>>> = Mutex::new(None);
++
++/// Says what the last probe took, and sends the next one.
++fn probe_line() {
++    if !probe_on() {
++        return;
++    }
++    let Some(host) = super::made_host() else {
++        return;
++    };
++    let mut made = PROBE.lock().unwrap_or_else(|e| e.into_inner());
++    let Some(probe) = made
++        .get_or_insert_with(|| make_probe(host).inspect_err(|e| tracing::warn!(error = %e, "no probe of the card")).ok())
++        .as_mut()
++    else {
++        return;
++    };
++    // The stamps of the probe sent at the last line, seconds ago: long done.
++    // SAFETY: inside the mapping; written by the card at whole words.
++    let t = unsafe {
++        let at = probe.data as *mut u64;
++        let t = [0, 1, 2, 3].map(|i| at.add(i).read_volatile());
++        (0..4).for_each(|i| at.add(i).write_volatile(0));
++        t
++    };
++    if t[0] != 0 && t.windows(2).all(|w| w[0] <= w[1]) {
++        let ms = [0, 1, 2].map(|i| (t[i + 1] - t[i]) as f64 / probe.ticks_per_ms);
++        probe.seen.push(ms);
++        let middle = |part: usize| {
++            let mut all: Vec<f64> = probe.seen.iter().map(|m| m[part]).collect();
++            all.sort_by(f64::total_cmp);
++            all[all.len() / 2]
++        };
++        let gb_s = |ms: f64| PROBE_BYTES as f64 / 1e6 / ms;
++        tracing::info!(
++            "the card's probe: 16 MB card to card {:.3} ms ({:.0} GB/s), 16 MB PC to card {:.3} ms ({:.2} GB/s), \
++             {SMALL} copies of {SMALL_BYTES} bytes {:.3} ms; the middle of {} probes: {:.3}, {:.3} and {:.3} ms",
++            ms[0],
++            gb_s(ms[0]),
++            ms[1],
++            gb_s(ms[1]),
++            ms[2],
++            probe.seen.len(),
++            middle(0),
++            middle(1),
++            middle(2)
++        );
++    }
++    // SAFETY: a closed list of our own objects; the queue is free-threaded.
++    unsafe { host.queue.ExecuteCommandLists(&[Some(probe.list.clone())]) };
++}
++
++fn make_probe(host: &Host) -> windows::core::Result<Probe> {
++    let none = windows::core::Error::empty;
++    let from = host.later_uav_buffer(PROBE_BYTES).ok_or_else(none)?;
++    let to = host.later_uav_buffer(PROBE_BYTES).ok_or_else(none)?;
++    let (pc, _) = host.later_shared_buffer(PROBE_BYTES).ok_or_else(none)?;
++    let back = host.read_back_buffer(32).ok_or_else(none)?;
++    let device = &host.device;
++    // SAFETY: plain object creation; one list recorded and closed. The
++    // buffers start in the common state and go back to it after each run of
++    // the list; a barrier naming no resource waits for each part to end.
++    unsafe {
++        let mut heap: Option<ID3D12QueryHeap> = None;
++        device.CreateQueryHeap(
++            &D3D12_QUERY_HEAP_DESC {
++                Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
++                Count: 4,
++                NodeMask: 0,
++            },
++            &mut heap,
++        )?;
++        let heap = heap.ok_or_else(none)?;
++        let mut data = std::ptr::null_mut();
++        back.Map(0, None, Some(&mut data))?;
++        std::ptr::write_bytes(data.cast::<u8>(), 0, 32);
++        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
++        let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
++        let wait = || [D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }];
++        list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
++        list.CopyBufferRegion(&to, 0, &from, 0, PROBE_BYTES);
++        list.ResourceBarrier(&wait());
++        list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
++        list.CopyBufferRegion(&to, 0, &pc, 0, PROBE_BYTES);
++        list.ResourceBarrier(&wait());
++        list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
++        for i in 0..SMALL {
++            list.CopyBufferRegion(&to, i * SMALL_BYTES, &from, i * SMALL_BYTES, SMALL_BYTES);
++        }
++        list.ResourceBarrier(&wait());
++        list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
++        list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, &back, 0);
++        list.Close()?;
++        Ok(Probe {
++            _allocator: allocator,
++            _buffers: [from, to, pc],
++            _heap: heap,
++            _back: back,
++            list: list.cast()?,
++            data: data as usize,
++            ticks_per_ms: host.queue.GetTimestampFrequency()? as f64 / 1000.0,
++            seen: Vec::new(),
++        })
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::Sums;
