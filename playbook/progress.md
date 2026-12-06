@@ -69,3 +69,11 @@ RESEARCH.md and backlog.md as well.
   (`<target>\debug\D3D12`); without it 46 fail with "no SM 6.6 device".
 - R4, release 0.2.0 in the city: plain 39.7 and 38.8 ms (25.2 and 25.8 fps), the card 95 to 96 % busy; diagnostics
   41.3 ms, 88 %. About 5,500 draws a frame in these boots.
+- R4 done in the city: 15 minutes of the plain build (040152) at 35.3 ms (28.3 fps) over its last 13 minutes, the
+  card 97 % busy, no lost device, no hang. A second diagnostics run 37.9 ms. So the city on 0.2.0: 35 to 41 ms,
+  24 to 28 fps, standing still.
+- The default saves in `updata` no longer load the cell: since 2026-12-05 they load a house, an interior with the
+  light too strong (pictures of 041916). There release and up5 are equal, 36.7 against 37.3 ms (043130,
+  042523). That house is the interior spot B36 asked for. The cell's backup of 2026-12-01 is now the profile
+  `Cell1`; the `rel-cell` runs use it. The house is backed up (`C:\vt-pr\saves-spots\house-2026-12-06`) and is the
+  profile `House1`.
