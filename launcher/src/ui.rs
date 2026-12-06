@@ -10,7 +10,7 @@ use crate::engine::{self, Status, Tool};
 use crate::i18n::{self, l, num, span, t, tenth, tf};
 use crate::look::{self, Picture, fault, mono, muted, prose, row, section, soft, strong};
 use crate::pc::{self, Pc, State};
-use crate::play::{self, Cache};
+use crate::play;
 use crate::saves::{self, Backup, Kind};
 use crate::scene::{LAMPS, Shore, View};
 use crate::settings::{self, Dirs, File, get};
@@ -19,9 +19,6 @@ use crate::work::{self, Work};
 use crate::{report, win};
 
 pub const TITLE: &str = "Port Gellhorn launcher";
-/// Measured on the PC of presets\rx7600.txt.
-const SHADERS_SECONDS: u64 = 358;
-const PIPELINES_A_SECOND: u64 = 83_579 / 858;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
@@ -42,12 +39,6 @@ const PAGES: [(Page, &str); 6] = [
     (Page::Updates, l("Updates")),
 ];
 
-const SHADERS: &str = l(
-    "Shaders are small programs that draw the picture. The game's are made for a console, so each one is translated for Windows.",
-);
-const WARM: &str =
-    l("The card's driver prepares everything the game has used so far. Then it does not stutter while you play.");
-
 /// Getting ready, in order.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 enum Step {
@@ -55,9 +46,7 @@ enum Step {
     Pc,
     Game,
     Engine,
-    Shaders,
     FirstPlay,
-    Warm,
     Ready,
 }
 
@@ -65,37 +54,30 @@ const STEPS: [(Step, &str); LAMPS] = [
     (Step::Pc, l("Your PC")),
     (Step::Game, l("Game")),
     (Step::Engine, l("Engine")),
-    (Step::Shaders, l("Shaders")),
     (Step::FirstPlay, l("First play")),
-    (Step::Warm, l("Warm up")),
 ];
 
 /// The first step that is not done. It comes from what is on the disk, so a crash or a power cut loses no step. An
 /// engine of an older launcher counts as none: this launcher's settings are for its own engine and may break another.
-fn next_step(own: &str, game: bool, engine: Status, cache: Option<&Cache>) -> Step {
+fn next_step(own: &str, game: bool, engine: Status) -> Step {
     let said = |key| get(own, key) == Some("1");
-    let has = |f: fn(&Cache) -> bool| cache.is_some_and(f);
     let steps = [
         (Step::Welcome, said("welcome")),
         (Step::Pc, said("pc")),
         (Step::Game, game),
         (Step::Engine, engine == Status::Ready),
-        (Step::Shaders, said("ready") || said("shaders") || has(|c| c.shaders_fresh)),
-        (Step::FirstPlay, said("ready") || said("played") || has(|c| c.used_total > 0)),
-        (Step::Warm, said("ready") || said("warmed") || has(|c| c.used_total > 0 && c.used_missing == 0)),
+        (Step::FirstPlay, said("ready") || said("played")),
     ];
     steps.iter().find(|(_, done)| !done).map_or(Step::Ready, |(step, _)| *step)
 }
 
-/// A long job.
+/// A long job: the engine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum What {
-    /// The engine, ready-made.
+    /// Ready-made.
     Get,
-    /// The engine, from its source code.
+    /// From its source code.
     Build,
-    Shaders,
-    Warm,
 }
 
 /// What a file was picked for.
@@ -107,29 +89,27 @@ enum For {
 }
 
 enum Event {
-    Checked([Tool; 3], Option<Cache>),
+    Checked([Tool; 3]),
     Picked(For, PathBuf),
 }
 
 pub struct App {
     dirs: Dirs,
     own: File,
-    overlay: File,
+    /// larp's settings.ini, which its menu in the game (F10) writes too.
+    larp: File,
     pc: Pc,
     game_problem: Option<String>,
     engine: Status,
-    /// How the player gets the engine: `Get` or `Build`.
+    /// How the player gets the engine.
     way: What,
     tools: Option<[Tool; 3]>,
-    cache: Option<Cache>,
     checking: bool,
     step: Step,
     page: Page,
     work: Option<(What, Work)>,
     /// What went wrong with the last job.
     failed: Option<String>,
-    /// The game has just ended: what it used is prepared as soon as it is known what is missing.
-    warm_next: bool,
     /// Said on the page it happened on.
     note: Option<Result<String, String>>,
     free: pc::Free,
@@ -165,20 +145,18 @@ impl App {
         let repaint = ctx.clone();
         let mut app = App {
             own: File::open(dirs.own_file()),
-            overlay: File::open(dirs.overlay_file()),
+            larp: File::ini(dirs.larp_settings()),
             pc: pc::look(&dirs),
             updates: update::watch(&dirs, move || repaint.request_repaint()),
             game_problem: None,
             engine: Status::Missing,
             way: if update::on() { What::Get } else { What::Build },
             tools: None,
-            cache: None,
             checking: false,
             step: Step::Welcome,
             page: Page::Play,
             work: None,
             failed: None,
-            warm_next: after_game,
             note: None,
             free: pc::free(),
             running: Vec::new(),
@@ -201,7 +179,7 @@ impl App {
         };
         i18n::set(app.own.get("lang"));
         engine::recover(&app.dirs);
-        app.running = win::running("victory.exe");
+        app.running = win::running("larp.exe");
         if app.running.is_empty()
             && let Err(e) = saves::recover(&app.dirs)
         {
@@ -219,13 +197,13 @@ impl App {
     /// Reads again what is on the disk.
     fn refresh(&mut self) {
         self.own.reload();
-        self.overlay.reload();
+        self.larp.reload();
         self.engine = engine::status(&self.dirs);
         self.game_problem = match self.own.get("game") {
             Some(game) => pc::game_problem(game.as_ref()),
             None => Some(String::new()),
         };
-        self.step = next_step(&self.own.text, self.game_problem.is_none(), self.engine, self.cache.as_ref());
+        self.step = next_step(&self.own.text, self.game_problem.is_none(), self.engine);
         if self.step == Step::Ready && !self.own.is("ready", "1") {
             self.set("ready", "1");
         }
@@ -233,19 +211,15 @@ impl App {
         self.saved = saves::now(&self.dirs);
     }
 
-    /// Asks for the tools and the caches in the background.
+    /// Asks for the tools in the background.
     fn check(&mut self, ctx: &Context) {
         if self.checking {
             return;
         }
         self.checking = true;
-        let (dirs, own, pc, tx, ctx) =
-            (self.dirs.clone(), File::open(self.dirs.own_file()), self.pc.clone(), self.tx.clone(), ctx.clone());
-        // A running game is not disturbed for this.
-        let ask = self.engine == Status::Ready && self.running.is_empty() && self.game_problem.is_none();
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let cache = if ask { play::check(&dirs, &own, &pc) } else { None };
-            let _ = tx.send(Event::Checked(engine::tools(), cache));
+            let _ = tx.send(Event::Checked(engine::tools()));
             ctx.request_repaint();
         });
     }
@@ -267,7 +241,7 @@ impl App {
         let zip = t("Zip file");
         let (title, filter, name, save) = match &what {
             For::Game => (t("Pick game_scarlett_master.exe"), "game_scarlett_master.exe".into(), String::new(), false),
-            For::Source => (t("Pick Cargo.toml in the copy of ReVIctory"), "Cargo.toml".into(), String::new(), false),
+            For::Source => (t("Pick Cargo.toml in the copy of larp"), "Cargo.toml".into(), String::new(), false),
             For::Import => (t("Pick a zip of saves"), format!("{zip}|*.zip"), String::new(), false),
             For::Export(b) => {
                 (t("Save the backup as a zip"), format!("{zip}|*.zip"), format!("gellhorn-{}.zip", b.stamp), true)
@@ -289,11 +263,8 @@ impl App {
         }
         self.failed = None;
         self.note = None;
-        let (dirs, own, pc, repaint) =
-            (self.dirs.clone(), File::open(self.dirs.own_file()), self.pc.clone(), ctx.clone());
+        let (dirs, repaint) = (self.dirs.clone(), ctx.clone());
         let tools = self.tools.clone();
-        // Those that this PC used; all that are known when none were.
-        let used = self.cache.as_ref().is_some_and(|c| c.used_total > 0);
         let work = work::start(
             move || repaint.request_repaint_after(Duration::from_millis(100)),
             move |job| match what {
@@ -305,8 +276,6 @@ impl App {
                     };
                     engine::build(&dirs, &git, &cargo, copy.as_deref(), job)
                 }
-                What::Shaders => play::shaders(&dirs, &own, &pc, job),
-                What::Warm => play::warm(&dirs, &own, &pc, used, job),
             },
         );
         self.work = Some((what, work));
@@ -316,17 +285,10 @@ impl App {
     fn poll(&mut self, ctx: &Context) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
-                Event::Checked(tools, cache) => {
+                Event::Checked(tools) => {
                     self.tools = Some(tools);
                     self.checking = false;
-                    if cache.is_some() {
-                        self.cache = cache;
-                    }
                     self.refresh();
-                    if self.cache.as_ref().is_some_and(|c| c.shaders_fresh && c.used_missing > 0) && self.warm_next {
-                        self.start(What::Warm, None, ctx);
-                    }
-                    self.warm_next = false;
                 }
                 Event::Picked(For::Game, path) => match pc::game_problem(&path) {
                     None => {
@@ -361,18 +323,8 @@ impl App {
             self.work = None;
             match end {
                 Ok(()) => {
-                    match what {
-                        What::Get | What::Build => {}
-                        What::Shaders => self.set("shaders", "1"),
-                        What::Warm => self.set("warmed", "1"),
-                    }
                     self.refresh();
-                    // Nothing to ask between the two.
-                    if what == self.way && self.step == Step::Shaders {
-                        self.start(What::Shaders, None, ctx);
-                    } else {
-                        self.check(ctx);
-                    }
+                    self.check(ctx);
                 }
                 Err(_) if stopped => self.refresh(),
                 Err(e) => {
@@ -386,7 +338,7 @@ impl App {
             self.looked = Instant::now();
             self.free = pc::free();
             if self.work.is_none() && !self.checking {
-                let before = std::mem::replace(&mut self.running, win::running("victory.exe"));
+                let before = std::mem::replace(&mut self.running, win::running("larp.exe"));
                 if self.running.is_empty() && !before.is_empty() {
                     self.refresh();
                     self.check(ctx);
@@ -538,8 +490,6 @@ impl App {
         let Some((what, work)) = &self.work else { return false };
         let (what, state) = (*what, work.state());
         let about = t(match state.title {
-            "Translate shaders" => SHADERS,
-            "Warm up the card" => WARM,
             "Build" => l("The engine is made from its source code. The processor is busy with it for a while."),
             _ => l("This is done once."),
         });
@@ -569,7 +519,6 @@ impl App {
             ui.label(muted(match what {
                 What::Get => t("If you close this, the download starts over next time."),
                 What::Build => t("You can close this. What is done stays done."),
-                _ => t("You can close this. It goes on where it stopped."),
             }));
         });
         true
@@ -596,16 +545,14 @@ impl App {
             Step::Pc => self.your_pc(ui),
             Step::Game => self.game(ui),
             Step::Engine => self.get_engine(ui),
-            Step::Shaders => self.get_shaders(ui),
             Step::FirstPlay => self.first_play(ui),
-            Step::Warm => self.get_warm(ui),
             Step::Ready => {}
         }
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
         let lede = t(
-            "This gets your PC ready to run your own copy of the game, then starts it. The first time takes half an hour or more, most of it waiting.",
+            "This gets your PC ready to run your own copy of the game, then starts it. The first time takes a while, most of it waiting.",
         );
         self.hero(ui, &t("Greetings from Port Gellhorn"), &lede, |app, ui| {
             if look::primary(ui, true, t("Start")).clicked() {
@@ -630,9 +577,11 @@ impl App {
             }
         });
         section(ui, &t("What it keeps"), |ui| {
-            for (name, path) in
-                [(l("Saves, logs and caches"), self.dirs.revictory()), (l("The engine and backups"), self.dirs.own())]
-            {
+            for (name, path) in [
+                (l("Saves, the game's settings and caches"), self.dirs.larp()),
+                (l("Logs and the launcher's settings"), self.dirs.revictory()),
+                (l("The engine and backups"), self.dirs.own()),
+            ] {
                 row(ui, soft(t(name)), |ui| {
                     ui.add(egui::Label::new(mono(short(&path))).truncate());
                 });
@@ -749,9 +698,9 @@ impl App {
         }
         section(ui, &t("What happens"), |ui| {
             ui.label(prose(if make {
-                t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org and, if it is missing, the right version of Rust from rust-lang.org. Then it builds, which took 6 minutes on the PC it was tested on. A smaller processor needs longer. The shaders follow by themselves.")
+                t("It downloads the source code from github.com, code libraries from crates.io, one Microsoft package from nuget.org, AMD's FSR files from github.com and, if it is missing, the right version of Rust from rust-lang.org. Every download that is not source code is checked against a fixed hash and its maker's signature. Then it builds. A smaller processor needs longer.")
             } else {
-                t("It downloads one zip from github.com and one Microsoft package from nuget.org. The list of what is in the zip carries the owner's signature, and every file must be exactly as listed. Anything else is deleted. The shaders follow by themselves.")
+                t("It downloads one zip from github.com and one Microsoft package from nuget.org. The list of what is in the zip carries the owner's signature, and every file must be exactly as listed. Anything else is deleted.")
             }));
             ui.add_space(8.0);
             if make && self.can_make() {
@@ -798,54 +747,18 @@ impl App {
         });
     }
 
-    fn get_shaders(&mut self, ui: &mut Ui) {
-        self.hero(ui, &t("Translate shaders"), &t(SHADERS), |app, ui| {
-            if look::primary(ui, true, t("Translate")).clicked() {
-                app.start(What::Shaders, None, ui.ctx());
-            }
-        });
-        self.said(ui);
-        section(ui, "", |ui| {
-            ui.label(muted(tf(
-                "This took {} on the PC it was tested on. A smaller processor needs longer.",
-                &[&span(SHADERS_SECONDS)],
-            )));
-        });
-    }
-
     fn first_play(&mut self, ui: &mut Ui) {
-        let lede = t("The first play is slow, and that is normal. Play for 5 to 10 minutes, then close the game.");
+        let lede = t("The first start is slow, and that is normal. Wait at the game's menu until it moves on.");
         self.hero(ui, &t("Play for the first time"), &lede, |app, ui| app.play_button(ui));
         self.said(ui);
         self.last_run(ui);
         section(ui, &t("Good to know"), |ui| {
-            ui.label(prose(t("The card's driver prepares each thing when it is first needed, so the screen can stay black for minutes and the game stutters after that.")));
+            ui.label(prose(t("On the first start the engine prepares, at the menu, everything the card needs to draw the game. It keeps what it made, so later starts are quicker.")));
             ui.add_space(8.0);
-            ui.label(prose(t("This window closes while you play, as the game needs the memory. When the game ends it comes back and prepares what was used, so that the next play is smooth.")));
+            ui.label(prose(t("This window closes while you play, as the game needs the memory. When the game ends it comes back.")));
             ui.add_space(8.0);
             self.memory(ui);
         });
-    }
-
-    fn get_warm(&mut self, ui: &mut Ui) {
-        self.hero(ui, &t("Warm up the card"), &t(WARM), |app, ui| {
-            if look::primary(ui, !app.busy(), t("Warm up")).clicked() {
-                app.start(What::Warm, None, ui.ctx());
-            }
-            if look::button(ui, true, t("Do it later")).clicked() {
-                app.done("warmed");
-            }
-        });
-        self.said(ui);
-        self.last_run(ui);
-        if let Some(cache) = &self.cache {
-            let time = span((cache.used_missing / PIPELINES_A_SECOND).max(1));
-            let text =
-                tf("{} parts are left, about {} on the PC it was tested on.", &[&num(cache.used_missing), &time]);
-            section(ui, "", |ui| {
-                ui.label(muted(text));
-            });
-        }
     }
 
     // --- Play -------------------------------------------------------------------------------------------------------
@@ -877,7 +790,6 @@ impl App {
         if self.job(ui) {
             return;
         }
-        let stale = self.cache.as_ref().is_some_and(|c| !c.shaders_fresh);
         let progress = match self.saved {
             Some((_, when)) => tf("Your progress was saved {} ago.", &[&ago(when)]),
             None => t("There is no save yet. The game makes one as you play."),
@@ -886,44 +798,14 @@ impl App {
             () if self.game_runs() && self.ending => (t("End the game?"), t("What was not saved in the game is lost.")),
             () if self.game_runs() => {
                 let ago = self.running.iter().filter_map(|id| win::age(*id)).max().unwrap_or(0);
-                (t("The game is running"), tf("victory.exe has been running for {}.", &[&span(ago)]))
-            }
-            () if stale => {
-                let time = span(SHADERS_SECONDS);
-                (
-                    t("The shaders are out of date"),
-                    tf("Translate them before you play. It took {} on the PC it was tested on.", &[&time]),
-                )
+                (t("The game is running"), tf("larp.exe has been running for {}.", &[&span(ago)]))
             }
             () if self.checking => (t("Checking…"), progress),
             () => (t("Ready to play"), progress),
         };
-        self.hero(ui, &title, &lede, |app, ui| {
-            if !stale || app.game_runs() {
-                app.play_button(ui);
-            } else if look::primary(ui, !app.busy(), t("Translate shaders")).clicked() {
-                app.start(What::Shaders, None, ui.ctx());
-            }
-        });
+        self.hero(ui, &title, &lede, |app, ui| app.play_button(ui));
         self.said(ui);
         self.last_run(ui);
-        if let Some(cache) = self.cache.clone() {
-            section(ui, &t("Prepared"), |ui| {
-                row(ui, soft(t("Shaders")), |ui| {
-                    let (sign, text) =
-                        if stale { (State::Doubt, t("out of date")) } else { (State::Good, t("up to date")) };
-                    look::sign(ui, sign, &text);
-                    ui.label(mono(text));
-                });
-                row(ui, soft(t("Warm-up")), |ui| {
-                    if cache.used_missing > 0 && look::button(ui, !self.busy(), t("Warm up")).clicked() {
-                        self.start(What::Warm, None, ui.ctx());
-                    }
-                    let ready = num(cache.used_total - cache.used_missing.min(cache.used_total));
-                    ui.label(mono(tf("{} of {} parts ready", &[&ready, &num(cache.used_total)])));
-                });
-            });
-        }
         section(ui, &t("How it starts"), |ui| {
             self.own_row(ui, l("Intro movie"), "skip_intro", "0", &[("0", l("show")), ("1", l("skip"))]);
             row(ui, soft(t("Picture")), |ui| {
@@ -939,26 +821,23 @@ impl App {
                     t("the safe ones, nobody tested this card")
                 }));
             });
-            if measured {
-                row(ui, soft(t("Expect")), |ui| {
-                    ui.label(mono(t("about 20 frames a second drawn, up to 40 shown")));
-                });
-            }
             self.memory(ui);
         });
     }
 
     fn picture_in_words(&self) -> String {
-        let value = |key| self.overlay.get(key).or_else(|| settings::shared_default(key)).unwrap_or_default();
         let screen = if self.own.is("full_screen", "1") { t("full screen") } else { t("window") };
-        let upscaler = if value("fsr_profile") == "off" {
-            t("no upscaler")
-        } else {
-            format!("FSR {}", if value("fsr_version") == "4" { "4" } else { "3.1" })
+        let upscaler = match settings::upscaler(&self.larp.text) {
+            "off" => t("the game's own upscaler"),
+            "performance" | "balanced" | "quality" => {
+                format!("FSR {}", if self.own.is("fsr_version", "4") { "4" } else { "3.1" })
+            }
+            other => other.to_owned(),
         };
-        let made = match value("fsr_framegen") {
-            "1" => t("frame generation on"),
-            _ => t("frame generation off"),
+        let generation = self.larp.get("frame_generation").or_else(|| settings::shared_default("frame_generation"));
+        let made = match generation {
+            None | Some("off") => t("frame generation off"),
+            _ => t("frame generation on"),
         };
         format!("{screen}, {upscaler}, {made}")
     }
@@ -1009,7 +888,7 @@ impl App {
     fn video_page(&mut self, ui: &mut Ui) {
         let locked = self.game_runs();
         let lede = if locked {
-            t("The game is running. Change these in its own menu (F1), or close it first.")
+            t("The game is running. Change these in its own menu (F10), or close it first.")
         } else {
             String::new()
         };
@@ -1032,28 +911,20 @@ impl App {
                     "series-s",
                     &[("series-s", "Series S"), ("series-x", "Series X")],
                 );
-                ui.label(muted(t("Full screen covers the main monitor. The game keeps the detail of the console it sees. Series X was too slow on the tested card.")));
+                ui.label(muted(t("Full screen covers the main monitor. The game keeps the detail of the console it sees. Series S draws the console's 1920x1080, as larp's notes name other sizes for Series X only.")));
             });
             section(ui, &t("Frames"), |ui| {
-                self.shared_row(
-                    ui,
-                    l("Upscaler"),
-                    "fsr_profile",
-                    false,
-                    &[("off", l("Off")), ("performance", l("Fast")), ("balanced", l("Middle")), ("quality", l("Sharp"))],
-                );
-                self.shared_row(ui, l("FSR version"), "fsr_version", true, &[("3", "3.1"), ("4", "4")]);
-                self.shared_row(ui, l("Frame generation"), "fsr_framegen", true, &[("0", l("Off")), ("1", l("On"))]);
-                self.shared_row(
-                    ui,
-                    l("Frame limit"),
-                    "frame_interval_ms",
-                    true,
-                    &[("37.037", "27"), ("33.333", "30"), ("25.000", "40"), ("16.667", "60"), ("0.000", l("None"))],
-                );
-                ui.label(muted(t("The upscaler draws a smaller picture and makes it big, which is faster. Frame generation adds a computed picture between every two drawn ones. It needs the upscaler.")));
-                ui.label(muted(t("A limit the PC holds every frame is smoother than a higher one it misses. On the tested PC that is 27, and 54 shown with frame generation.")));
-                ui.label(muted(t("Those with F1 also change while you play, in the menu that F1 opens. The others change at the next start.")));
+                let all = [("off", l("Off")), ("performance", l("Fast")), ("balanced", l("Middle")), ("quality", l("Sharp"))];
+                let now = settings::upscaler(&self.larp.text).to_owned();
+                if let Some(v) = setting(ui, l("Upscaler"), &now, true, &all) {
+                    self.change_larp(|text| settings::with_upscaler(text, v));
+                }
+                self.own_row(ui, l("FSR version"), "fsr_version", "3", &[("3", "3.1"), ("4", "4")]);
+                self.shared_row(ui, l("Frame generation"), "frame_generation", &[("off", l("Off")), ("2x", l("On"))]);
+                self.shared_row(ui, l("Frame limit"), "frame_rate", &[("30", "30"), ("40", "40"), ("60", "60")]);
+                ui.label(muted(t("The upscaler draws a smaller picture and makes it big, which is faster. Off leaves it to the game's own. Frame generation adds a computed picture between every two drawn ones.")));
+                ui.label(muted(t("A limit the PC holds every frame is smoother than a higher one it misses.")));
+                ui.label(muted(t("Those with F10 can also be changed in the game, in the menu that F10 opens. The others change at the next start.")));
             });
         });
     }
@@ -1066,74 +937,79 @@ impl App {
         }
     }
 
-    /// A setting that the menu in the game has too. Its file is written only while no game runs.
-    fn shared_row(&mut self, ui: &mut Ui, name: &str, key: &str, live: bool, all: &[(&'static str, &str)]) {
+    /// A setting that the menu in the game (F10) has too, in larp's settings.ini.
+    fn shared_row(&mut self, ui: &mut Ui, name: &str, key: &str, all: &[(&'static str, &str)]) {
         let usual = settings::shared_default(key).unwrap_or_default();
-        let now = self.overlay.get(key).unwrap_or(usual).to_owned();
-        if let Some(v) = setting(ui, name, &now, live, all) {
-            let done = if win::running("victory.exe").is_empty() {
-                self.overlay.set(key, v).map_err(|e| e.to_string())
-            } else {
-                Err(t("Close the game first."))
-            };
-            if let Err(e) = done {
-                self.note = Some(Err(e));
-            }
+        let now = self.larp.get(key).unwrap_or(usual).to_owned();
+        if let Some(v) = setting(ui, name, &now, true, all) {
+            self.change_larp(|text| settings::ini_with(text, key, v));
+        }
+    }
+
+    /// settings.ini is written only while no game runs: the game writes it too.
+    fn change_larp(&mut self, change: impl FnOnce(&str) -> String) {
+        let done = if win::running("larp.exe").is_empty() {
+            self.larp.change(change).map_err(|e| e.to_string())
+        } else {
+            Err(t("Close the game first."))
+        };
+        if let Err(e) = done {
+            self.note = Some(Err(e));
         }
     }
 
     fn reset(&mut self) {
         self.refresh();
-        self.before_reset = Some((self.own.text.clone(), self.overlay.text.clone()));
+        self.before_reset = Some((self.own.text.clone(), self.larp.text.clone()));
         let mut own = self.own.text.clone();
-        for (key, usual) in [("full_screen", "0"), ("console", "series-s"), ("keyboard_mouse", "1")] {
+        for (key, usual) in [("full_screen", "0"), ("console", "series-s"), ("keyboard_mouse", "1"), ("fsr_version", "3")]
+        {
             own = settings::with(&own, key, usual);
         }
-        let overlay = settings::with_shared(&self.overlay.text, true);
-        self.write_both(&own, &overlay);
+        let larp = settings::with_shared(&self.larp.text, true, settings::console(&own));
+        self.write_both(&own, &larp);
     }
 
     fn undo_reset(&mut self) {
-        if let Some((own, overlay)) = self.before_reset.take() {
-            self.write_both(&own, &overlay);
+        if let Some((own, larp)) = self.before_reset.take() {
+            self.write_both(&own, &larp);
         }
     }
 
-    fn write_both(&mut self, own: &str, overlay: &str) {
+    fn write_both(&mut self, own: &str, larp: &str) {
         let done = settings::write(&self.dirs.own_file(), own)
-            .and_then(|()| settings::write(&self.dirs.overlay_file(), overlay));
+            .and_then(|()| settings::write(&self.dirs.larp_settings(), larp));
         self.say(done.map(|()| t("Done.")).map_err(|e| e.to_string()));
     }
 
     // --- Controls ---------------------------------------------------------------------------------------------------
 
     fn controls_page(&mut self, ui: &mut Ui) {
-        let lede = t(
-            "A gamepad works beside keyboard and mouse. The keys cannot be changed yet. The game's hints show keys with keyboard and mouse, and a gamepad's buttons with keyboard only.",
-        );
+        let lede = t("A gamepad works beside keyboard and mouse. These are the usual keys.");
         self.hero(ui, &t("Controls"), &lede, |_, _| {});
         self.said(ui);
-        let mouse = !self.own.is("keyboard_mouse", "0");
         section(ui, &t("How you play"), |ui| {
-            let with = [("0", l("Keyboard only")), ("1", l("Keyboard and mouse"))];
+            let with = [("1", l("Keyboard and mouse")), ("0", l("Gamepad first"))];
             self.own_row(ui, l("Play with"), "keyboard_mouse", "1", &with);
-            if mouse {
-                ui.label(muted(t("Click in the game, or press F2 or the key left of 1, to look with the mouse. Esc and P give it back to Windows. In menus the wheel moves one step at a time.")));
-                ui.label(muted(t("In the driver's seat W is gas, S brakes and reverses, Shift and Ctrl lean forward and back, and the left mouse button presses RB.")));
-            }
-            ui.label(muted(t("F1 opens the menu in the game. That menu also uses F2, F3, F6 to F9 and F11. What each button does in this game was not checked one by one.")));
+            ui.label(muted(if self.own.is("keyboard_mouse", "0") {
+                t("A gamepad that is used comes first. Keyboard and mouse work again when it rests.")
+            } else {
+                t("The game's hints show keys. In the driver's seat W is gas, S brakes, Shift and Ctrl lean, and the right and left mouse buttons press LB and RB.")
+            }));
+            ui.label(muted(t("Left-click in the game to look with the mouse. F10 or Alt+Tab give it back to Windows.")));
+            ui.label(muted(t("F10 opens the engine's menu in the game, F9 shows how fast it runs, and Alt+Enter switches to a window without borders.")));
         });
         section(ui, &t("Keys"), |ui| {
             let width = (ui.available_width() - 2.0 * 16.0) / 3.0;
             let grid = egui::Grid::new("keys").num_columns(3).spacing([16.0, 10.0]);
             grid.min_row_height(22.0).min_col_width(width).max_col_width(width).show(ui, |ui| {
-                for name in [l("What it does"), l("On the keyboard"), l("Gamepad")] {
+                for name in [l("What it does"), l("Keyboard and mouse"), l("Gamepad")] {
                     ui.label(muted(t(name)));
                 }
                 ui.end_row();
-                for (pad, keyboard, both, what) in KEYS {
+                for (pad, keys, what) in KEYS {
                     ui.label(strong(t(what)));
-                    ui.label(mono(t(if mouse { both } else { keyboard })));
+                    ui.label(mono(t(keys)));
                     ui.label(soft(t(pad)));
                     ui.end_row();
                 }
@@ -1264,7 +1140,7 @@ impl App {
                 });
             }
             if engine::log(&self.dirs).is_file() {
-                row(ui, soft(t("Build, shaders and warm-up")), |ui| {
+                row(ui, soft(t("Engine build")), |ui| {
                     if look::quiet(ui, true, t("Open")).clicked() {
                         win::open(engine::log(&self.dirs));
                     }
@@ -1351,7 +1227,7 @@ impl App {
         section(ui, &t("About"), |ui| {
             ui.label(prose(t("The only official download is github.com/luannzin/port-gellhorn/releases. Port Gellhorn never gives you the game. Any site, video or chat that offers it under this name is fake.")));
             ui.add_space(8.0);
-            ui.label(prose(t("Free software under the GPL, version 3 or later. The engine is ReVIctory by its authors. Typefaces: Instrument Serif, Inter and Geist Mono, under the SIL Open Font License.")));
+            ui.label(prose(t("Free software under the GPL, version 3 or later. The engine is larp by its authors, with AMD's FSR. Typefaces: Instrument Serif, Inter and Geist Mono, under the SIL Open Font License.")));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 24.0;
@@ -1414,7 +1290,7 @@ fn short(path: &std::path::Path) -> String {
     }
 }
 
-/// One line of settings: the name, the choices, and F1 where the menu in the game changes it too.
+/// One line of settings: the name, the choices, and F10 where the menu in the game changes it too.
 fn setting(ui: &mut Ui, name: &str, now: &str, live: bool, all: &[(&'static str, &str)]) -> Option<&'static str> {
     let name = t(name);
     let all: Vec<(&'static str, String)> = all.iter().map(|(v, s)| (*v, t(s))).collect();
@@ -1423,32 +1299,31 @@ fn setting(ui: &mut Ui, name: &str, now: &str, live: bool, all: &[(&'static str,
         picked = look::choice(ui, &name, now, &all);
         if live {
             ui.add_space(8.0);
-            look::key(ui, "F1", &t("also changes while you play"));
+            look::key(ui, "F10", &t("also in the game's menu"));
         }
     });
     picked
 }
 
-/// The tables of victory-hle's gameinput.rs: gamepad, keyboard alone, keyboard and mouse, what it is for.
-const KEYS: [(&str, &str, &str, &str); 18] = [
-    (l("Left stick"), "W A S D", "W A S D", l("Walk, steer")),
-    (l("Right stick"), "I J K L", l("Mouse, I J K L"), l("Camera")),
-    ("RT", "C", l("Left mouse button"), l("Shoot, attack, gas")),
-    ("LT", "Z", l("Right mouse button"), l("Aim, brake, reverse")),
-    ("A", "Enter", "Shift, Enter", l("Sprint, confirm")),
-    ("B", "Backspace", "R, Backspace", l("Reload, melee, back")),
-    ("X", "X", l("Space, X"), l("Jump, climb")),
-    ("Y", "Y", "F", l("Enter or leave a vehicle")),
-    ("LB", "Q", "Tab", l("Weapon wheel")),
-    ("RB", "E", "Q", l("Cover, handbrake")),
-    (l("Press left stick"), "F", "Ctrl", l("Crouch, horn")),
-    (l("Press right stick"), "H", l("C, H, Caps Lock, middle button"), l("Look behind, special")),
-    (l("D-pad up"), l("Up arrow"), l("Up arrow, M"), l("Phone")),
-    (l("D-pad down"), l("Down arrow"), l("Down arrow, Z"), l("Minimap, character wheel")),
-    (l("D-pad left"), l("Left arrow"), l("Left arrow, G"), l("Throw")),
-    (l("D-pad right"), l("Right arrow"), l("Right arrow, E"), l("Interact, talk")),
-    ("Menu", "Esc", "Esc, P", l("Pause, map")),
-    ("View", "Tab", "V", l("Camera view")),
+/// The table of larp's docs/controls-and-input.md: gamepad, keyboard and mouse, what it is for.
+const KEYS: [(&str, &str, &str); 17] = [
+    (l("Left stick"), "W A S D", l("Walk, steer")),
+    (l("Right stick"), l("Mouse, I J K L"), l("Camera")),
+    ("RT", l("Left mouse button, X"), l("Shoot, gas")),
+    ("LT", l("Right mouse button, Z"), l("Aim, brake, reverse")),
+    ("A", "Shift, Enter", l("Sprint, confirm")),
+    ("X", l("Space"), l("Jump, handbrake")),
+    ("B", "R, Backspace", l("Reload, back")),
+    ("Y", "F", l("Enter or leave a vehicle")),
+    (l("D-pad right"), "E", l("Interact, talk")),
+    ("LB", l("Tab, mouse button 4"), l("Weapon wheel")),
+    ("RB", l("Q, mouse button 5"), l("Cover")),
+    (l("D-pad left and right"), l("Mouse wheel"), l("Change weapon")),
+    (l("Press left stick"), "Ctrl", l("Crouch")),
+    (l("Press right stick"), l("C, middle button"), l("Look behind")),
+    (l("D-pad"), l("1 to 4, arrows"), l("Phone")),
+    ("View", "V", l("Camera view")),
+    ("Menu", "Esc, P, M", l("Pause, map")),
 ];
 
 /// Pictures of every page in both languages, for looking at them. Only in debug builds: `--shots FOLDER`.
@@ -1521,35 +1396,25 @@ mod tests {
 
     #[test]
     fn every_step_goes_on_where_it_was() {
-        let cache = |fresh, used_total, used_missing| Cache { shaders_fresh: fresh, used_total, used_missing };
         let mut own = String::new();
-        let step = |own: &str, game, engine: bool, cache: Option<Cache>| {
-            next_step(own, game, if engine { Status::Ready } else { Status::Missing }, cache.as_ref())
+        let step = |own: &str, game, engine: bool| {
+            next_step(own, game, if engine { Status::Ready } else { Status::Missing })
         };
-        assert_eq!(step(&own, false, false, None), Step::Welcome);
+        assert_eq!(step(&own, false, false), Step::Welcome);
         own.push_str("welcome=1\n");
-        assert_eq!(step(&own, false, false, None), Step::Pc);
+        assert_eq!(step(&own, false, false), Step::Pc);
         own.push_str("pc=1\n");
-        assert_eq!(step(&own, false, false, None), Step::Game);
-        assert_eq!(step(&own, true, false, None), Step::Engine);
-        assert_eq!(step(&own, true, true, None), Step::Shaders);
-        own.push_str("shaders=1\n");
-        assert_eq!(step(&own, true, true, None), Step::FirstPlay);
+        assert_eq!(step(&own, false, false), Step::Game);
+        assert_eq!(step(&own, true, false), Step::Engine);
+        assert_eq!(step(&own, true, true), Step::FirstPlay);
         own.push_str("played=1\n");
-        assert_eq!(step(&own, true, true, None), Step::Warm);
-        own.push_str("warmed=1\n");
-        assert_eq!(step(&own, true, true, None), Step::Ready);
-        // A PC that has it all already is asked nothing it need not be.
-        let other = "welcome=1\npc=1\n";
-        assert_eq!(step(other, true, true, Some(cache(true, 83_602, 0))), Step::Ready);
-        assert_eq!(step(other, true, true, Some(cache(true, 83_602, 23))), Step::Warm);
-        assert_eq!(step(other, true, true, Some(cache(true, 0, 0))), Step::FirstPlay);
-        // Ready stays ready, unless the game or the engine is gone.
+        assert_eq!(step(&own, true, true), Step::Ready);
+        // Ready stays ready, unless the game or the engine is gone. One who played ReVIctory here is ready already.
         let ready = "welcome=1\npc=1\nready=1\n";
-        assert_eq!(step(ready, true, true, Some(cache(false, 10, 10))), Step::Ready);
-        assert_eq!(step(ready, false, true, None), Step::Game);
-        assert_eq!(step(ready, true, false, None), Step::Engine);
+        assert_eq!(step(ready, true, true), Step::Ready);
+        assert_eq!(step(ready, false, true), Step::Game);
+        assert_eq!(step(ready, true, false), Step::Engine);
         // An engine of an older launcher is not played with this launcher's settings: the new one comes first.
-        assert_eq!(next_step(ready, true, Status::Older, Some(&cache(true, 10, 0))), Step::Engine);
+        assert_eq!(next_step(ready, true, Status::Older), Step::Engine);
     }
 }

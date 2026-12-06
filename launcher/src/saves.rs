@@ -125,12 +125,45 @@ fn copy(from: &Path, to: &Path) -> Result<List, String> {
 
 /// True while any engine runs: the game writes over what is put there, and an open file breaks its saving.
 pub fn busy() -> bool {
-    // (The tests have saves of their own, and other tests run a victory.exe meanwhile.)
-    !cfg!(test) && !win::running("victory.exe").is_empty()
+    // (The tests have saves of their own, and other tests run a larp.exe meanwhile.)
+    !cfg!(test) && !win::running("larp.exe").is_empty()
 }
 
 fn idle() -> Result<(), String> {
     if busy() { Err(t("Close the game first.")) } else { Ok(()) }
+}
+
+/// Written once the saves of ReVIctory were looked at, so that saves the player clears in larp do not come back.
+const CARRIED: &str = "carried-from-revictory.txt";
+
+/// The first time larp runs here, the saves of ReVIctory come along as copies; ReVIctory's own stay where they are.
+/// Only `saves` and `storage`: settings.ini and temp are ReVIctory's and mean something else to larp.
+pub fn carry_over(dirs: &Dirs) -> Result<(), String> {
+    let (from, to) = (dirs.old_title_data(), dirs.title_data());
+    if to.join(CARRIED).exists() {
+        return Ok(());
+    }
+    idle()?;
+    for name in ["saves", "storage"] {
+        let (old, new, part) = (from.join(name), to.join(name), to.join(format!("{name}.carry")));
+        // What a copy that was cut off left. The one of ReVIctory is still whole.
+        if part.exists() {
+            fs::remove_dir_all(&part).map_err(cannot(&part))?;
+        }
+        // larp's own count when they hold a file, and anything that cannot be read counts as held.
+        let held = new.exists() && walk(&new).map_or(true, |files| !files.is_empty());
+        if walk(&old).map_or(true, |files| files.is_empty()) || held {
+            continue;
+        }
+        copy(&old, &part)?;
+        // An empty folder larp made would be in the way.
+        if new.exists() {
+            fs::remove_dir_all(&new).map_err(cannot(&new))?;
+        }
+        fs::rename(&part, &new).map_err(cannot(&new))?;
+    }
+    let text = settings::with("", "from", &from.display().to_string());
+    settings::write(&to.join(CARRIED), &text).map_err(cannot(&to))
 }
 
 /// What is there now: bytes, and when it was last written.
@@ -439,6 +472,43 @@ mod tests {
         assert_eq!(all(&d).len(), before - 1);
         bring_back(&d, &gone).unwrap();
         assert_eq!(all(&d).len(), before);
+        fs::remove_dir_all(d.local).unwrap();
+    }
+
+    #[test]
+    fn the_saves_of_revictory_come_along_once_as_copies() {
+        let d = dirs("carry");
+        let old = d.old_title_data();
+        for (path, text) in [("saves/a/0", "save"), ("storage/b", "kept"), ("settings.ini", "theirs"), ("temp/c", "x")] {
+            fs::create_dir_all(old.join(path).parent().unwrap()).unwrap();
+            fs::write(old.join(path), text).unwrap();
+        }
+        // larp made an empty storage already, and a copy was cut off once.
+        fs::create_dir_all(d.title_data().join("storage")).unwrap();
+        fs::create_dir_all(d.title_data().join("saves.carry")).unwrap();
+        fs::write(d.title_data().join("saves.carry/half"), "x").unwrap();
+        carry_over(&d).unwrap();
+        let read = |p: &str| fs::read_to_string(d.title_data().join(p)).ok();
+        assert_eq!((read("saves/a/0"), read("storage/b")), (Some("save".into()), Some("kept".into())));
+        assert_eq!((read("settings.ini"), read("temp/c"), read("saves.carry/half")), (None, None, None));
+        // ReVIctory's stay as they were.
+        assert_eq!(fs::read_to_string(old.join("saves/a/0")).unwrap(), "save");
+        // Saves the player clears in larp do not come back.
+        fs::remove_dir_all(d.title_data().join("saves")).unwrap();
+        carry_over(&d).unwrap();
+        assert_eq!(read("saves/a/0"), None);
+        fs::remove_dir_all(d.local).unwrap();
+    }
+
+    #[test]
+    fn larps_own_saves_are_never_replaced() {
+        let d = dirs("carry-not");
+        for (dir, text) in [(d.old_title_data(), "revictory"), (d.title_data(), "larp")] {
+            fs::create_dir_all(dir.join("saves")).unwrap();
+            fs::write(dir.join("saves/0"), text).unwrap();
+        }
+        carry_over(&d).unwrap();
+        assert_eq!(fs::read_to_string(d.title_data().join("saves/0")).unwrap(), "larp");
         fs::remove_dir_all(d.local).unwrap();
     }
 

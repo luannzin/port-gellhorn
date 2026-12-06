@@ -1,0 +1,28 @@
+# The settings of one small PC on larp: Radeon RX 7600 (8 GB), Xeon E5-2680 v4 (28 threads), 16 GB of RAM, Windows 10.
+#
+# The launcher compiles this file in. Every line is NAME=value with its reason above it: a variable of larp, or, for
+# a NAME that starts with --, an argument of `larp run`. A reason that starts with "This card only" marks a line that
+# is left out on another card. "Measured" means a run of this repository; RESEARCH.md has the numbers. Nothing here
+# was measured on larp yet, so each reason says where its value comes from.
+#
+# presets\rx7600.txt is the same PC on ReVIctory, the engine before larp. Most of its lines have no meaning in larp.
+
+# --- What larp's menu in the game (F10) changes too. The launcher keeps these four in larp's settings.ini. ---
+
+# FSR upscales, in place of the game's own upscaler.
+LARP_UPSCALER=fsr
+# FSR draws 1280x720 and shows 1920x1080, as on ReVIctory.
+LARP_UPSCALER_SCALE=quality
+# Off, as in the first runs of larp here.
+LARP_FRAME_GENERATION=off
+# The game's own cap of 30 frames a second, which keeps the pace even.
+LARP_FRAME_RATE=30
+
+# --- The rest ---
+
+# FSR 3.1. Version 4 loads on this card too, but nobody has compared its picture yet.
+LARP_FSR_VERSION=3
+# Only larp itself runs: no DLL from a folder of mods is loaded, as on ReVIctory.
+LARP_NO_MODS=1
+# This card only: streamed textures keep within 2500 MB, as larp's notes advise for 8 GB cards. Not measured here yet.
+--stream-budget=2500

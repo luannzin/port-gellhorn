@@ -1,5 +1,6 @@
-//! Settings. Both files are `key=value` lines. `overlay.txt` belongs to the menu in the game (F1) and to the launcher
-//! together; `gellhorn.txt` beside it is the launcher's own. The preset is compiled in from presets\rx7600.txt.
+//! Settings. `gellhorn.txt` holds the launcher's own choices as `key=value` lines. larp keeps its settings in
+//! `settings.ini` beside the game's saves: its menu in the game (F10) and the launcher change that file together. The
+//! preset is compiled in from presets\larp-rx7600.txt.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -11,10 +12,17 @@ pub struct Dirs {
     pub local: PathBuf,
 }
 
+/// The game's title id: the name of its folder in larp's data.
+const TITLE: &str = "7952987A";
+
 impl Dirs {
-    /// What the engine itself keeps: caches, saves, logs, `overlay.txt`.
+    /// The launcher's settings and logs. ReVIctory, the engine before larp, kept its saves here too.
     pub fn revictory(&self) -> PathBuf {
         self.local.join("revictory")
+    }
+    /// What larp keeps: caches, saves and its settings.
+    pub fn larp(&self) -> PathBuf {
+        self.local.join("larp")
     }
     /// What the launcher keeps: the source, the engine, backups.
     pub fn own(&self) -> PathBuf {
@@ -26,8 +34,8 @@ impl Dirs {
     pub fn engine(&self) -> PathBuf {
         self.own().join("engine")
     }
-    pub fn victory(&self) -> PathBuf {
-        self.engine().join("current").join("victory.exe")
+    pub fn exe(&self) -> PathBuf {
+        self.engine().join("current").join("larp.exe")
     }
     pub fn logs(&self) -> PathBuf {
         self.revictory().join("logs")
@@ -35,11 +43,19 @@ impl Dirs {
     pub fn own_file(&self) -> PathBuf {
         self.revictory().join("gellhorn.txt")
     }
-    pub fn overlay_file(&self) -> PathBuf {
-        self.revictory().join("overlay.txt")
-    }
     pub fn title_data(&self) -> PathBuf {
-        self.revictory().join("data").join("7952987A")
+        self.larp().join("data").join(TITLE)
+    }
+    /// Where ReVIctory kept the game's saves. They are copied over once and never moved (`saves::carry_over`).
+    pub fn old_title_data(&self) -> PathBuf {
+        self.revictory().join("data").join(TITLE)
+    }
+    pub fn larp_settings(&self) -> PathBuf {
+        self.title_data().join("settings.ini")
+    }
+    /// The file of larp's menu for the start: console, display mode, prompts, budgets.
+    pub fn menu_file(&self) -> PathBuf {
+        self.title_data().join("menu_style.ini")
     }
 }
 
@@ -70,16 +86,65 @@ pub fn with(text: &str, key: &str, value: &str) -> String {
     out
 }
 
-/// One of the two files, with what it held when it was last read.
+/// A `key = value` line of settings.ini, as larp reads it: no comment, section or blank, the value without what
+/// follows `;` or `#`.
+fn ini_entry(line: &str) -> Option<(&str, &str)> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with([';', '#', '[']) {
+        return None;
+    }
+    let (key, value) = t.split_once('=')?;
+    Some((key.trim(), value.split([';', '#']).next().unwrap_or("").trim()))
+}
+
+/// A value of settings.ini: the last line of its key, as larp takes it. None for `default`, the game's own value.
+pub fn ini_get<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let value = text.lines().filter_map(ini_entry).filter(|(k, _)| *k == key).last().map(|(_, v)| v);
+    value.filter(|v| !v.is_empty() && *v != "default")
+}
+
+/// settings.ini with `key = value` in place of the key's last line, every comment kept, as larp's menu writes it. A key
+/// the file does not have goes at the end of [picture], where larp keeps the four of `SHARED`.
+pub fn ini_with(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {}", value.replace(['\r', '\n'], " "));
+    let mut lines: Vec<String> = text.trim_start_matches('\u{FEFF}').lines().map(str::to_owned).collect();
+    if let Some(i) = lines.iter().rposition(|l| ini_entry(l).is_some_and(|(k, _)| k == key)) {
+        lines[i] = line;
+    } else if let Some(start) = lines.iter().position(|l| l.trim() == "[picture]") {
+        let end = lines[start + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |n| start + 1 + n);
+        let after = (start + 1..end).rev().find(|&i| ini_entry(&lines[i]).is_some()).unwrap_or(start);
+        lines.insert(after + 1, line);
+    } else {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("[picture]".to_owned());
+        lines.push(line);
+    }
+    lines.join("\n") + "\n"
+}
+
+/// A settings file, with what it held when it was last read.
 pub struct File {
     path: PathBuf,
     pub text: String,
+    /// larp's settings.ini, and not one of `key=value` lines.
+    ini: bool,
 }
 
 impl File {
     pub fn open(path: PathBuf) -> File {
+        File::read(path, false)
+    }
+
+    /// larp's settings.ini.
+    pub fn ini(path: PathBuf) -> File {
+        File::read(path, true)
+    }
+
+    fn read(path: PathBuf, ini: bool) -> File {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        File { path, text }
+        File { path, text, ini }
     }
 
     pub fn reload(&mut self) {
@@ -87,17 +152,22 @@ impl File {
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        get(&self.text, key)
+        if self.ini { ini_get(&self.text, key) } else { get(&self.text, key) }
     }
 
     pub fn is(&self, key: &str, value: &str) -> bool {
         self.get(key) == Some(value)
     }
 
-    /// Reads the file again first: the menu in the game may have changed another line.
     pub fn set(&mut self, key: &str, value: &str) -> std::io::Result<()> {
+        let ini = self.ini;
+        self.change(|text| if ini { ini_with(text, key, value) } else { with(text, key, value) })
+    }
+
+    /// Reads the file again first: the menu in the game may have changed another line.
+    pub fn change(&mut self, change: impl FnOnce(&str) -> String) -> std::io::Result<()> {
         self.reload();
-        let text = with(&self.text, key, value);
+        let text = change(&self.text);
         write(&self.path, &text)?;
         self.text = text;
         Ok(())
@@ -113,9 +183,7 @@ pub struct Var {
     why: String,
 }
 
-const PRESET: &str = include_str!("../../presets/rx7600.txt");
-/// The processor the preset's thread counts were measured on.
-const PRESET_THREADS: usize = 28;
+const PRESET: &str = include_str!("../../presets/larp-rx7600.txt");
 
 pub fn preset() -> Vec<Var> {
     let mut out = Vec::new();
@@ -132,81 +200,103 @@ pub fn preset() -> Vec<Var> {
     out
 }
 
-/// What F1 saves in `overlay.txt` under another name. The launcher keeps these there and, but for the frame cap,
-/// never as variables: a variable would win over what the player chose in the game.
+/// The preset's lines for this card: a line marked "This card only" is left out on another.
+fn for_card(measured_card: bool) -> impl Iterator<Item = Var> {
+    preset().into_iter().filter(move |v| measured_card || !v.why.starts_with("This card only"))
+}
+
+/// What F10 saves in settings.ini, with the name of its variable. The launcher keeps these there and never as
+/// variables: a variable would win over what the player chose in the game.
 const SHARED: [(&str, &str); 4] = [
-    ("VICTORY_FSR_4K", "fsr_profile"),
-    ("VICTORY_FSR_VERSION", "fsr_version"),
-    ("VICTORY_FSR_FRAMEGEN", "fsr_framegen"),
-    ("VICTORY_FRAME_INTERVAL_MS", "frame_interval_ms"),
+    ("LARP_UPSCALER", "upscaler"),
+    ("LARP_UPSCALER_SCALE", "upscaler_mode"),
+    ("LARP_FRAME_GENERATION", "frame_generation"),
+    ("LARP_FRAME_RATE", "frame_rate"),
 ];
 
-/// What the preset has for a key of `overlay.txt`.
+/// What the preset has for a key of settings.ini.
 pub fn shared_default(key: &str) -> Option<&'static str> {
     let name = SHARED.iter().find(|(_, k)| *k == key)?.0;
     preset().into_iter().find(|v| v.name == name).map(|v| v.value)
 }
 
-/// `overlay.txt` with the preset's value wherever nothing was chosen yet; all four for `reset`.
-pub fn with_shared(text: &str, reset: bool) -> String {
+/// settings.ini with the preset's value wherever nothing was chosen yet; all four for `reset`. On Series S a render
+/// scale of 1 is never left in it: that console does not boot with one (+0x2219650, larp's
+/// troubleshooting-and-crashes.md).
+pub fn with_shared(text: &str, reset: bool, console: &str) -> String {
     let mut out = text.to_owned();
     for (_, key) in SHARED {
-        if (reset || get(&out, key).is_none())
+        if (reset || ini_get(&out, key).is_none())
             && let Some(value) = shared_default(key)
         {
-            out = with(&out, key, value);
+            out = ini_with(&out, key, value);
         }
+    }
+    let whole = |m: &str| m.eq_ignore_ascii_case("native") || m.parse::<f64>().is_ok_and(|s| s >= 1.0);
+    if console == "series-s"
+        && ini_get(&out, "upscaler_mode").is_some_and(whole)
+        && let Some(level) = shared_default("upscaler_mode")
+    {
+        out = ini_with(&out, "upscaler_mode", level);
     }
     out
 }
 
-/// The `VICTORY_*` variables of a run: the preset, the launcher's choices, and the frame cap out of `overlay.txt`
-/// (the game's own limiter only takes it at the start).
-pub fn variables(own: &str, overlay: &str, measured_card: bool, threads: usize) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for var in preset() {
-        if SHARED.iter().any(|(name, _)| *name == var.name) || (!measured_card && var.why.starts_with("This card only"))
-        {
-            continue;
-        }
-        let mut value = var.value.to_owned();
-        if var.why.starts_with("Threads")
-            && threads < PRESET_THREADS
-            && let Ok(n) = value.parse::<usize>()
-        {
-            // Not measured: the same share of the processor as on the measured PC.
-            value = (n * threads / PRESET_THREADS).max(2).to_string();
-        }
-        out.insert(var.name.to_owned(), value);
+/// The launcher's one Upscaler row, out of larp's two keys: `off`, or the level FSR draws at. What F10 chose beyond
+/// those (another upscaler) is shown as it is.
+pub fn upscaler(text: &str) -> &str {
+    let value = |key| ini_get(text, key).or_else(|| shared_default(key)).unwrap_or_default();
+    if value("upscaler") == "fsr" { value("upscaler_mode") } else { value("upscaler") }
+}
+
+/// settings.ini with the Upscaler row's choice: off, or FSR at a level.
+pub fn with_upscaler(text: &str, choice: &str) -> String {
+    if choice == "off" {
+        ini_with(text, "upscaler", "off")
+    } else {
+        ini_with(&ini_with(text, "upscaler", "fsr"), "upscaler_mode", choice)
     }
+}
+
+/// The `LARP_*` variables of a run: the preset and the launcher's choices.
+pub fn variables(own: &str, measured_card: bool) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = for_card(measured_card)
+        .filter(|v| !v.name.starts_with("--") && !SHARED.iter().any(|(name, _)| *name == v.name))
+        .map(|v| (v.name.to_owned(), v.value.to_owned()))
+        .collect();
     let mut put = |name: &str, value: &str| out.insert(name.to_owned(), value.to_owned());
-    if let Some(cap) = get(overlay, "frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
-        put("VICTORY_FRAME_INTERVAL_MS", cap);
-    } else if let Some(cap) = shared_default("frame_interval_ms") {
-        put("VICTORY_FRAME_INTERVAL_MS", cap);
-    }
     if get(own, "full_screen") == Some("1") {
-        put("VICTORY_BORDERLESS", "1");
+        put("LARP_DISPLAY_MODE", "borderless");
     }
     if get(own, "skip_intro") == Some("1") {
-        put("VICTORY_SKIP_BINK", "intro");
+        put("LARP_SKIP_INTRO", "1");
     }
-    // On unless it was switched off. The engine takes the other three only with the first: click to look, raw mouse
-    // and the wheel; W and S in the driver's seat; keys in the game's hints.
+    // On unless it was switched off: the mouse looks from the first click, the game's hints show keys, and W and S
+    // drive. Off is larp's own way: keyboard and mouse until a gamepad is used.
     if get(own, "keyboard_mouse") != Some("0") {
-        put("VICTORY_KBM_GTA", "1");
-        put("VICTORY_KBM_MOUSE", "1");
-        put("VICTORY_KBM_DRIVE", "1");
-        put("VICTORY_PROMPTS", "keyboard");
+        put("LARP_CONTROLS", "mnk");
+        put("LARP_KEYBOARD_DRIVING", "1");
     }
-    // Its larger picture needs that room. Measured: 1.1 frames a second with it, 10.2 to 11.1 without.
-    if console(own) == "series-x" {
-        out.remove("VICTORY_CARD_WINDOWS_MB");
-    } else {
-        // The Series S's own output, never what settings.xml holds. With the upscaler off the game's own FidelityFX
-        // has tables for 1920x1080 only and divides by zero at another size (0xC0000094 at +0x28f03e8, run
-        // play-20261201-200101 at 1280x720). A larger size, as a Series X writes there, does not start.
-        out.insert("VICTORY_OUTPUT".to_owned(), "1920x1080".to_owned());
+    if let Some(version) = get(own, "fsr_version").filter(|v| ["3", "4"].contains(v)) {
+        put("LARP_FSR_VERSION", version);
+    }
+    // The Series S's own output, whatever settings.ini holds. larp's notes name other sizes for Series X only (another
+    // one stops at +0x247af2d), and every run here was at this one.
+    if console(own) == "series-s" {
+        put("LARP_RESOLUTION", "1920x1080");
+    }
+    out
+}
+
+/// The arguments after `larp run <game> --execute`: the console, and the preset's budgets where larp's menu (its
+/// `menu` file) chose none, as larp itself takes a chosen one only when the command line has none.
+pub fn arguments(own: &str, menu: &str, measured_card: bool) -> Vec<String> {
+    let mut out = vec!["--console".to_owned(), console(own).to_owned()];
+    for v in for_card(measured_card) {
+        let Some(name) = v.name.strip_prefix("--") else { continue };
+        if get(menu, &name.replace('-', "_")).is_none_or(str::is_empty) {
+            out.push(format!("{}={}", v.name, v.value));
+        }
     }
     out
 }
@@ -231,136 +321,138 @@ pub mod tests {
     #[test]
     fn a_change_keeps_every_other_line() {
         let dir = folder("settings");
-        let path = dir.join("overlay.txt");
-        std::fs::write(&path, "cheats=1\nfsr_profile = balanced\nnote without a value\n").unwrap();
-        let mut file = File::open(path.clone());
+        let path = dir.join("settings.ini");
+        let larp = |upscaler| {
+            format!("; larp's words\n[picture]\nupscaler = {upscaler} ; mine\nresolution = default\n\n[untested]\ntaa = on\n")
+        };
+        std::fs::write(&path, larp("fsr")).unwrap();
+        let mut file = File::ini(path.clone());
         // The menu in the game saves meanwhile.
-        std::fs::write(&path, "cheats=0\nfsr_profile=performance\nnote without a value\n").unwrap();
-        file.set("fsr_framegen", "1").unwrap();
+        std::fs::write(&path, larp("off")).unwrap();
+        file.set("frame_rate", "40").unwrap();
+        file.set("taa", "off").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, "cheats=0\nfsr_profile=performance\nnote without a value\nfsr_framegen=1\n");
-        assert!(file.is("fsr_profile", "performance"));
+        let want = "; larp's words\n[picture]\nupscaler = off\nresolution = default\nframe_rate = 40\n\n[untested]\ntaa = off\n";
+        assert_eq!(text, want.replace("upscaler = off", "upscaler = off ; mine"));
+        assert!(file.is("upscaler", "off"));
+        assert_eq!(file.get("resolution"), None, "default is the game's own");
         // Nothing half-written stays behind, and a value cannot add a line of its own.
-        assert!(!dir.join("overlay.txt.new").exists());
-        file.set("name", "a\nfsr_profile=off").unwrap();
-        assert!(file.is("fsr_profile", "performance"));
+        assert!(!dir.join("settings.ini.new").exists());
+        file.set("name", "a\nupscaler = dlss").unwrap();
+        assert!(file.is("upscaler", "off"));
+        // A file without [picture] gets one, and the launcher's own file keeps its way.
+        assert_eq!(ini_with("", "frame_rate", "30"), "[picture]\nframe_rate = 30\n");
+        assert_eq!(with("a=1\nb=2\n", "a", "3"), "b=2\na=3\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn what_the_game_menu_chose_wins() {
         // Nothing chosen yet: the preset's values.
-        let fresh = with_shared("cheats=1\n", false);
-        assert_eq!(get(&fresh, "fsr_profile"), Some("quality"));
-        assert_eq!(get(&fresh, "fsr_framegen"), Some("1"));
-        assert_eq!(get(&fresh, "cheats"), Some("1"));
-        // Chosen: kept, and no variable that would win over it.
-        let menu = with_shared("fsr_profile=off\nframe_interval_ms=25.000\n", false);
-        assert_eq!(get(&menu, "fsr_profile"), Some("off"));
-        let env = variables("", &menu, true, 28);
-        for name in ["VICTORY_FSR_4K", "VICTORY_FSR_VERSION", "VICTORY_FSR_FRAMEGEN"] {
+        fn read<'a>(text: &'a str, keys: [&str; 4]) -> [Option<&'a str>; 4] {
+            keys.map(|k| ini_get(text, k))
+        }
+        let fresh = with_shared("[picture]\ntaa = on\n", false, "series-s");
+        let all = ["upscaler", "upscaler_mode", "frame_rate", "taa"];
+        assert_eq!(read(&fresh, all), [Some("fsr"), Some("quality"), Some("30"), Some("on")]);
+        // Chosen: kept, and no variable that would win over it. `default` is no choice.
+        let menu = with_shared("upscaler = off\nframe_rate = 40\nframe_generation = default\n", false, "series-s");
+        let keys = ["upscaler", "frame_rate", "frame_generation", "upscaler_mode"];
+        assert_eq!(read(&menu, keys), [Some("off"), Some("40"), Some("off"), Some("quality")]);
+        let env = variables("", true);
+        for (name, _) in SHARED {
             assert!(!env.contains_key(name), "{name}");
         }
-        assert_eq!(env["VICTORY_FRAME_INTERVAL_MS"], "25.000");
-        assert_eq!(get(&with_shared(&menu, true), "fsr_profile"), Some("quality"));
-        // A cap that is not a number is not passed on.
-        assert_eq!(variables("", "frame_interval_ms=fast\n", true, 28)["VICTORY_FRAME_INTERVAL_MS"], "33.333");
+        assert_eq!(ini_get(&with_shared(&menu, true, "series-s"), "upscaler"), Some("fsr"));
+        // The launcher's one Upscaler row.
+        assert_eq!(upscaler(&menu), "off");
+        let middle = with_upscaler(&menu, "balanced");
+        assert_eq!((upscaler(&middle), ini_get(&middle, "upscaler")), ("balanced", Some("fsr")));
+        assert_eq!(upscaler(&with_upscaler(&middle, "off")), "off");
+        assert_eq!(upscaler("upscaler = dlss\n"), "dlss");
     }
 
     #[test]
     fn another_pc_starts_safe() {
-        let here = variables("", "", true, 28);
-        assert_eq!((here["VICTORY_THIN_THREADS"].as_str(), here["VICTORY_INPLACE"].as_str()), ("20", "2"));
-        // Keyboard and mouse, on unless switched off.
-        let kbm = [
-            ("VICTORY_KBM_GTA", "1"),
-            ("VICTORY_KBM_MOUSE", "1"),
-            ("VICTORY_KBM_DRIVE", "1"),
-            ("VICTORY_PROMPTS", "keyboard"),
-        ];
-        for (name, value) in kbm {
+        let here = variables("", true);
+        let wanted = [("LARP_CONTROLS", "mnk"), ("LARP_KEYBOARD_DRIVING", "1"), ("LARP_NO_MODS", "1")];
+        for (name, value) in wanted {
             assert_eq!(here[name], value, "{name}");
         }
-        // The game keeps the console's own levels: nothing asks it for others, not even an old file's "lower".
-        assert!(!variables("quality=lower\n", "", true, 28).contains_key("VICTORY_TITLE_QUALITY"));
-        let there = variables("keyboard_mouse=0\nfull_screen=1\nquality=console\n", "", false, 12);
-        assert_eq!(there["VICTORY_THIN_THREADS"], "8");
-        assert_eq!(there["VICTORY_BORDERLESS"], "1");
-        let off = ["VICTORY_INPLACE", "VICTORY_CARD_ROOM_FOR_WINDOWS", "VICTORY_TITLE_QUALITY"];
-        for name in off.into_iter().chain(kbm.map(|(name, _)| name)) {
-            assert!(!there.contains_key(name), "{name}");
+        assert!(!here.contains_key("LARP_DISPLAY_MODE") && !here.contains_key("LARP_SKIP_INTRO"));
+        let there = variables("keyboard_mouse=0\nfull_screen=1\nskip_intro=1\nfsr_version=4\n", false);
+        let chosen = [("LARP_DISPLAY_MODE", "borderless"), ("LARP_SKIP_INTRO", "1"), ("LARP_FSR_VERSION", "4")];
+        for (name, value) in chosen {
+            assert_eq!(there[name], value, "{name}");
         }
-        assert!(here.contains_key("VICTORY_CARD_WINDOWS_MB"));
-        assert!(!variables("console=series-x\n", "", true, 28).contains_key("VICTORY_CARD_WINDOWS_MB"));
-        // More threads than measured: the measured counts.
-        assert_eq!(variables("", "", true, 64)["VICTORY_THIN_THREADS"], "20");
+        assert!(!there.contains_key("LARP_CONTROLS") && !there.contains_key("LARP_KEYBOARD_DRIVING"));
+        assert!(!variables("fsr_version=5\n", true).contains_key("LARP_FSR_VERSION"));
+        // The card's budget only on the card it is for, and none where larp's menu chose one.
+        assert_eq!(arguments("", "", true), ["--console", "series-s", "--stream-budget=2500"]);
+        assert_eq!(arguments("console=series-x\n", "", false), ["--console", "series-x"]);
+        assert_eq!(arguments("", "stream_budget=3000\n", true), ["--console", "series-s"]);
+        assert_eq!(arguments("", "stream_budget=\n", true), ["--console", "series-s", "--stream-budget=2500"]);
     }
 
-    /// The starts known to crash, none of which a choice here may make: on Series S, an output other than 1920x1080
-    /// with the upscaler off (0xC0000094 at +0x28f03e8) or a larger one (it does not start), and a render scale of
-    /// the game's own FidelityFX (0.5: the same divide; 1.0: out of memory at boot, +0x2219650). FSR version and
-    /// frame generation are read by the engine from overlay.txt and add no variable.
+    /// The starts known to crash (larp's troubleshooting-and-crashes.md), none of which a choice here may make, nor
+    /// anything larp's menu left in settings.ini: on Series S, a render scale of 1 (+0x2219650 during the boot screens)
+    /// and another output size (+0x247af2d at the first frame). Variables that would win over the output size are never
+    /// set, and a player's own do not reach larp (`work::clean`).
     #[test]
     fn no_choice_starts_a_known_crash() {
+        let menus = ["", "upscaler_mode = native\n", "upscaler_mode = 1\n", "upscaler = off\nupscaler_mode = native\n"];
         for console in ["series-s", "series-x", "something else"] {
-            for upscaler in ["off", "performance", "balanced", "quality"] {
-                let env = variables(&format!("console={console}\n"), &format!("fsr_profile={upscaler}\n"), true, 28);
-                let output = env.get("VICTORY_OUTPUT").map(String::as_str);
-                assert_eq!(output, (console != "series-x").then_some("1920x1080"), "{console}, {upscaler}");
-                for name in ["VICTORY_FFX_SCALE", "VICTORY_RENDER_SCALE", "VICTORY_UPSCALER"] {
-                    assert!(!env.contains_key(name), "{console}, {upscaler}: {name}");
+            let own = format!("console={console}\n");
+            let series_s = console != "series-x";
+            let env = variables(&own, true);
+            let output = env.get("LARP_RESOLUTION").map(String::as_str);
+            assert_eq!(output, series_s.then_some("1920x1080"), "{console}");
+            for name in ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE"] {
+                assert!(!env.contains_key(name), "{console}: {name}");
+            }
+            assert_eq!(arguments(&own, "", true)[..2], ["--console", if series_s { "series-s" } else { "series-x" }]);
+            for menu in menus.map(|m| format!("{m}resolution = 2560x1440\n")) {
+                for choice in ["off", "performance", "balanced", "quality"] {
+                    let ini = with_shared(&with_upscaler(&menu, choice), false, super::console(&own));
+                    let mode = ini_get(&ini, "upscaler_mode").unwrap_or_default();
+                    let whole = mode == "native" || mode == "1";
+                    assert!(!(series_s && whole), "{console}, {menu:?}, {choice}: {mode}");
                 }
             }
         }
     }
 
-    /// Runs the patch's script with a fake engine that prints what it was given, and compares. It runs ReVIctory's own
-    /// play.ps1 in its turn, as it is at the pinned commit: skipped where no `base` has that commit.
+    /// Every variable and key the launcher sets is one that larp reads at the pinned commit: one renamed there would be
+    /// dropped without a word. Needs a checkout of larp (PORT_GELLHORN_LARP, or a `larp` folder above this one):
+    /// skipped without one.
     #[test]
-    fn the_preset_is_what_the_scripts_set() {
+    fn the_preset_is_what_larp_reads() {
+        assert!(preset().iter().all(|v| !v.why.is_empty()), "every line has its reason");
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let base = here.ancestors().map(|a| a.join("base")).find(|b| b.join(".git").exists());
-        let play = format!("{}:scripts/play.ps1", crate::engine::COMMIT);
-        let git = |base| std::process::Command::new("git").arg("-C").arg(base).args(["show", &play]).output().ok();
-        let Some(play) = base.and_then(git).filter(|out| out.status.success()) else {
-            eprintln!("skipped: no base with {play}");
+        let named = std::env::var_os("PORT_GELLHORN_LARP").map(PathBuf::from);
+        let near = here.ancestors().map(|a| a.join("larp"));
+        let Some(larp) = named.into_iter().chain(near).find(|l| l.join(".git").exists()) else {
+            eprintln!("skipped: no checkout of larp");
             return;
         };
-        let dir = folder("preset");
-        std::fs::write(dir.join("play.ps1"), play.stdout).unwrap();
-        let patch = crate::engine::patch();
-        let (_, script) = patch.split_once("\n+++ b/scripts/play-rx7600.ps1\n").unwrap();
-        let script = script.split("\ndiff --git").next().unwrap();
-        let script: Vec<&str> = script.lines().filter_map(|l| l.strip_prefix('+')).collect();
-        std::fs::write(dir.join("play-rx7600.ps1"), script.join("\r\n")).unwrap();
-        let (fake, game) = (dir.join("victory.cmd"), dir.join("game.exe"));
-        std::fs::write(&fake, "@set VICTORY_\r\n").unwrap();
-        std::fs::write(&game, "").unwrap();
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(dir.join("play-rx7600.ps1"))
-            .arg("-Victory")
-            .arg(&fake)
-            .arg("-Exe")
-            .arg(&game)
-            .args(["-Fsr4K", "quality", "-FrameGen"])
-            // No overlay.txt of this PC's player, and no variables of this window.
-            .env("LOCALAPPDATA", &dir)
-            .env_remove("VICTORY_FIDELITYFX_DIR")
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        // (The folder of AMD's files, and whether the card is NVIDIA's, are facts of this PC and not settings.)
-        let set: BTreeMap<&str, &str> = text
-            .lines()
-            .filter(|l| l.starts_with("VICTORY_"))
-            .filter_map(|l| l.trim_end().split_once('='))
-            .filter(|(k, _)| !["VICTORY_FIDELITYFX_DIR", "VICTORY_NVIDIA"].contains(k))
-            .collect();
-        let ours: BTreeMap<&str, &str> = preset().into_iter().map(|v| (v.name, v.value)).collect();
-        assert!(!set.is_empty(), "the script printed nothing: {text}{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(ours, set);
-        assert!(preset().iter().all(|v| !v.why.is_empty()), "every line has its reason");
-        std::fs::remove_dir_all(dir).unwrap();
+        let own = "full_screen=1\nskip_intro=1\nfsr_version=4\n";
+        let mut words: Vec<String> = variables(own, true).into_keys().map(|n| format!("\"{n}\"")).collect();
+        words.extend(SHARED.iter().flat_map(|(name, key)| [format!("\"{name}\""), format!("\"{key}\"")]));
+        for argument in arguments(own, "", true) {
+            if let Some(name) = argument.strip_prefix("--") {
+                let name = name.split('=').next().unwrap_or_default().replace('-', "_");
+                words.push(format!("{name}: Option"));
+                words.push(format!("\"{name}\""));
+            }
+        }
+        for word in words {
+            let found = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&larp)
+                .args(["grep", "-q", "-F", &word, crate::engine::COMMIT, "--", "*.rs"])
+                .status()
+                .unwrap();
+            assert!(found.success(), "larp at {} does not read {word}", crate::engine::COMMIT);
+        }
     }
 }

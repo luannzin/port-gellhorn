@@ -1,7 +1,8 @@
-//! Getting the engine, `victory.exe`, in one of two ways. Ready-made: a package on this launcher's own release, taken
-//! only when the owner signed the list of what is in it. Or built on the player's PC, what setup.ps1 does by hand:
-//! source at a fixed commit, this repository's patch, Microsoft's Agility SDK. Every step can be stopped, or cut off by
-//! a power loss, and is done again or skipped next time.
+//! Getting the engine, `larp.exe`, in one of two ways. Ready-made: a package on this launcher's own release, taken only
+//! when the owner signed the list of what is in it. Or built on the player's PC, what setup.ps1 does by hand: larp's
+//! source at a fixed commit, this repository's patch, Microsoft's Agility SDK and AMD's FSR. Every step can be stopped,
+//! or cut off by a power loss, and is done again or skipped next time. No file of NVIDIA's is fetched or kept: larp's
+//! source at that commit has none, a build takes only its own files, and a package with one is refused.
 
 use std::fs;
 use std::io::Read;
@@ -20,11 +21,14 @@ use crate::{net, update, win};
 /// The ready-made engine on the release of this version. launcher\package.ps1 makes it.
 const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION"), "-win64.zip");
 
-const REPOSITORY: &str = "https://github.com/ReTerryDavis/ReVIctory";
-/// Git names a commit after what is in it, so this is also the check of the source.
-pub const COMMIT: &str = "44406e7aafc7b2185bd691c17f81d053223223b9";
-const PATCH: &str = include_str!("../../patches/rx7600.patch");
+const REPOSITORY: &str = "https://github.com/gamingwithhomie/larp";
+/// Git names a commit after what is in it, so this is also the check of the source. It is on larp's channel for AMD
+/// cards, `amd-test`.
+pub const COMMIT: &str = "2a5bc74724e7becfe6ea0d9b7078c6a382155840";
+/// This repository's changes to larp. Empty while there are none, and then nothing is applied.
+const PATCH: &str = include_str!("../../patches/larp-rx7600.patch");
 
+/// larp asks Windows for the version of the D3D12Core.dll beside it: 621 here.
 const AGILITY: &str = "1.621.0";
 /// The two files of it that are used, and their SHA-256.
 const AGILITY_FILES: [(&str, &str); 2] = [
@@ -32,8 +36,18 @@ const AGILITY_FILES: [(&str, &str); 2] = [
     ("d3d12SDKLayers.dll", "c88965578df1e99c12beb178c77aee0c0359c85f0f50e506cb08afe12ec10cdd"),
 ];
 const MICROSOFT: &str = "Microsoft Corporation";
-/// AMD's upscaler and frame generation, as they are in the source.
-const FIDELITYFX: &str = r"bin\fidelityfx-2.4.0";
+/// AMD's upscaler and frame generation. larp's source has none: these are the files that ReVIctory's source holds at
+/// its commit 44406e7, which every run here used. Each is kept only with its SHA-256, and a DLL only with AMD's
+/// signature.
+const FSR: &str = "2.4.0";
+const FSR_FROM: &str =
+    "https://raw.githubusercontent.com/ReTerryDavis/ReVIctory/44406e7aafc7b2185bd691c17f81d053223223b9/bin/fidelityfx-2.4.0";
+const FSR_FILES: [(&str, &str); 4] = [
+    ("LICENSE.txt", "FSR-LICENSE"),
+    ("amd_fidelityfx_framegeneration_dx12.dll", "FSR-FRAMEGENERATION"),
+    ("amd_fidelityfx_loader_dx12.dll", "FSR-LOADER"),
+    ("amd_fidelityfx_upscaler_dx12.dll", "FSR-UPSCALER"),
+];
 const AMD: &str = "Advanced Micro Devices";
 
 /// The patch as git wants it, whatever line ends the checkout of this repository has.
@@ -43,7 +57,7 @@ pub fn patch() -> String {
 
 /// What an engine of this launcher is made of, whoever built it.
 fn recipe() -> String {
-    format!("commit={COMMIT}\npatch={}\nagility={AGILITY}\n", net::hex(&Sha256::digest(patch())))
+    format!("commit={COMMIT}\npatch={}\nagility={AGILITY}\nfsr={FSR}\n", net::hex(&Sha256::digest(patch())))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,7 +71,7 @@ pub enum Status {
 pub fn status(dirs: &Dirs) -> Status {
     let made = fs::read_to_string(dirs.engine().join("current").join("engine.txt"));
     match made {
-        Ok(text) if dirs.victory().is_file() => {
+        Ok(text) if dirs.exe().is_file() => {
             if text.starts_with(&recipe()) {
                 Status::Ready
             } else {
@@ -79,7 +93,7 @@ pub fn said(dirs: &Dirs, key: &str) -> String {
 /// would only bring the Engine step back.
 pub fn has_previous(dirs: &Dirs) -> bool {
     let previous = dirs.engine().join("previous");
-    previous.join("victory.exe").is_file()
+    previous.join("larp.exe").is_file()
         && fs::read_to_string(previous.join("engine.txt")).is_ok_and(|text| text.starts_with(&recipe()))
 }
 
@@ -185,8 +199,8 @@ fn package(text: &[u8], signature: &[u8], key: &[u8; 32]) -> Result<Package, Str
     let files = saves::written(text);
     let ours = get(text, "version") == Some(env!("CARGO_PKG_VERSION"))
         && recipe().lines().all(|want| text.lines().any(|line| line == want))
-        && files.contains_key("victory.exe")
-        && files.keys().all(|path| plain(path));
+        && files.contains_key("larp.exe")
+        && files.keys().all(|path| plain(path) && !nvidia(path));
     let size = get(text, "size").and_then(|n| n.parse().ok());
     match (ours, size, get(text, "sha256")) {
         (true, Some(size), Some(sha256)) => Ok(Package { size, sha256: sha256.to_owned(), files }),
@@ -202,6 +216,12 @@ fn plain(path: &str) -> bool {
             && !saves::reserved(part)
             && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     })
+}
+
+/// A file of NVIDIA's (DLSS, Streamline, NVAPI), which no engine of this launcher holds.
+fn nvidia(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.split('/').any(|part| ["nvngx", "nvapi", "dlss", "streamline", "sl."].iter().any(|n| part.starts_with(n)))
 }
 
 /// The files of the list, no other ones, and each only when it is the one it should be.
@@ -234,10 +254,16 @@ pub fn build(dirs: &Dirs, git: &Path, cargo: &Path, copy: Option<&Path>, job: &J
     fs::create_dir_all(dirs.own()).map_err(io(&dirs.own()))?;
     let _ = fs::remove_file(log(dirs));
     source(dirs, git, copy, job)?;
-    sdk(&dirs.source().join(sdk_folder()), &dirs.own().join("downloads"), job)?;
+    sdk(&parts(dirs).join("D3D12"), &dirs.own().join("downloads"), job)?;
+    fsr(&parts(dirs).join("fsr"), job)?;
     compile(dirs, cargo, job)?;
     job.title("Put it in place");
     install(dirs)
+}
+
+/// What a build here takes beside larp's own files: Microsoft's and AMD's, kept between builds.
+fn parts(dirs: &Dirs) -> PathBuf {
+    dirs.own().join("parts")
 }
 
 /// The source at the fixed commit with the patch on it, in port-gellhorn\source.
@@ -270,18 +296,20 @@ fn source(dirs: &Dirs, git: &Path, copy: Option<&Path>, job: &Job) -> Result<(),
         job.run_shown(git(&["fetch", "--progress", "--depth", "1", "--no-tags", &from, COMMIT]), &log)?;
     }
     job.run_shown(git(&["reset", "--hard", "--quiet", COMMIT]), &log)?;
-    job.run_shown(git(&["clean", "-fdq", "-e", &sdk_folder()]), &log)?;
+    // Ignored files stay: the build's own folder, target, so that a build again is short.
+    job.run_shown(git(&["clean", "-fdq"]), &log)?;
     let mut head = String::new();
     job.run(git(&["rev-parse", "HEAD"]), &log, |line| line.trim().clone_into(&mut head))?;
     if head != COMMIT {
         return Err(tf("The source is {} and not {}.", &[&head, COMMIT]));
     }
-    job.title("Apply the patch");
-    // NVIDIA's Streamline files of that commit stay out of this build; the patch leaves their deletion to here.
-    remove(&here.join(r"bin\streamline"))?;
-    let file = dirs.own().join("rx7600.patch");
-    settings::write(&file, &patch()).map_err(io(&file))?;
-    job.run_shown(git(&["apply", "--whitespace=nowarn", &file.to_string_lossy()]), &log)?;
+    let patch = patch();
+    if !patch.is_empty() {
+        job.title("Apply the patch");
+        let file = dirs.own().join("larp-rx7600.patch");
+        settings::write(&file, &patch).map_err(io(&file))?;
+        job.run_shown(git(&["apply", "--whitespace=nowarn", &file.to_string_lossy()]), &log)?;
+    }
     settings::write(&stamp, &recipe()).map_err(io(&stamp))
 }
 
@@ -289,9 +317,32 @@ fn hash_is(path: &Path, want: &str) -> bool {
     net::sha256(path).is_ok_and(|h| h == want)
 }
 
-/// Where the source wants it.
-fn sdk_folder() -> String {
-    format!("bin/agility-{AGILITY}")
+/// AMD's FSR files, each downloaded only when it is not there yet and kept only when it is the one it should be.
+fn fsr(folder: &Path, job: &Job) -> Result<(), String> {
+    if FSR_FILES.iter().all(|(name, want)| hash_is(&folder.join(name), want)) {
+        return Ok(());
+    }
+    job.title("Get AMD's FSR");
+    for (name, want) in FSR_FILES {
+        let (part, to) = (folder.join(format!("{name}.part")), folder.join(name));
+        if hash_is(&to, want) {
+            continue;
+        }
+        net::save(&format!("{FSR_FROM}/{name}"), &part, 128 << 20, |done, total| {
+            job.progress(done, total);
+            job.stopped()
+        })?;
+        if !hash_is(&part, want) {
+            let _ = fs::remove_file(&part);
+            return Err(tf("{} is not the file it should be. It was deleted.", &[name]));
+        }
+        if name.ends_with(".dll") && !win::signer(&part).is_some_and(|s| s.starts_with(AMD)) {
+            let _ = fs::remove_file(&part);
+            return Err(tf("{} is not signed by {}. It was deleted.", &[name, AMD]));
+        }
+        fs::rename(&part, &to).map_err(io(&to))?;
+    }
+    Ok(())
 }
 
 /// Microsoft's Agility SDK: Windows 10's own Direct3D 12 stops at shader model 6.5.
@@ -350,7 +401,7 @@ fn unpack_sdk(
 fn compile(dirs: &Dirs, cargo: &Path, job: &Job) -> Result<(), String> {
     job.title("Build");
     let mut out = clean(cargo, dirs);
-    out.args(["build", "--locked", "--release", "-p", "victory"]).current_dir(dirs.source());
+    out.args(["build", "--locked", "--release", "-p", "larp"]).current_dir(dirs.source());
     for name in ["PATH", "CARGO_HOME", "RUSTUP_HOME"] {
         if let Some(value) = std::env::var_os(name) {
             out.env(name, value);
@@ -360,14 +411,17 @@ fn compile(dirs: &Dirs, cargo: &Path, job: &Job) -> Result<(), String> {
     job.run_shown(out, &log(dirs))
 }
 
-/// Puts what was built here in place.
+/// Puts what was built here in place: larp.exe, the replacement shaders its build compiled beside the source (they do
+/// not follow the build's folder), and Microsoft's and AMD's files.
 fn install(dirs: &Dirs) -> Result<(), String> {
-    let (built, new) = (dirs.source().join(r"target\release"), dirs.engine().join("new"));
+    let (target, new) = (dirs.source().join("target"), dirs.engine().join("new"));
     remove(&new)?;
-    copy_files(&built.join("D3D12"), &new.join("D3D12"))?;
-    copy_files(&dirs.source().join(FIDELITYFX), &new.join("fidelityfx"))?;
-    let exe = new.join("victory.exe");
-    fs::copy(built.join("victory.exe"), &exe).map_err(io(&exe))?;
+    for (from, to) in [(parts(dirs).join("D3D12"), "D3D12"), (parts(dirs).join("fsr"), "fsr")] {
+        copy_files(&from, &new.join(to))?;
+    }
+    copy_files(&target.join("shader-replace"), &new.join("shader-replace"))?;
+    let exe = new.join("larp.exe");
+    fs::copy(target.join(r"release\larp.exe"), &exe).map_err(io(&exe))?;
     use_new(dirs, "here")
 }
 
@@ -376,7 +430,7 @@ fn install(dirs: &Dirs) -> Result<(), String> {
 fn use_new(dirs: &Dirs, from: &str) -> Result<(), String> {
     let engine = dirs.engine();
     let [new, current, previous] = ["new", "current", "previous"].map(|n| engine.join(n));
-    for (folder, maker) in [("D3D12", MICROSOFT), ("fidelityfx", AMD)] {
+    for (folder, maker) in [("D3D12", MICROSOFT), ("fsr", AMD)] {
         for file in fs::read_dir(new.join(folder)).map_err(io(&new))?.flatten().map(|f| f.path()) {
             let dll = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
             if dll && !win::signer(&file).is_some_and(|s| s.starts_with(maker)) {
@@ -386,9 +440,9 @@ fn use_new(dirs: &Dirs, from: &str) -> Result<(), String> {
             }
         }
     }
-    let mut ask = clean(&new.join("victory.exe"), dirs);
+    let mut ask = clean(&new.join("larp.exe"), dirs);
     ask.arg("--version");
-    if !first_line(ask).is_some_and(|l| l.starts_with("victory")) {
+    if !first_line(ask).is_some_and(|l| l.starts_with("larp")) {
         return Err(t("The new engine does not start. The old one stays."));
     }
     let stamp = format!("{}made={}\nfrom={from}\n", recipe(), win::stamp());
@@ -404,11 +458,17 @@ fn remove(dir: &Path) -> Result<(), String> {
     if dir.exists() { fs::remove_dir_all(dir).map_err(io(dir)) } else { Ok(()) }
 }
 
+/// A folder with its folders, but no download that was cut off (`.part`).
 fn copy_files(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(io(to))?;
     let missing = |e: std::io::Error| tf("Cannot read {}: {}", &[&from.display().to_string(), &e.to_string()]);
-    for file in fs::read_dir(from).map_err(missing)?.flatten().filter(|f| f.path().is_file()) {
-        fs::copy(file.path(), to.join(file.file_name())).map_err(io(to))?;
+    for entry in fs::read_dir(from).map_err(missing)?.flatten() {
+        let (path, name) = (entry.path(), entry.file_name());
+        if path.is_dir() {
+            copy_files(&path, &to.join(&name))?;
+        } else if !name.to_string_lossy().ends_with(".part") {
+            fs::copy(&path, to.join(&name)).map_err(io(to))?;
+        }
     }
     Ok(())
 }
@@ -445,10 +505,10 @@ mod tests {
     use crate::work;
     use ed25519_dalek::{Signer, SigningKey};
 
-    /// The fake of examples\fake_victory.rs, which `cargo test` builds too. It plays git and cargo as well.
+    /// The fake of examples\fake_larp.rs, which `cargo test` builds too. It plays git and cargo as well.
     fn fake() -> PathBuf {
         let here = std::env::current_exe().unwrap();
-        here.ancestors().nth(2).unwrap().join(r"examples\fake_victory.exe")
+        here.ancestors().nth(2).unwrap().join(r"examples\fake_larp.exe")
     }
 
     fn files(dir: &Path, list: &[(&str, &str)]) {
@@ -464,11 +524,11 @@ mod tests {
         let dirs = Dirs { local: folder("engine") };
         let job = work::job(|| ()).1;
         let program = fake();
-        // What the source would bring. (No DLLs, so that no signatures are needed.)
+        // What Microsoft and AMD would bring, and a download of theirs that was cut off. (No DLLs, so that no
+        // signatures are needed.)
         let src = dirs.source();
-        files(&src.join(FIDELITYFX), &[("LICENSE.txt", "")]);
-        files(&src, &[(r"target\release\D3D12\LICENSE.txt", "")]);
-        fs::create_dir_all(dirs.own()).unwrap();
+        files(&parts(&dirs).join("fsr"), &[("LICENSE.txt", ""), ("amd_fidelityfx_loader_dx12.dll.part", "cut")]);
+        files(&parts(&dirs).join("D3D12"), &[("LICENSE.txt", "")]);
 
         // git fails: its own words come out, and nothing counts as done.
         files(&src, &[("fake.txt", "git-fails=1\n")]);
@@ -491,9 +551,13 @@ mod tests {
         assert_eq!(status(&dirs), Status::Ready);
         assert!(!has_previous(&dirs));
         assert_eq!((said(&dirs, "made").len(), said(&dirs, "from").as_str()), (15, "here"));
+        let current = dirs.engine().join("current");
+        assert!(current.join(r"shader-replace\heap-2097152\0123456789abcdef.pixel.dxil").is_file());
+        assert!(current.join(r"fsr\LICENSE.txt").is_file());
+        assert!(!current.join(r"fsr\amd_fidelityfx_loader_dx12.dll.part").exists());
 
         // An engine that does not answer never replaces one that does.
-        fs::write(src.join(r"target\release\victory.exe"), "broken").unwrap();
+        fs::write(src.join(r"target\release\larp.exe"), "broken").unwrap();
         assert!(install(&dirs).is_err());
         assert_eq!(status(&dirs), Status::Ready);
 
@@ -517,7 +581,7 @@ mod tests {
         let key = pair.verifying_key().to_bytes();
         let read = |text: &str| package(text.as_bytes(), &pair.sign(text.as_bytes()).to_bytes(), &key);
         let good =
-            format!("version={}\n{}size=7\nsha256=ab\nfile cd 3 victory.exe\n", env!("CARGO_PKG_VERSION"), recipe());
+            format!("version={}\n{}size=7\nsha256=ab\nfile cd 3 larp.exe\n", env!("CARGO_PKG_VERSION"), recipe());
         let got = read(&good).unwrap();
         assert_eq!((got.size, got.sha256.as_str(), got.files.len()), (7, "ab", 1));
         for (old, new) in [
@@ -526,10 +590,16 @@ mod tests {
             ("patch=", "patch=0"),
             ("size=7", "size=seven"),
             ("sha256=ab\n", ""),
-            ("victory.exe", "victory.txt"),
+            ("fsr=", "fsr=0"),
+            ("larp.exe", "larp.txt"),
         ] {
             assert!(read(&good.replacen(old, new, 1)).is_err(), "{new}");
         }
+        // NVIDIA's files, which no engine here holds.
+        for path in ["dlss/nvngx_dlss.dll", "nvngx_dlssg.dll", "streamline/sl.interposer.dll", "sl.common.dll", "nvapi64.dll"] {
+            assert!(read(&format!("{good}file cd 3 {path}\n")).is_err(), "{path}");
+        }
+        assert!(read(&format!("{good}file cd 3 shader-replace/heap-2097152/0123456789abcdef.pixel.dxil\n")).is_ok());
         for path in ["../evil.dll", "D3D12/../../evil.dll", "C:/evil.dll", r"D3D12\evil.dll", "/evil.dll", "a//b"] {
             assert!(read(&format!("{good}file cd 3 {path}\n")).is_err(), "{path}");
         }
@@ -550,7 +620,7 @@ mod tests {
         let file = dirs.local.join("package.zip");
         let exe = fs::read(fake()).unwrap();
         let good: [(&str, &[u8]); 3] =
-            [("victory.exe", &exe), ("D3D12/LICENSE.txt", b"one"), ("fidelityfx/LICENSE.txt", b"two")];
+            [("larp.exe", &exe), ("D3D12/LICENSE.txt", b"one"), ("fsr/LICENSE.txt", b"two")];
         let list = |entries: &[(&str, &[u8])]| -> List {
             entries.iter().map(|(n, b)| (n.to_string(), (b.len() as u64, net::hex(&Sha256::digest(b))))).collect()
         };
@@ -570,17 +640,17 @@ mod tests {
 
         // One byte more, one file more, one file less.
         let mut other = list(&good);
-        other.get_mut("victory.exe").unwrap().0 -= 1;
+        other.get_mut("larp.exe").unwrap().0 -= 1;
         assert!(get(&good, other).is_err());
         assert!(get(&with("evil.dll", b"x"), list(&good)).is_err());
         assert!(get(&good, list(&with("missing.txt", b"x"))).is_err());
         // All as the list says, but Microsoft or AMD did not sign it.
-        for name in ["D3D12/D3D12Core.dll", "fidelityfx/amd_fidelityfx_upscaler_dx12.dll"] {
+        for name in ["D3D12/D3D12Core.dll", "fsr/amd_fidelityfx_upscaler_dx12.dll"] {
             let error = get(&with(name, b"x"), list(&with(name, b"x"))).unwrap_err();
             assert!(error.contains(if name.starts_with('D') { MICROSOFT } else { AMD }), "{error}");
         }
         // It does not start.
-        let broken = [("victory.exe", &b"broken"[..]), good[1], good[2]];
+        let broken = [("larp.exe", &b"broken"[..]), good[1], good[2]];
         assert!(get(&broken, list(&broken)).is_err());
         // The zip is another one than the list is for.
         let package = Package { size: fs::metadata(&file).unwrap().len(), sha256: "ab".into(), files: list(&good) };
@@ -602,10 +672,10 @@ mod tests {
         for there in ["new previous", "previous", "new", "current new", "current previous"] {
             let dirs = Dirs { local: folder("swap") };
             for name in there.split(' ') {
-                files(&dirs.engine().join(name), &[("victory.exe", ""), ("engine.txt", "")]);
+                files(&dirs.engine().join(name), &[("larp.exe", ""), ("engine.txt", "")]);
             }
             recover(&dirs);
-            assert!(dirs.victory().is_file(), "{there}");
+            assert!(dirs.exe().is_file(), "{there}");
             fs::remove_dir_all(dirs.local).unwrap();
         }
     }
@@ -670,8 +740,9 @@ mod tests {
         let said = |what: &str| eprintln!("{what}: {} s", began.elapsed().as_secs());
         source(&dirs, &git, None, &job).unwrap();
         said("source");
-        sdk(&dirs.source().join(sdk_folder()), &dirs.own().join("downloads"), &job).unwrap();
-        said("sdk");
+        sdk(&parts(&dirs).join("D3D12"), &dirs.own().join("downloads"), &job).unwrap();
+        fsr(&parts(&dirs).join("fsr"), &job).unwrap();
+        said("sdk and fsr");
         compile(&dirs, &cargo, &job).unwrap();
         said(&format!("build ({})", work.state().line));
         install(&dirs).unwrap();
@@ -687,10 +758,14 @@ mod tests {
 
     #[test]
     fn the_engine_is_the_one_of_setup_ps1() {
-        assert!(patch().starts_with("diff --git ") && !patch().contains('\r'));
+        let patch = patch();
+        assert!((patch.is_empty() || patch.starts_with("diff --git ")) && !patch.contains('\r'));
         let setup = include_str!("../../setup.ps1");
-        for (name, value) in [("commit", COMMIT), ("agility", AGILITY)] {
+        for (name, value) in [("commit", COMMIT), ("agility", AGILITY), ("fsr", FSR), ("fsrFrom", FSR_FROM)] {
             assert!(setup.contains(&format!("${name} = '{value}'")), "setup.ps1 has another {name}");
+        }
+        for (name, hash) in AGILITY_FILES.iter().chain(&FSR_FILES) {
+            assert!(setup.contains(&format!("'{name}' = '{hash}'")), "setup.ps1 has another {name}");
         }
     }
 }

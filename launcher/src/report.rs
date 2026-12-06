@@ -105,7 +105,6 @@ fn tail(path: &Path) -> Option<String> {
 
 /// What the launcher knows, as text.
 fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
-    let overlay = File::open(dirs.overlay_file());
     let mut out = format!(
         "Port Gellhorn launcher {}\nEngine: {:?}, from {}, {}\nWindows {}\nCard: {}, {} MB, driver {}\nProcessor: {}, {} \
          threads\nMemory: {} MB, free {} MB\nPage file: {} MB\nFree disk: {} MB\nLast exit: {}\n\nSettings\n",
@@ -125,11 +124,15 @@ fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
         pc.disk_free >> 20,
         own.get("last_exit").unwrap_or("none"),
     );
-    for (name, value) in settings::variables(&own.text, &overlay.text, pc.measured(), pc.threads) {
+    for (name, value) in settings::variables(&own.text, pc.measured()) {
         out.push_str(&format!("{name}={value}\n"));
     }
-    out.push_str("\noverlay.txt\n");
-    out.push_str(&overlay.text);
+    let menu = fs::read_to_string(dirs.menu_file()).unwrap_or_default();
+    out.push_str(&settings::arguments(&own.text, &menu, pc.measured()).join(" "));
+    for (name, path) in [("settings.ini", dirs.larp_settings()), ("menu_style.ini", dirs.menu_file())] {
+        out.push_str(&format!("\n\n{name}\n"));
+        out.push_str(&fs::read_to_string(path).unwrap_or_default());
+    }
     out
 }
 
@@ -143,7 +146,8 @@ pub fn make(dirs: &Dirs, own: &File, pc: &Pc) -> Result<PathBuf, String> {
     let mut zip = zip::ZipWriter::new(fs::File::create(&path).map_err(|e| cannot(&e))?);
     let mut parts = vec![("report.txt", Some(facts(dirs, own, pc)))];
     parts.push(("game.log", play::logs(dirs).first().and_then(|p| tail(p))));
-    parts.push(("output.txt", tail(&dirs.logs().join("gellhorn-output.txt"))));
+    // What larp writes when the game stops with a fault: addresses and codes, no memory.
+    parts.push(("crashes.log", tail(&dirs.title_data().join("crashes.log"))));
     parts.push(("build.log", tail(&engine::log(dirs))));
     for (name, text) in parts {
         if let Some(text) = text {
@@ -174,7 +178,7 @@ mod tests {
             (r"the folder E:\secret of v1.0", "the folder <path>"),
             (r#"debug "C:\\Users\\Maria\\x.rs""#, r#"debug "<path>\x.rs""#),
             (r"hello maria on maria-pc", "hello <private> on <private>"),
-            ("PROGRESS warm 5 10", "PROGRESS warm 5 10"),
+            ("frame_rate = 30", "frame_rate = 30"),
             ("https://nuget.org/x", "https://nuget.org/x"),
             ("12:30:01 a ratio of 1:2", "12:30:01 a ratio of 1:2"),
         ] {

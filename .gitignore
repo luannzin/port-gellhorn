@@ -1,4 +1,5 @@
-# Upstream's tree is made by setup.ps1, not kept here.
+# Upstream's tree is made by setup.ps1, not kept here: larp\ now, base\ for ReVIctory before it.
+/larp/
 /base/
 /reference/
 

@@ -1,15 +1,16 @@
 # Packs an engine that is already built, for a release of this launcher. It builds nothing, signs nothing and uploads
 # nothing.
-#   .\launcher\package.ps1 -Release C:\...\base\target\release [-Out C:\some\empty\folder]
+#   .\launcher\package.ps1 -Release C:\...\larp\target\release [-Out C:\some\empty\folder]
 # It makes:
 #   port-gellhorn-engine-<version>-win64.zip   the engine, what it needs beside it, and the licenses
 #   engine-manifest.txt                        version, size and SHA-256 of that zip and of every file in it, to be signed
-#   port-gellhorn-source-<version>.zip         the source it was built from: this repository, ReVIctory, the Rust libraries
+#   port-gellhorn-source-<version>.zip         the source it was built from: this repository, larp, the Rust libraries
 #   SHA256SUMS-engine.txt                      the SHA-256 of both zips
 # README.md, "Make a release", says what to do with them.
 #
 # It stops when the engine is not what it would say it is: another commit, other changes than the patch, a program older
-# than its source, AMD's DLLs without AMD's signature, or the name of a Windows account inside.
+# than its source, AMD's files other than the pinned ones or without AMD's signature, a file of NVIDIA's, or the name of a
+# Windows account inside.
 param(
     [Parameter(Mandatory = $true)][string]$Release,
     [string]$Out
@@ -25,9 +26,9 @@ function Invoke-Git {
 }
 
 # What src\engine.rs has written down is what the launcher asks for.
+$engineRs = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\engine.rs'))
 function Get-Constant([string]$name) {
-    $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\engine.rs'))
-    $found = [regex]::Match($text, "const $name`: &str = r?`"([^`"]+)`"")
+    $found = [regex]::Match($engineRs, "const $name`: &str =\s*r?`"([^`"]+)`"")
     if (-not $found.Success) { throw "No $name in src\engine.rs." }
     $found.Groups[1].Value
 }
@@ -39,11 +40,17 @@ function Set-Text([string]$path, [string[]]$lines) { [IO.File]::WriteAllText($pa
 
 $repository = Split-Path $PSScriptRoot
 $Release = (Resolve-Path $Release).ProviderPath
-$base = Split-Path (Split-Path $Release)
+$larp = Split-Path (Split-Path $Release)
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Cargo.toml')), '(?m)^version = "([0-9.]+)"').Groups[1].Value
 $commit = Get-Constant 'COMMIT'
 $agility = Get-Constant 'AGILITY'
-$fidelityfx = Join-Path $base (Get-Constant 'FIDELITYFX')
+$fsr = Get-Constant 'FSR'
+# The FSR files and their SHA-256, as src\engine.rs pins them.
+$fsrFiles = @{}
+foreach ($pair in [regex]::Matches($engineRs, '\("([\w.]+)", "([0-9a-f]{64})"\)')) {
+    if ($pair.Groups[1].Value -notmatch '^d3d12') { $fsrFiles[$pair.Groups[1].Value] = $pair.Groups[2].Value }
+}
+if ($fsrFiles.Count -ne 4) { throw "src\engine.rs does not pin the four FSR files with their SHA-256." }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).ProviderPath
@@ -56,43 +63,41 @@ New-Item -ItemType Directory $stage | Out-Null
 
 if (Invoke-Git -C $repository status --porcelain --untracked-files=no) { throw "$repository has changes that are not committed." }
 $own = Invoke-Git -C $repository rev-parse HEAD
-$head = Invoke-Git -C $base rev-parse HEAD
-if ($head -ne $commit) { throw "$base is at $head and not at $commit." }
+$head = Invoke-Git -C $larp rev-parse HEAD
+if ($head -ne $commit) { throw "$larp is at $head and not at $commit." }
 
-# The commit with the patch on it, and what is really there, each as git would store it. (Microsoft's SDK is not from git.)
-$patch = Join-Path $work 'rx7600.patch'
-[IO.File]::WriteAllText($patch, [IO.File]::ReadAllText((Join-Path $repository 'patches\rx7600.patch')).Replace("`r`n", "`n"))
+# The commit with the patch on it, and what is really there, each as git would store it. (What the build makes, and
+# Microsoft's and AMD's files, are in target\, which git leaves out.)
+$patch = Join-Path $work 'larp-rx7600.patch'
+[IO.File]::WriteAllText($patch, [IO.File]::ReadAllText((Join-Path $repository 'patches\larp-rx7600.patch')).Replace("`r`n", "`n"))
 function Get-Tree([scriptblock]$change) {
     $env:GIT_INDEX_FILE = Join-Path $work 'index'
     try {
-        Invoke-Git -C $base read-tree $commit
+        Invoke-Git -C $larp read-tree $commit
         & $change
-        Invoke-Git -C $base write-tree
+        Invoke-Git -C $larp write-tree
     } finally {
         Remove-Item Env:GIT_INDEX_FILE
     }
 }
-# NVIDIA's Streamline files are deleted before the patch goes on, as setup.ps1 and the launcher do.
-$tree = Get-Tree {
-    Invoke-Git -C $base rm -r -q --cached --ignore-unmatch bin/streamline
-    Invoke-Git -C $base apply --cached --whitespace=nowarn $patch
-}
-$there = Get-Tree { Invoke-Git -C $base -c core.safecrlf=false add --all -- . ":(exclude)bin/agility-$agility" }
+# An empty patch changes nothing, and git takes no empty one.
+$tree = Get-Tree { if ((Get-Item $patch).Length) { Invoke-Git -C $larp apply --cached --whitespace=nowarn $patch } }
+$there = Get-Tree { Invoke-Git -C $larp -c core.safecrlf=false add --all -- . }
 if ($tree -ne $there) {
-    $files = Invoke-Git -C $base diff --name-only $tree $there
-    throw "$base is not the commit with patches\rx7600.patch on it. These files differ: $($files -join ', ')"
+    $files = Invoke-Git -C $larp diff --name-only $tree $there
+    throw "$larp is not the commit with patches\larp-rx7600.patch on it. These files differ: $($files -join ', ')"
 }
 
-$exe = Get-Item (Join-Path $Release 'victory.exe')
+$exe = Get-Item (Join-Path $Release 'larp.exe')
 # Cargo writes the files that went into the program beside it.
-$parts = [IO.File]::ReadAllText((Join-Path $Release 'victory.d')).Trim() -replace '^.*?\.exe: ', ''
+$parts = [IO.File]::ReadAllText((Join-Path $Release 'larp.d')).Trim() -replace '^.*?\.exe: ', ''
 $newer = $parts -split '(?<!\\) ' | ForEach-Object { Get-Item ($_ -replace '\\ ', ' ') } | Where-Object LastWriteTime -gt $exe.LastWriteTime
-if ($newer) { throw "victory.exe is older than $($newer[0].FullName). Build it again." }
+if ($newer) { throw "larp.exe is older than $($newer[0].FullName). Build it again." }
 
 $name = Split-Path $env:USERPROFILE -Leaf
 $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe.FullName)).Replace("`0", '')
 if ($text -match "[\\/]Users[\\/]$([regex]::Escape($name))[\\/]") {
-    throw "victory.exe has the name of your Windows account in it, in paths of the build. Build it as `"Make a release`" in README.md says."
+    throw "larp.exe has the name of your Windows account in it, in paths of the build. Build it as `"Make a release`" in README.md says."
 }
 $text = $null
 
@@ -103,15 +108,24 @@ function Add-File([string]$from, [string]$to) {
     New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
     Copy-Item $from $target
 }
-Add-File $exe.FullName 'victory.exe'
+Add-File $exe.FullName 'larp.exe'
 # (Not Microsoft's D3D12\: the launcher gets it from Microsoft.)
-foreach ($file in Get-ChildItem $fidelityfx -File) { Add-File $file.FullName "fidelityfx\$($file.Name)" }
-foreach ($file in 'play.ps1', 'play-rx7600.ps1') { Add-File (Join-Path $base "scripts\$file") "scripts\$file" }
-Add-File (Join-Path $repository 'presets\rx7600.txt') 'presets\rx7600.txt'
-Add-File (Join-Path $base 'LICENSE') 'LICENSE.txt'
+foreach ($file in $fsrFiles.Keys) {
+    $from = Join-Path $Release "fsr\$file"
+    if ((Get-Sha256 $from) -ne $fsrFiles[$file]) { throw "fsr\$file is not the one src\engine.rs pins." }
+    Add-File $from "fsr\$file"
+}
+# What larp's build compiled beside its source, which larp.exe looks for beside itself.
+$shaders = Join-Path $larp 'target\shader-replace'
+foreach ($file in Get-ChildItem $shaders -Recurse -File) { Add-File $file.FullName "shader-replace\$($file.FullName.Substring($shaders.Length + 1))" }
+Add-File (Join-Path $repository 'presets\larp-rx7600.txt') 'presets\larp-rx7600.txt'
+Add-File (Join-Path $larp 'LICENSE') 'LICENSE.txt'
 
+# Never one of NVIDIA's (the launcher refuses a package with one too), and every DLL is AMD's.
+$nvidia = Get-ChildItem $stage -Recurse | Where-Object Name -match '^(nvngx|nvapi|dlss|streamline|sl\.)'
+if ($nvidia) { throw "$($nvidia[0].Name) is NVIDIA's and never goes into the package." }
 $dlls = Get-ChildItem $stage -Recurse -Filter *.dll
-if (-not $dlls) { throw "No DLLs in $fidelityfx." }
+if (-not $dlls) { throw "No DLLs in $Release\fsr." }
 foreach ($dll in $dlls) {
     $signature = Get-AuthenticodeSignature $dll.FullName
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O="?Advanced Micro Devices') {
@@ -120,9 +134,9 @@ foreach ($dll in $dlls) {
 }
 
 # The Rust libraries in the program, their licenses, and their source as crates.io has it.
-Push-Location $base
+Push-Location $larp
 try {
-    $lines = cargo tree --locked --offline -p victory -e normal --target x86_64-pc-windows-msvc --prefix none --format '{p}|{l}|{r}'
+    $lines = cargo tree --locked --offline -p larp -e normal --target x86_64-pc-windows-msvc --prefix none --format '{p}|{l}|{r}'
     if ($LASTEXITCODE) { throw "cargo tree ended with $LASTEXITCODE." }
     $rust = rustc --print sysroot
 } finally {
@@ -139,7 +153,7 @@ function Add-License([string]$who, $files) {
     }
 }
 $silent = @()
-# (ReVIctory's own parts have a folder behind their version and are left out here.)
+# (larp's own parts have a folder behind their version and are left out here.)
 $libraries = $lines | ForEach-Object { if ($_ -match '^(\S+) v(\S+?)(?: \(proc-macro\))?\|([^|]*)\|(\S*)') { , @($Matches[1..4]) } }
 foreach ($library in $libraries | Sort-Object { "$($_[0])-$($_[1])" } -Unique) {
     $who = "$($library[0])-$($library[1])"
@@ -151,10 +165,10 @@ foreach ($library in $libraries | Sort-Object { "$($_[0])-$($_[1])" } -Unique) {
 }
 Add-File (Join-Path $rust 'share\doc\rust\COPYRIGHT-library.html') 'RUST-LIBRARY-NOTICES.html'
 $notices = @(
-    'What is in this package besides ReVIctory (LICENSE.txt) and under which licenses.', '',
-    'fidelityfx\    AMD FidelityFX SDK: fidelityfx\LICENSE.txt',
-    'victory.exe    Rust''s standard library: RUST-LIBRARY-NOTICES.html', '',
-    'The rest is other Rust libraries inside victory.exe.'
+    'What is in this package besides larp (LICENSE.txt) and under which licenses.', '',
+    'fsr\        AMD FidelityFX SDK: fsr\LICENSE.txt',
+    'larp.exe    Rust''s standard library: RUST-LIBRARY-NOTICES.html', '',
+    'The rest is other Rust libraries inside larp.exe.'
 )
 if ($silent) { $notices += '', 'Without a license text of their own in their package:', '' + $silent }
 foreach ($text in $texts.Keys) { $notices += '', ('-' * 100), ($texts[$text] -join ', '), ('-' * 100), '', $text }
@@ -166,22 +180,21 @@ Set-Text (Join-Path $stage 'SOURCE.txt') @(
     "The source of this engine, all of it, is $sourceZip, on the same release page as this package:",
     "https://github.com/luannzin/port-gellhorn/releases/tag/v$version", '',
     "Port Gellhorn   https://github.com/luannzin/port-gellhorn   commit $own",
-    "ReVIctory       https://github.com/ReTerryDavis/ReVIctory   commit $commit", '',
-    'Port Gellhorn''s patches\rx7600.patch is on it. The Rust libraries are those of Cargo.lock. Port Gellhorn''s setup.ps1',
-    'builds the engine from them. Two pictures of ReVIctory''s that this engine does not have in it are left out.'
+    "larp            https://github.com/gamingwithhomie/larp     commit $commit", '',
+    'Port Gellhorn''s patches\larp-rx7600.patch is on it (it may be empty). The Rust libraries are those of Cargo.lock.',
+    'Port Gellhorn''s setup.ps1 builds the engine from them.'
 )
 Set-Text (Join-Path $stage 'README.txt') @(
-    "The engine of Port Gellhorn $version. An unofficial project by fans. Rockstar Games and Take-Two have nothing to do",
-    'with it. There are no game files in here: you need your own copy of the game, version 1.0.2.1.', '',
+    "The engine of Port Gellhorn $version, larp. An unofficial project by fans. Rockstar Games and Take-Two have nothing to",
+    'do with it. There are no game files in here: you need your own copy of the game, version 1.0.2.1.', '',
     "The Port Gellhorn launcher gets this package by itself, and Microsoft's D3D12 Agility SDK $agility from nuget.org. Without",
     "the launcher: put that SDK's two DLLs (build\native\bin\x64) into a folder D3D12 here, open PowerShell in this folder and,",
-    'with the folder of your copy in the first line:', '',
-    '  $env:VICTORY_GAME_DIR = ''D:\the\folder\of\your\copy''',
-    '  $env:VICTORY_FIDELITYFX_DIR = "$PWD\fidelityfx"',
-    '  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-rx7600.ps1 -Victory .\victory.exe -Shaders',
-    '  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-rx7600.ps1 -Victory .\victory.exe -Exe "$env:VICTORY_GAME_DIR\game_scarlett_master.exe" -Fsr4K quality -FrameGen', '',
-    'The third line is needed once and takes minutes. The scripts have the settings of one small PC (an RX 7600 with 8 GB,',
-    '16 GB of memory); presets\rx7600.txt says what each one is for. Saves and caches are in %LOCALAPPDATA%\revictory.'
+    'with the path of your copy:', '',
+    '  $env:LARP_SKIP_INTRO = ''1''',
+    '  .\larp.exe run ''D:\the\folder\of\your\copy\game_scarlett_master.exe'' --execute --console series-s', '',
+    'The first start prepares, at the game''s menu, what the card needs and takes a while. presets\larp-rx7600.txt has the',
+    'settings of one small PC (an RX 7600 with 8 GB, 16 GB of memory) and says what each one is for. Saves, settings and',
+    'caches are in %LOCALAPPDATA%\larp.'
 )
 
 # --- The four files ---------------------------------------------------------------------------------------------------
@@ -200,20 +213,20 @@ try {
 }
 $size = (Get-Item (Join-Path $Out $engineZip)).Length
 Set-Text (Join-Path $Out 'engine-manifest.txt') (@(
-        "version=$version", "commit=$commit", "patch=$(Get-Sha256 $patch)", "agility=$agility",
+        "version=$version", "commit=$commit", "patch=$(Get-Sha256 $patch)", "agility=$agility", "fsr=$fsr",
         "size=$size", "sha256=$(Get-Sha256 (Join-Path $Out $engineZip))"
     ) + $list)
 
 # Windows' own tar, which also writes zips.
 $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
 $source = Join-Path $work 'source'
-foreach ($part in @(@($repository, $own, 'port-gellhorn'), @($base, $tree, 'ReVIctory'))) {
+foreach ($part in @(@($repository, $own, 'port-gellhorn'), @($larp, $tree, 'larp'))) {
     $archive = Join-Path $work "$($part[2]).tar"
-    Invoke-Git -C $part[0] -c core.autocrlf=false archive --format=tar "--prefix=$($part[2])/" -o $archive $part[1] . ':(exclude)apps/victory/assets'
+    Invoke-Git -C $part[0] -c core.autocrlf=false archive --format=tar "--prefix=$($part[2])/" -o $archive $part[1]
     & $tar -xf $archive -C $source
     if ($LASTEXITCODE) { throw "tar ended with $LASTEXITCODE." }
 }
-& $tar -a -cf (Join-Path $Out $sourceZip) -C $source port-gellhorn ReVIctory crates
+& $tar -a -cf (Join-Path $Out $sourceZip) -C $source port-gellhorn larp crates
 if ($LASTEXITCODE) { throw "tar ended with $LASTEXITCODE." }
 
 Set-Text (Join-Path $Out 'SHA256SUMS-engine.txt') @(

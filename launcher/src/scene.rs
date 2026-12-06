@@ -23,7 +23,7 @@ pub enum Shore {
     Cranes,
 }
 
-pub const LAMPS: usize = 6;
+pub const LAMPS: usize = 4;
 /// The lamps' light, and its halo.
 pub const TEAL: Ink = [0x7f, 0xe3, 0xd4];
 const GLASS: Ink = [0x2f, 0x7f, 0x8f];

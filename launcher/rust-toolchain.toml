@@ -1,4 +1,4 @@
-# The toolchain ReVIctory's source names, so a PC that builds both needs one.
+# The toolchain larp's source names, so a PC that builds both needs one.
 [toolchain]
 channel = "1.98.1"
 components = ["rustfmt", "clippy"]
