@@ -15,9 +15,11 @@ checked").
 2. [context.md](context.md): the mission, the PC, today's numbers, where things live.
 3. [learned.md](learned.md): measured facts, and the lessons of lost time.
 4. [test-flow.md](test-flow.md): how to test, step by step.
-5. [backlog.md](backlog.md): the one ranked list of what to try. Start at the top.
-6. [owner-decisions.md](owner-decisions.md): what waits for the owner's yes.
-7. Then as needed: [game-patch.md](game-patch.md) (the title's own settings), [upstream.md](upstream.md) (what
+5. [plan.md](plan.md): the order of work, the releases and the owner's one session at the PC. Follow it.
+6. [backlog.md](backlog.md): the one ranked list of what to try, with the evidence for each row.
+7. [owner-decisions.md](owner-decisions.md): the owner's answers and the standing ones (releases follow the
+   work; reduced picture quality is accepted where it buys frames).
+8. Then as needed: [game-patch.md](game-patch.md) (the title's own settings), [upstream.md](upstream.md) (what
    other ports did, port or not), [helpers.md](helpers.md) (how to brief a helper).
 
 ## Hard rules
@@ -26,8 +28,9 @@ These are the owner's rules. They hold for the lead and for every helper, and no
 changes them.
 
 1. **The owner drives the game.** No input automation of any kind: never `VICTORY_BENCH`,
-   `VICTORY_BENCH_COORDS` or upstream's `bench.ps1`. `VICTORY_KEYS` only for the menu keys that start a test,
-   and only with the owner's yes. Runs that need no input may be started by us.
+   `VICTORY_BENCH_COORDS` or upstream's `bench.ps1`. `VICTORY_KEYS` only for the one Enter that starts a test
+   (`30:Enter`, allowed by the owner on 2026-12-05); anything more needs the owner's yes. Runs that need no
+   input may be started by us.
 2. **Builds at Idle priority, never while the game runs.** Numbers taken while the PC is in other use are rough;
    say so next to them.
 3. **Native tools for files.** Read, Grep, Glob, Write and Edit for every file read and write. Never `cat`,
@@ -39,9 +42,10 @@ changes them.
 5. **The PC stays as it is.** No flashing, test signing, drivers, partitions, registry or Windows settings
    without the owner's yes. Hardware GPU scheduling stays off. AMD's kernel driver is not patched. Reading the
    card's sensors by ADL polling only with the owner's yes (a hard reset of the PC came during such runs).
-6. **Public steps need a yes each time.** New accounts, forks, repositories, releases and public posts (issues,
-   pull requests, comments) need the owner's yes each time, with the text shown first. Never send the owner's
-   e-mail or private information anywhere.
+6. **Public steps need a yes each time.** New accounts, forks, repositories and public posts (issues, pull
+   requests, comments) need the owner's yes each time, with the text shown first. Releases are the one
+   standing yes: every verified gain or fix goes out in a release once plan.md's "Before a release" holds, with
+   the notes shown in the chat. Never send the owner's e-mail or private information anywhere.
 7. **Evidence.** One thing at a time, or swapped inside one run with `VICTORY_AB`. A baseline from the same
    evening. Judge a change by its own counter and keep small gains. Throw nothing away: set it aside with the
    reason and what would bring it back. Check pictures. Say plainly what is measured, read or guessed. Check a
