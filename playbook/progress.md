@@ -156,3 +156,8 @@ RESEARCH.md and backlog.md as well.
   (`VICTORY_EVEN_PACING=1`, live, from larp fb0a3f0). All off by default; unit tests and diag builds pass. Runs
   planned in the city at the launcher's 33.3 ms cap: `sm-even`, `sm-pw1`, `sm-pw2`, `sm-cap50`, `sm-hot`,
   `sm-cold` (matrix22).
+- larp's AVX2 compares (helper, branch `diff-avx2` 89577d7, `VICTORY_DIFF_AVX2=1`, off by default; equal output by
+  a test over every length to 300, unaligned starts and 400 random rounds; 702 graphics tests pass): about twice
+  as fast per page in the bench (64 KiB unchanged: 4.67 against 1.70 us in cache, 1.2 us saved from RAM), but in
+  up6 only the copies without a card copy go through it, 1 to 2 pages of 64 KiB a frame in today's logs, so about
+  0.006 ms a frame. Parked: worth it only in a scene that sends many such pages.
