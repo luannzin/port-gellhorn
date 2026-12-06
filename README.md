@@ -333,7 +333,15 @@ to the camera, and `Esc` or `P` frees it.
 | Menu (pause) | `Esc` | `Esc`, `P` |
 | View (camera distance) | `Tab` | `V` |
 
-The mouse wheel does nothing, and a controller keeps working at the same time.
+A controller keeps working at the same time. The launcher's "Keyboard and mouse" choice also turns on
+three switches of this project's engine, each off by default and each only with `VICTORY_KBM_GTA = '1'`:
+
+- `VICTORY_KBM_MOUSE = '1'`: a click in the game locks the mouse too, the camera reads the mouse's raw
+  counts, and in menus each notch of the wheel moves one step.
+- `VICTORY_KBM_DRIVE = '1'`: in the driver's seat `W` is gas, `S` brakes and reverses, `Shift` and `Ctrl`
+  lean forward and back, and the left mouse button presses RB. On foot the keys stay as in the table.
+- `VICTORY_PROMPTS = 'keyboard'`: the game's hints show keys instead of a controller's buttons.
+
 What each button does in the game is ReVIctory's description, not checked here one by one.
 `VICTORY_MOUSE_SENS` sets how fast the mouse turns, and `VICTORY_MOUSE_INVERT_Y = '1'` inverts it.
 `F1` opens ReVIctory's menu in the game (upscaling, frame generation, the frame cap, quality), and `F3`
