@@ -2131,3 +2131,21 @@ title's heaps 4.3 GB; the process heap 3.0 GB.
 
 The `extreme` fork's notes (source read only), same card with an i5-12400F and 32 GB: larp 1.1.6-amd about 32 real
 fps standing in their heavy city with `lod_scale = 0.5`, their ReVIctory fork 28; they name the processor the limit.
+
+### The release preset (2026-12-06, evening; release 0.3.0)
+
+Our build on v1.1.12-amd (b490ea3) with `presets\larp-rx7600.txt`, warm cache, one boot each:
+
+| Boot | Middle frame | Frames over 100 ms | Note |
+|---|---|---|---|
+| CP5, City1, before the ports below | 51.3 ms (19.5 fps) | 54 | |
+| CP6 (183657), City1, the preset without DRED | 43.7 ms (22.9 fps) | 10 | draws about 7,000 (the hold keeps `lod_scale` at 0.5) |
+| 185241, City1, the preset with `LARP_D3D12_DRED=1` | 47.3 ms (21.1 fps) | 3 | the release |
+| House1, without DRED, 3 boots (one with only CP5's switches) | | | device lost at world entry each time (0x887A0006) |
+| House1, with DRED, 2 boots | 46.5 and 44.9 ms | 48 and 15 | interiors lit right |
+
+The ports in CP6: larp PR #424's six `LARP_OPT_*` CPU cuts, `LARP_HEAP_DEDUP` (4 to 6 % of the large fed-heap ranges
+announced are sent), `LARP_COPY_RUNS_ORDERED`, `LARP_JOURNAL_INDEX`, `LARP_CLZERO_PTR_LOOP`, `LARP_LOD_HOLD` (puts the
+title's 1.0 back to 0.5 after its start-up). All together, so which of them gave the 7.6 ms is not split. DRED's forced
+breadcrumbs change the driver's work enough that the house's hang goes away; why is open (a stack of the hang with
+DRED's page-fault part alone, or larp's issue #430's fixes, are the next steps).

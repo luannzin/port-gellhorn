@@ -310,3 +310,8 @@ RESEARCH.md and backlog.md as well.
   world 55 s later. The hold put the title's 1.0 back to 0.5 (draws about 7,000 against 8,137); the dedup sends 4 to
   6 % of the large ranges announced. Pictures right, no crash, no device loss. Still under 0.2.0 standing in City1
   (24 to 28 fps); the owner asked for the release on larp anyway (2026-12-06 evening).
+- House1 with the release preset: the device lost at world entry (0x887A0006) in 3 boots of 3, one of them with only
+  CP5's switches, so not the new ports. With `LARP_D3D12_DRED=1` 2 boots of 2 pass (46.5 and 44.9 ms, interiors lit
+  right); City1 with it 47.3 ms (21.1 fps), 3 frames over 100 ms. DRED goes into the preset; RESEARCH.md section 13.
+- larp-base merged into main (3a117cc); launcher 0.3.0 tagged (89fcd34); the engine built for the release in
+  `C:\pg-release-030`.
