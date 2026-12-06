@@ -2052,5 +2052,12 @@ submitting thread's work 22.9 ms against 23.4 (`ab-thread.ps1`). Half a millisec
 thread-side gain in the city. It goes into the preset after a run with pictures (pages left unguarded could show
 stale data), not into 0.2.0, which is being measured as it is.
 
+The card kept awake by turns (`VICTORY_CARD_AWAKE=turns`, 20 s each, run 025506, the last 300 s, `turns-split.ps1`):
+41.0 ms awake against 42.0 asleep, 21 and 23 lines. So the preset's `VICTORY_CARD_AWAKE=1` is worth about 1 ms in
+the city and stays; it is not what makes the cell's slow runs (B2 asked that in the cell, still open there). This run
+drew 5,591 draws a frame with the card 90 % busy, against 8,300 to 8,400 and 74 to 82 % in the baseline runs, at the
+same spot: the city changes from boot to boot (traffic, people, the hour), so in the city only swaps inside one run
+compare cleanly, and boots by turns need more runs than in the cell.
+
 The plan moves the city first (`playbook/plan.md`, steps C1 to C5): its baseline, a hitch count beside the middle
 frame, stutter by its cause, the interior light, and which of the card or the threads limits the city.

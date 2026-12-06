@@ -29,6 +29,8 @@ RESEARCH.md and backlog.md as well.
   helper merges it with the new patch and runs the preset test against a 0.5.0 base.
 - `city-ab-cores` (020103): the submitting thread on its own core, the title's threads anywhere, both: 44.6, 44.5
   and 45.0 ms against 43.3 with neither. Nothing; set aside as in the cell.
+- `city-awake` (025506): the card kept awake 1 ms ahead in the city; the preset's `=1` stays. The city's draws
+  changed from 8,300 to 5,600 between boots at the same spot, so city comparisons go inside one run.
 - `city-ab-hot` (023728): `VICTORY_GUARD_HOT=60` 0.5 ms ahead in the city, the submitting thread 0.5 ms less;
   pictures next, then the preset (after 0.2.0).
 - Engine side of 0.2.0 done: crash fixes checked (112 + 3 loader tests, the new gpu test), one review fix (2da3783:
