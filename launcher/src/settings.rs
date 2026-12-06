@@ -202,6 +202,11 @@ pub fn variables(own: &str, overlay: &str, measured_card: bool, threads: usize) 
     // Its larger picture needs that room. Measured: 1.1 frames a second with it, 10.2 to 11.1 without.
     if console(own) == "series-x" {
         out.remove("VICTORY_CARD_WINDOWS_MB");
+    } else {
+        // The Series S's own output, never what settings.xml holds. With the upscaler off the game's own FidelityFX
+        // has tables for 1920x1080 only and divides by zero at another size (0xC0000094 at +0x28f03e8, run
+        // play-20261201-200101 at 1280x720). A larger size, as a Series X writes there, does not start.
+        out.insert("VICTORY_OUTPUT".to_owned(), "1920x1080".to_owned());
     }
     out
 }
@@ -289,6 +294,24 @@ pub mod tests {
         assert!(!variables("console=series-x\n", "", true, 28).contains_key("VICTORY_CARD_WINDOWS_MB"));
         // More threads than measured: the measured counts.
         assert_eq!(variables("", "", true, 64)["VICTORY_THIN_THREADS"], "20");
+    }
+
+    /// The starts known to crash, none of which a choice here may make: on Series S, an output other than 1920x1080
+    /// with the upscaler off (0xC0000094 at +0x28f03e8) or a larger one (it does not start), and a render scale of
+    /// the game's own FidelityFX (0.5: the same divide; 1.0: out of memory at boot, +0x2219650). FSR version and
+    /// frame generation are read by the engine from overlay.txt and add no variable.
+    #[test]
+    fn no_choice_starts_a_known_crash() {
+        for console in ["series-s", "series-x", "something else"] {
+            for upscaler in ["off", "performance", "balanced", "quality"] {
+                let env = variables(&format!("console={console}\n"), &format!("fsr_profile={upscaler}\n"), true, 28);
+                let output = env.get("VICTORY_OUTPUT").map(String::as_str);
+                assert_eq!(output, (console != "series-x").then_some("1920x1080"), "{console}, {upscaler}");
+                for name in ["VICTORY_FFX_SCALE", "VICTORY_RENDER_SCALE", "VICTORY_UPSCALER"] {
+                    assert!(!env.contains_key(name), "{console}, {upscaler}: {name}");
+                }
+            }
+        }
     }
 
     /// Runs the patch's script with a fake engine that prints what it was given, and compares. It runs ReVIctory's own
