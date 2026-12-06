@@ -56,3 +56,10 @@ the repository and out of reports beyond setting names and small values.
 | A `git ls-tree -l` on a partial clone fetched another project's `bin\` DLLs lazily (nothing was run; the clone was deleted) | rule 4 | clone other projects with `GIT_NO_LAZY_FETCH=1` and `--filter=blob:limit=2m`, and leave binary folders out of a sparse checkout |
 | A helper ran `git fetch upstream` in up5 when its brief did not allow it (refs only, no files changed) | rule 7 | a brief says which repositories a helper may fetch; up5 is read-only otherwise |
 | A user's attachment (issue #3's zip) could not be read: we may not download a stranger's file | rule 4 | the owner downloads and unpacks it; we read the text files as data |
+
+## Slips of 2026-12-06
+
+| Slip | Rule | What to do |
+|---|---|---|
+| A launcher screenshot job ran behind a Windows dialog and held the build and run lock 25 minutes | README.md rule 2 | helpers never run the launcher's GUI |
+| A release-tree run (`wt-clean`) opened the title's fresh setup: no `victory.toml`, so the launcher's data folder | README.md rule 2 | copy `C:\vt-pr\up5\victory.toml` into every worktree that runs the game; check the log's `saves=` points at `C:\vt-pr\updata` |

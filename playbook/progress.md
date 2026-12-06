@@ -47,3 +47,8 @@ RESEARCH.md and backlog.md as well.
 - Owner: "Gone Fishing" passes on the up5 engine (issue #3's crash). Release 0.2.0 goes out as soon as plan.md's
   "Before a release" holds; then the issue gets a reply quoting it, and the GitHub description and README are
   brought to the release.
+- R4's first run (030310) opened the title's fresh setup: the release tree `wt-clean` had no `victory.toml`, so
+  the engine used the launcher's data folder, where `City1` does not exist. Stopped, the empty `save-profiles`
+  folder the run made there removed, up5's `victory.toml` (`updata`, `up5cache`) copied into `wt-clean` and
+  `wt-kbm`. Rule: every worktree that runs the game gets that file first, and the first log line with
+  `saves=` must point at `C:\vt-pr\updata`. R4 started again.
