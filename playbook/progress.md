@@ -218,3 +218,9 @@ RESEARCH.md and backlog.md as well.
   moved or deleted. 37 tests (the crash-choice test restated for larp, the preset test against larp's source),
   clippy and fmt pass. README sections drafted with the numbers left to measure. Open: the boot's numbers, the
   launcher's pictures, the old `presets\rx7600.txt` and `patches\rx7600.patch` (removed at 0.3.0; git keeps them).
+- The CPU items on larp done (helper, `gellhorn-port`, release build and tests pass, not run in the game), each off
+  by default: `LARP_SSE4A_PATCH=1` (7e0e887; `extrq`/`insertq` with immediates replaced by plain code at their first
+  fault; on up6 one `insertq` faulted 450 to 2,300 times a second before, none after), `LARP_AUDIO_DECODE_THREAD=1`
+  (55a647a; decoding on four threads of ours in command order; on up6 the sound kept 92 to 100 % of real time
+  against 68 to 100 % without), `LARP_FRAME_THREAD_PRIORITY=1` (7a861b7; larp's relay and frame threads above
+  normal, priority only). The first two go on in our preset once one larp run shows their log lines and no crash.
