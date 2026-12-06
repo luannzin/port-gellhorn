@@ -22,7 +22,7 @@ const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION")
 
 const REPOSITORY: &str = "https://github.com/ReTerryDavis/ReVIctory";
 /// Git names a commit after what is in it, so this is also the check of the source.
-pub const COMMIT: &str = "925ac0a32f6a05c31373a2843bc555f57afba4f7";
+pub const COMMIT: &str = "44406e7aafc7b2185bd691c17f81d053223223b9";
 const PATCH: &str = include_str!("../../patches/rx7600.patch");
 
 const AGILITY: &str = "1.621.0";
@@ -273,6 +273,8 @@ fn source(dirs: &Dirs, git: &Path, copy: Option<&Path>, job: &Job) -> Result<(),
         return Err(tf("The source is {} and not {}.", &[&head, COMMIT]));
     }
     job.title("Apply the patch");
+    // NVIDIA's Streamline files of that commit stay out of this build; the patch leaves their deletion to here.
+    remove(&here.join(r"bin\streamline"))?;
     let file = dirs.own().join("rx7600.patch");
     settings::write(&file, &patch()).map_err(io(&file))?;
     job.run_shown(git(&["apply", "--whitespace=nowarn", &file.to_string_lossy()]), &log)?;
