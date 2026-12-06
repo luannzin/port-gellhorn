@@ -75,5 +75,8 @@ RESEARCH.md and backlog.md as well.
 - The default saves in `updata` no longer load the cell: since 2026-12-05 they load a house, an interior with the
   light too strong (pictures of 041916). There release and up5 are equal, 36.7 against 37.3 ms (043130,
   042523). That house is the interior spot B36 asked for. The cell's backup of 2026-12-01 is now the profile
-  `Cell1`; the `rel-cell` runs use it. The house is backed up (`C:\vt-pr\saves-spots\house-2026-12-06`) and is the
+  `Cell1`; the `rel-cell` runs use it. The cell on the plain release build: 36.7 and 37.6 ms (044501, 045108),
+  pictures right (043854). The house is backed up (`C:\vt-pr\saves-spots\house-2026-12-06`) and is the
   profile `House1`.
+- R5 started: `rel-0.2.0` merged into main (the patch checked: no 925ac0a, no user path, no NVIDIA file, no start-page
+  picture), the README's numbers filled in, the launcher at 0.2.0, tag `v0.2.0`.

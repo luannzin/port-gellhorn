@@ -37,6 +37,8 @@ their own, and the crash work grows.
 0.1.1 gives 22 frames a second in the first room; our 0.5.0 copy gives 29 in the middle (34.3 ms). Moving users
 to it is the largest gain we can hand out today, and it carries the crash fixes for issue #3.
 
+State on 2026-12-06 morning: R1 to R4 done (progress.md); R5 under way from the merge of `rel-0.2.0` into main.
+
 | Step | What | Game needed | Backlog |
 |---|---|---|---|
 | R1 | Crash fixes on branch `crash-fixes` (larp #103's guard, ReVIctory #153, c8e29fa checked, the B20 items): checks and tests, review the diff line by line, ponytail review, merge into the release branch | no | B52, B20, B55 |

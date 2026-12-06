@@ -2061,3 +2061,25 @@ compare cleanly, and boots by turns need more runs than in the cell.
 
 The plan moves the city first (`playbook/plan.md`, steps C1 to C5): its baseline, a hitch count beside the middle
 frame, stutter by its cause, the interior light, and which of the card or the threads limits the city.
+
+Release 0.2.0 before it ships (R4): the plain build of the release tree (44406e7 with the new patch), the window on
+the second screen and not in front, the last 180 s of each run.
+
+| Place | Run | Build | Frame (ms) | fps | Card busy | Draws |
+|---|---|---|---|---|---|---|
+| City | 031002 | plain | 39.7 | 25.2 | 96 % | 5,612 |
+| City | 031811 | diagnostics | 41.3 | 24.2 | 88 % | 5,465 |
+| City | 033125 | plain | 38.8 | 25.8 | 95 % | 5,460 |
+| City | 034558 | diagnostics | 37.9 | 26.4 | 93 % | 5,346 |
+| City, 15 minutes (last 13) | 040152 | plain | 35.3 | 28.3 | 97 % | 5,424 |
+| House (default saves) | 042523 | up5, diagnostics | 37.3 | 26.8 | 83 % | 4,761 |
+| House (default saves) | 043130 | plain | 36.7 | 27.2 | 87 % | 4,586 |
+| Cell (`Cell1`) | 044501 | plain | 36.7 | 27.2 | 91 % | 4,370 |
+| Cell (`Cell1`) | 045108 | plain | 37.6 | 26.6 | 88 % | 4,637 |
+
+No lost device, no hang, the 15 minutes included. In the city these boots drew about 5,500 a frame with the card
+nearly full, where the baseline boots drew 8,300 with it 74 to 82 % busy; so the city's limit moves between the
+card and the threads with what the boot puts on the street. The release equals up5 at the house (36.7 against 37.3).
+The cell at 36.7 and 37.6 ms is slower than section 11's 35.0 middle; these runs had the window on the second screen
+and not in front, which section 11's did not, and that is not measured on its own yet. The diagnostics build's
+pictures (043854) show the cell right, and the house (041916) with its light too strong, the interior problem.
