@@ -14,6 +14,9 @@ need no input past the menu keys (README.md, rule 1).
 4. **Build at Idle priority**, the diagnostics build, never while the game runs. If the translator or a shader
    default changes: make the shader set (`*-shaders` variant, about 6 minutes) and one warm-up run that is not
    a result.
+5. **For a translator change, count the programs whose translation changes** before the lab (`victory shaders`
+   reports it; larp #247 checked that of 26,084 programs only the targeted ones changed). A change aimed at one
+   shape that changes thousands of programs is a bug or a cost; bump `TRANSLATOR_VERSION` when any changes.
 
 ## The steps
 
@@ -28,6 +31,8 @@ need no input past the menu keys (README.md, rule 1).
   "the card's work alone", not the lab's frame (its frame has copies the game never makes).
 - Time: minutes, mostly retranslation.
 - Only winners go to a game run; the evening's winners share one confirming run set.
+- Expect less in the game than in the lab: the RDNA3 fork's replay put two switches at 3 to 5 times what its
+  game runs showed (their `docs/my-pc/README.md:226-230`, RX 7900 XTX). The game run is the judge.
 
 ### 2. Live A/B inside one run
 
@@ -41,6 +46,8 @@ need no input past the menu keys (README.md, rule 1).
 - Wire every new thread-side switch into `ab.rs` from the start.
 - Score each phase by its own counter too, not only the frame: join the `[gpu]` lines to the phase marks by
   time (not built yet; backlog T2).
+- Write the gap as the mean of the pair differences with its spread (for example 27 pairs of 5 s:
+  -0.26 ± 0.19 ms, the RDNA3 fork's runs 13 and 14). A spread as large as the gap asks for a second run.
 
 ### 3. Runs by turns, for switches read at load
 

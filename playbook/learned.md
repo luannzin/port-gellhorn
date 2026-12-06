@@ -112,3 +112,18 @@ that drives a decision, marked **confirmed**, **wrong** or **unverified**.
 | #177 and larp #247 gains on this card | unverified | measured by their authors on RX 9070 XT and RX 7900 XT |
 | Contents of PRs #175 and #179 | unverified | read by upstream-watch through `gh`, not re-read |
 | `VICTORY_CARD_AWAKE=1` is on in our runs | confirmed, new | `play.ps1:214` default; GpuOpt would set 0 but never runs; `presets\rx7600.txt:108` too. No report named it |
+
+### Second check, the same evening: PortWatch's two leaders (larp, ReVictory-RDNA3) and issue #3
+
+| Claim | Mark | What the check found |
+|---|---|---|
+| B11's larp source (`card_constants()`) is the 174 MB block | wrong | `card_constants()` (larp `host.rs:10744-10790`) is a 1 MiB per-list buffer for constants the card writes; the 174 MB heap is larp's `heapfeed.rs`, fed at 17 title events |
+| up5 lowers the title's stream pool without its categories | confirmed | only `POOL_LIMIT` 0x9c3_e060 in up5 (`stream_limits.rs:166`, `title_stream.rs:68`); no category address anywhere in the crates |
+| up5 lacks the guard that keeps shader-written windows while mapped (a131f17) | confirmed | no `mapped_idle_evictable` in up5's crates |
+| `VICTORY_WAVE32_RELAX` is safe to try in up5 on AMD | wrong | `lower.rs:2282` takes the relaxed path on any host once relaxed, and its else branch splits LDS; the RDNA3 fork guards it |
+| Upstream dropped `VICTORY_CARD_AWAKE=1` | confirmed | 8c85adc removed the default from `play.ps1`; upstream main keeps the switch, off by default (`awake.rs:1`, `:66`), and its launcher asserts it is unset (`choices.rs:803`) |
+| The commit low line is 8 GiB | confirmed | `commit.rs:56` (`LOW: u64 = 8 << 30`, `VICTORY_COMMIT_LOW_MB`) |
+| 6261a70 frees card memory here | wrong | title memory by address holds 5 pages (0 MB), log 235503 line 20752 (helper's reading) |
+| Idle windows are let go in the cell | confirmed, new | 685 windows, 3,244 MB by the end of log 235503 (helper's reading) |
+| PortWatch's larp lead is a measured 28 fps | unverified | 6 of 113 reports with evidence, a burst flag, normalized to an RTX 4070, 10 GB of card memory |
+| Launcher 0.1.x "Detail: Lower" asks for levels above the Series S | confirmed | RESEARCH.md:1439-1451 (the preset's "one step under" went the wrong way); issue #3 helper found HEAD's option does nothing while its text remains (not re-read) |

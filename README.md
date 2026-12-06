@@ -223,7 +223,7 @@ picture fixes (a sky that went black for single frames, and a shader value cache
 Of 41 runs from 2026-12-04 evening to 2026-12-05, 5 were fast (31.6 to 32.6 ms) and 32 slow (34.3 to 36.2), so
 the slow state is the normal one, and the logs show no line that splits the two. A probe that times fixed copies
 on the card in every stats line is written and waits for its runs. How I test, what I learned, the one ranked list
-of what is still untried (46 ideas) and the title's own settings for a profile made for this card are in
+of what is still untried (53 ideas, crossed with PortWatch's two leaders) and the title's own settings for a profile made for this card are in
 [playbook/](playbook/README.md).
 
 ## What the runs found

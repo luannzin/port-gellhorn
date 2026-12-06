@@ -53,3 +53,6 @@ the repository and out of reports beyond setting names and small values.
 | A report gave the base build's settings path for up5 | rule 7 | up5's data folder is `C:\vt-pr\updata` (`victory.toml`) |
 | Every report missed `VICTORY_CARD_AWAKE=1` in the preset | lessons | read the whole switch path of the preset (`play.ps1`, `play-rx7600.ps1`, matrix22.ps1) before ranking ideas |
 | A game-data lister was built and run by a helper (read-only, at Idle priority, on our own crate) | rules 2 and 9 | allowed when the brief says so; its output holds game data and stays in the scratch folder |
+| A `git ls-tree -l` on a partial clone fetched another project's `bin\` DLLs lazily (nothing was run; the clone was deleted) | rule 4 | clone other projects with `GIT_NO_LAZY_FETCH=1` and `--filter=blob:limit=2m`, and leave binary folders out of a sparse checkout |
+| A helper ran `git fetch upstream` in up5 when its brief did not allow it (refs only, no files changed) | rule 7 | a brief says which repositories a helper may fetch; up5 is read-only otherwise |
+| A user's attachment (issue #3's zip) could not be read: we may not download a stranger's file | rule 4 | the owner downloads and unpacks it; we read the text files as data |

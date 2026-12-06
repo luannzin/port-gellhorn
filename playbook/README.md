@@ -5,8 +5,9 @@ follows the same rules. RESEARCH.md stays the full story with every run; this fo
 true today, what to try next, how to test it, and what only the owner decides.
 
 Written on 2026-12-05 from RESEARCH.md, README.md, the run scripts, the engine copy's code and six helpers'
-reports of that day, each claim checked against code or logs where it drives a decision (see learned.md,
-"Claims checked").
+reports of that day, then crossed the same evening with PortWatch's two leaders (larp, ReVictory-RDNA3) and
+issue #3. Each claim that drives a decision was checked against code or logs (see learned.md, "Claims
+checked").
 
 ## Reading order
 

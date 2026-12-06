@@ -49,3 +49,6 @@ or command shown first.
 | 20 | Bringing the launcher's preset to today's measured settings, and the next release (0.1.0 and 0.1.1 are out) | B41 |
 | 21 | Each pull request offered upstream (BC7 decoding, face dots, others), text shown first | B44 |
 | 22 | pc8 as a launcher default or in `presets\rx7600.txt` | B19 shipped |
+| 23 | Post the drafted reply to issue #3 (the crash in "Gone Fishing"), with or without asking for the user's save | the user's answers; B52 |
+| 24 | Download and unpack the user's `report-20261205-185813.zip` yourself into a folder of your choice (we may not download a stranger's file), so we read its logs as text | the cause of issue #3 |
+| 25 | A release 0.1.2 with crash fixes for that mission (larp #103's guard, ReVIctory #153, c8e29fa) and the Detail option fixed | B52, B53; needs a save from before the mission to test |
