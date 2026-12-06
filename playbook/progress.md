@@ -89,3 +89,12 @@ RESEARCH.md and backlog.md as well.
   and their worktrees removed. Issue #3 answered with the release, after the owner's yes to the text
   (https://github.com/luannzin/port-gellhorn/issues/3#issuecomment-7458966486). Left: the launcher's Video
   picture (still with the Detail row, to be taken once the launcher runs 0.2.0 here), `next-engine` (not merged).
+- Morning: the owner asked for the interiors (B36), more tests, and a survey of other recent ports. Started: the
+  house (`House1`) with pictures, one stand-in knob a run (`matrix22.ps1 -Which house-base, house-air0,
+  house-amb3, house-air1, house-alpha1, house-hot, city-hot-pics`; the last two are GUARD_HOT=60's pictures);
+  a helper surveying other ports (source text only); a helper merging `crash-fixes`, `hitch` and `kbm` into one
+  measuring build, branch `up6` (worktree `C:\vt-pr\wt-up6`, target `C:\vt-pr\up6-target`).
+- Why interiors go wrong (up5 `docs/fork-ray-tracing.md`): without rays the title leaves its indirect light at
+  nothing indoors, and the preset's `VICTORY_AMBIENT=bounds` adds none, so rooms the sun does not reach are black;
+  the bright cases come from air scattering and reflections that miss into the sky, each with its own bound
+  (`VICTORY_AMBIENT_AIR`, default 2.5 indoors; `VICTORY_REFLECT_*`).
