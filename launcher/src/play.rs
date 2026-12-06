@@ -151,7 +151,7 @@ mod tests {
         // The menu in the game can change these, so they are in its file and not in the environment.
         assert_eq!(get(&got, "LARP_FRAME_RATE"), None);
         let larp = File::ini(dirs.larp_settings());
-        assert!(larp.is("frame_rate", "30") && larp.is("upscaler", "fsr") && larp.is("upscaler_mode", "quality"));
+        assert!(larp.is("frame_rate", "30") && larp.is("upscaler", "fsr") && larp.is("upscaler_mode", "performance"));
         // What larp printed is the log.
         let log = fs::read_to_string(&logs(&dirs)[0]).unwrap();
         assert!(log.contains("title          7952987A"), "{log}");

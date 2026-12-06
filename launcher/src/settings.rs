@@ -357,11 +357,11 @@ pub mod tests {
         }
         let fresh = with_shared("[picture]\ntaa = on\n", false, "series-s");
         let all = ["upscaler", "upscaler_mode", "frame_rate", "taa"];
-        assert_eq!(read(&fresh, all), [Some("fsr"), Some("quality"), Some("30"), Some("on")]);
+        assert_eq!(read(&fresh, all), [Some("fsr"), Some("performance"), Some("30"), Some("on")]);
         // Chosen: kept, and no variable that would win over it. `default` is no choice.
         let menu = with_shared("upscaler = off\nframe_rate = 40\nframe_generation = default\n", false, "series-s");
         let keys = ["upscaler", "frame_rate", "frame_generation", "upscaler_mode"];
-        assert_eq!(read(&menu, keys), [Some("off"), Some("40"), Some("off"), Some("quality")]);
+        assert_eq!(read(&menu, keys), [Some("off"), Some("40"), Some("off"), Some("performance")]);
         let env = variables("", true);
         for (name, _) in SHARED {
             assert!(!env.contains_key(name), "{name}");
@@ -426,9 +426,9 @@ pub mod tests {
         }
     }
 
-    /// Every variable and key the launcher sets is one that larp reads at the pinned commit: one renamed there would be
-    /// dropped without a word. Needs a checkout of larp (PORT_GELLHORN_LARP, or a `larp` folder above this one):
-    /// skipped without one.
+    /// Every variable and key the launcher sets is one that larp reads at the pinned commit, or one our patch adds: one
+    /// renamed there would be dropped without a word. Needs a checkout of larp (PORT_GELLHORN_LARP, or a `larp` folder
+    /// above this one): skipped without one.
     #[test]
     fn the_preset_is_what_larp_reads() {
         assert!(preset().iter().all(|v| !v.why.is_empty()), "every line has its reason");
@@ -449,7 +449,9 @@ pub mod tests {
                 words.push(format!("\"{name}\""));
             }
         }
-        for word in words {
+        let patch = include_str!("../../patches/larp-rx7600.patch");
+        let patched = |word: &str| patch.lines().any(|l| l.starts_with('+') && l.contains(word));
+        for word in words.into_iter().filter(|w| !patched(w)) {
             let found = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&larp)

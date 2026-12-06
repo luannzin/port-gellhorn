@@ -13,7 +13,9 @@ for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
 frames a second. Release 0.2.0 renders about **27 frames a second** in the first room (22 in release 0.1.1),
-24 to 28 in the city standing still and 8 to 16 in the prologue's cutscene. FSR frame generation shows about double
+24 to 28 in the city standing still and 8 to 16 in the prologue's cutscene. Release 0.3.0 moves the engine to
+[larp](https://github.com/gamingwithhomie/larp): **21 to 23 frames a second** in the same city spot standing still, with
+interiors lit by real ray tracing and no pipeline made while playing. FSR frame generation shows about double
 that, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
 ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
 failed too.
@@ -46,13 +48,15 @@ pipeline at the game's menu.
 
 How a play starts here:
 
-1. `setup.ps1`, or the launcher's Build, clones larp at that commit and applies `patches\larp-rx7600.patch`, which is
-   empty while I change nothing in larp. It builds `larp.exe` and puts beside it Microsoft's D3D12 Agility SDK 1.621.0
+1. `setup.ps1`, or the launcher's Build, clones larp at that commit and applies `patches\larp-rx7600.patch`: my own
+   fixes and the changes of other larp forks I ported, each off in larp unless the preset below turns it on. It builds `larp.exe` and puts beside it Microsoft's D3D12 Agility SDK 1.621.0
    in `D3D12\` and AMD's FSR 2.4.0 files in `fsr\`. Each of those files must have its SHA-256 and its maker's
    signature. The build also compiles larp's replacement shaders, with the Windows SDK's dxc. The launcher can instead
    download the same engine ready-made from the release, signed by me. No file of NVIDIA's is fetched or packed.
 2. The launcher starts `larp.exe run game_scarlett_master.exe --execute --console series-s` with the values of
-   `presets\larp-rx7600.txt`: FSR 3.1 on Quality, frame generation off, a limit of 30 frames a second, no mods. The
+   `presets\larp-rx7600.txt`: FSR 3.1 drawing at half size and showing 1920x1080, frame generation off, a limit of 30
+   frames a second, no mods, the game's world detail at half and held there, and the patch's switches, each line with
+   its reason. The
    four that larp's menu in the game (F10) changes too are kept in larp's `settings.ini`, the others are environment
    variables. On an RX 7600 it adds `--stream-budget 2500`, 2,500 MB for streamed textures and geometry, which is
    larp's own advice for 8 GB cards.
@@ -65,12 +69,13 @@ On this PC, with larp:
 
 | | |
 |---|---|
-| Build with `setup.ps1` | [to measure] |
-| First start, to the game's menu with the pipelines made | [to measure] |
-| Later starts, to the game's menu | [to measure] |
-| First playable room, frames a second rendered | [to measure] |
-| The city standing still | [to measure] |
-| Card's memory at its peak | [to measure] |
+| First start, to the game's menu with the pipelines made | 34 to 35 minutes (2,064 and 2,101 s) |
+| Later starts, to the game's menu | 34 to 46 seconds |
+| The city standing still (the spot of every City1 run) | 21.1 frames a second rendered (47.3 ms in the middle), 3 frames over 100 ms in 3 minutes, the worst 0.3 s. 22.9 (43.7 ms) without the device-removed data that the house below needs |
+| The same, plain larp with FSR on Quality | 18.5 frames a second |
+| The same, before the ported CPU cuts, the upload dedup and the held world detail | 19.5 frames a second (51.3 ms), 54 frames over 100 ms |
+| A house's interior, lit right | 22.3 frames a second (44.9 ms), 15 frames over 100 ms in 90 seconds. Without device-removed data on, the device was lost on entering it in 3 boots of 3 |
+| First playable room | not measured on larp yet |
 
 ## Status
 
@@ -97,19 +102,23 @@ Each change to the layer's code comes with unit tests: 700 in the graphics part,
 translator, 44 in the texture formats and 257 in the system part passed on the engine of release 0.2.0
 (`cargo test`). Those that draw run on the RX 7600 itself.
 
-**Next: the engine moves to [larp](https://github.com/gamingwithhomie/larp)'s AMD channel** (decided
+**Release 0.3.0: the engine is [larp](https://github.com/gamingwithhomie/larp)'s AMD channel** (decided
 2026-12-06). larp has the three things my patch on ReVIctory lacks, each weeks of work here: the game's graphics
 memory fed to the card without page guards or comparing copies, real ray tracing (so interiors are lit right),
-and every pipeline made at the menu (so no pipeline hitches while playing). Its smaller fixes, ported one by one,
-gave almost nothing on this PC. I am moving this PC's settings, the launcher and my own fixes onto larp; release
-0.3.0 ships it once it runs here and beats 0.2.0. Release 0.2.0 stays as it is until then.
+and every pipeline made at the menu (so no pipeline hitches while playing). On top of it go this PC's settings, the
+launcher, my own fixes (the range allocator, the hitch counts, save profiles, three for this Xeon) and changes of
+other larp forks: larp pull request #424's CPU cuts by kirksw, the title's world detail held at half, and the game's
+memory sent to the card by the 4 KiB pages that changed.
 
-Where larp stands on this PC (2026-12-06, the same city spot, standing): 19.3 frames a second (51.6 to 51.9 ms),
-against 24 to 28 on release 0.2.0, with interiors lit right. Timing the card's work by what ran shows why: the card
-draws for about 20 ms a frame and waits the rest, 10 to 17 ms for the processor to send the next work and about
-7 to 11 ms for uploads of the game's memory over PCIe 3.0 x8. So lower render sizes, coarser textures and the
-game's own quality settings gave at most 1.7 ms. The work now is the processor's side and the volume of those
-uploads, and larp's newest AMD release (1.1.12), which returns memory sooner on a 16 GB PC like this one.
+Where it stands on this PC (2026-12-06, the same city spot, standing): 21.1 to 22.9 frames a second (47.3 and 43.7 ms), against
+19.5 before those last changes, 18.5 for plain larp, and 24 to 28 for release 0.2.0's engine. So standing in the
+city it is still a little slower than 0.2.0, with interiors lit right, and 10 frames over 100 ms in 3 minutes
+against 54 before those changes. What holds
+the frame is the game's own main thread on this slow-core Xeon (74 to 92 % of a core); the card does about 20 ms of
+work a frame and waits for it. A save inside a house lost the device on entering the world in 3 boots of 3, the
+kind of AMD device removal in larp's issue #430. With D3D12's device-removed data forced on it passed 2 boots of 2,
+so the preset turns that on (`LARP_D3D12_DRED=1`), at about 3.6 ms a frame: 21.1 frames a second in the city with
+it, 22.9 without.
 
 ## Launcher
 

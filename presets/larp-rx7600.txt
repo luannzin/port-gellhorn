@@ -2,8 +2,9 @@
 #
 # The launcher compiles this file in. Every line is NAME=value with its reason above it: a variable of larp, or, for
 # a NAME that starts with --, an argument of `larp run`. A reason that starts with "This card only" marks a line that
-# is left out on another card. "Measured" means a run of this repository; RESEARCH.md has the numbers. Nothing here
-# was measured on larp yet, so each reason says where its value comes from.
+# is left out on another card. "Measured" means a run of this repository; RESEARCH.md, section 13, has the numbers.
+# "Ported" means a change of another larp fork that patches\larp-rx7600.patch brings in, off in larp unless set here;
+# its reason names whose tests it rests on. Nothing ported has been measured here yet.
 #
 # presets\rx7600.txt is the same PC on ReVIctory, the engine before larp. Most of its lines have no meaning in larp.
 
@@ -11,12 +12,67 @@
 
 # FSR upscales, in place of the game's own upscaler.
 LARP_UPSCALER=fsr
-# FSR draws 1280x720 and shows 1920x1080, as on ReVIctory.
-LARP_UPSCALER_SCALE=quality
-# Off, as in the first runs of larp here.
+# FSR draws at half size and shows 1920x1080. Measured: with the coarser textures below, 1.7 ms a frame less in the
+# city than the 1280x720 of Quality. The card is not what holds the frame here, so that is about all it gives.
+LARP_UPSCALER_SCALE=performance
+# Off, as in the runs of larp here. F10 turns it on (FSR 3.1's frame generation, about twice the frames shown).
 LARP_FRAME_GENERATION=off
 # The game's own cap of 30 frames a second, which keeps the pace even.
 LARP_FRAME_RATE=30
+
+# --- The processor: the title's main thread on this Xeon is what holds the frame. ---
+
+# In every run of ours here: each extrq or insertq of the title is patched once into plain x86-64 instead of trapped
+# each time. Intel processors have no SSE4a.
+LARP_SSE4A_PATCH=1
+# In every run of ours here: audio decoding runs on threads of larp's, not on the title's mixer thread.
+LARP_AUDIO_DECODE_THREAD=1
+# In every run of ours here: larp's frame threads run above normal, as the title's own main and submitting threads do.
+LARP_FRAME_THREAD_PRIORITY=1
+# Ported from eyyun's larp PR #1386: the title's second clzero loop is done in one exception, not one a 64-byte line.
+# Intel processors have no clzero.
+LARP_CLZERO_PTR_LOOP=1
+# Ported from larp PR #424 by kirksw: copy-queue recording on a worker of its own, contiguous uploads coalesced.
+# kirksw measured submission preparation at 7.1 to 10.3 ms without the six LARP_OPT_ lines and 1.8 to 2.2 ms with
+# them, on an i7-12700K.
+LARP_OPT_ASYNC_COPY=1
+# Ported from larp PR #424: only the roots that changed are bound again, views cached, a pipeline not set twice.
+LARP_OPT_FAST_BIND=1
+# Ported from larp PR #424: descriptor tables compared and decoded in one read.
+LARP_OPT_FAST_STAND=1
+# Ported from larp PR #424: views mirrored in one read, buffer notes without a lock.
+LARP_OPT_FAST_VIEWS=1
+# Ported from larp PR #424: command allocators reset and released on workers, not on the submitting thread.
+LARP_OPT_ASYNC_RESET=1
+# Ported from larp PR #424: texture events from a pooled arena, freed in paced batches.
+LARP_OPT_TEX_POOL=1
+# Ported: a batch of 16 copies or more that is already in order and apart skips the copy planner's sort.
+LARP_COPY_RUNS_ORDERED=1
+# Ported: the write-watch journal indexes its ranges above 32, so asking ahead is not a walk of the whole list.
+LARP_JOURNAL_INDEX=1
+
+# --- The bus and the memory: uploads over PCIe 3.0 x8 and 16 GB of RAM. ---
+
+# Ported: a range of the card's heaps of 1 MiB or more sends only the 4 KiB pages that changed.
+LARP_HEAP_DEDUP=1
+# This card only. Measured with FSR's half size above: textures one level coarser at every distance.
+LARP_TEXTURE_DETAIL=1
+# This card only: at most 512 MB of unused mips are kept, the most larp allows itself.
+LARP_KEPT_MIPS_MB=512
+# This card only: streamed textures keep within 2500 MB, as larp's notes advise for 8 GB cards.
+--stream-budget=2500
+
+# --- The world's detail and the pipelines ---
+
+# The title's own world detail at half: fewer objects drawn far away. The extreme fork reached about 32 fps in its
+# city with it on larp 1.1.6-amd (i5-12400F, the same card). The title sets it back to 1.0 during each load, so the
+# next line holds it.
+LARP_TITLE_SETTINGS=lod_scale=0.5
+# Ported: keeps the world detail, small-object cull and vehicle detail the last settings apply asked for, after the
+# title's own start-up resets them. After ReVIctory's detail.rs and the extreme fork.
+LARP_LOD_HOLD=1
+# Up to 8 ms a frame waiting for a pipeline the city needs, so a new one does not make a hitch. larp's own option.
+LARP_PIPELINE_WAIT_MS=8
 
 # --- The rest ---
 
@@ -24,5 +80,7 @@ LARP_FRAME_RATE=30
 LARP_FSR_VERSION=3
 # Only larp itself runs: no DLL from a folder of mods is loaded, as on ReVIctory.
 LARP_NO_MODS=1
-# This card only: streamed textures keep within 2500 MB, as larp's notes advise for 8 GB cards. Not measured here yet.
---stream-budget=2500
+# This card only: D3D12's device-removed data (breadcrumbs and page faults), forced on. Measured: a save inside a
+# house lost the device at world entry (0x887A0006) in 3 boots of 3 without it and in none of 2 with it. It costs
+# about 3.6 ms a frame in the city (47.3 against 43.7 ms, one boot each); a crash costs more.
+LARP_D3D12_DRED=1

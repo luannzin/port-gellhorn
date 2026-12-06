@@ -298,3 +298,15 @@ RESEARCH.md and backlog.md as well.
   Xeon is the limit; the card waits for it (the 10 to 17 ms "not yet sent" above). Part of that thread's time may
   be larp's own code it calls (recording, system calls) and faults on title pages not in RAM (1.4 GB of its heaps
   out); a stack profile of that thread decides which (L1d).
+- Two helpers done and merged into `gellhorn-port` (b490ea3, every switch off unless set): `LARP_LOD_HOLD` (keeps
+  the title's LOD scale, small-object cull and vehicle bias at the asked values after its start-up resets them; the
+  reason CP3's `lod_scale` did nothing), and five ports from other larp forks: larp PR #424's six `LARP_OPT_*` CPU
+  cuts (kirksw), `LARP_HEAP_DEDUP` (large fed-heap ranges sent by changed 4 KiB pages), `LARP_COPY_RUNS_ORDERED`,
+  `LARP_JOURNAL_INDEX`, `LARP_CLZERO_PTR_LOOP` (eyyun's PR #1386). Release build and tests pass. The finding of the
+  forks' helper: no setting explains the `extreme` fork's 32 fps; its PC's single core is about twice ours.
+- CP6 (183657), the release preset (`presets\larp-rx7600.txt`: everything above on, FSR at 0.5, textures one level
+  coarser, `lod_scale=0.5` held, `LARP_PIPELINE_WAIT_MS=8`), warm cache, City1: **43.7 ms (22.9 fps)** against
+  51.3 ms (19.5) in CP5; frames over 100 ms 10 against 54, worst 1,760 ms; the card 79 % busy; menu in 46 s, the
+  world 55 s later. The hold put the title's 1.0 back to 0.5 (draws about 7,000 against 8,137); the dedup sends 4 to
+  6 % of the large ranges announced. Pictures right, no crash, no device loss. Still under 0.2.0 standing in City1
+  (24 to 28 fps); the owner asked for the release on larp anyway (2026-12-06 evening).

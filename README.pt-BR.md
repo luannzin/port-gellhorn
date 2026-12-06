@@ -8,7 +8,9 @@
 
 O [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) roda a versão de Xbox Series de Grand Theft Auto VI no Windows,
 com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 9070 XT. Este projeto o faz rodar num PC
-bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10.
+bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
+motor pelo [larp](https://github.com/gamingwithhomie/larp): **21 a 23 quadros por segundo** no mesmo ponto da cidade,
+parado, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado durante o jogo.
 
 > Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
 > arquivos legíveis no disco. Nada aqui descriptografa nada.
@@ -24,15 +26,17 @@ ray tracing de verdade e monta todos os pipelines no menu do jogo.
 
 Como um jogo começa aqui:
 
-1. O `setup.ps1`, ou o Compilar do launcher, clona o larp nesse commit e aplica o `patches\larp-rx7600.patch`, que
-   fica vazio enquanto eu não mudo nada no larp. Ele compila o `larp.exe` e põe do lado o D3D12 Agility SDK 1.621.0 da
+1. O `setup.ps1`, ou o Compilar do launcher, clona o larp nesse commit e aplica o `patches\larp-rx7600.patch`: as
+   minhas correções e as mudanças de outros forks do larp que eu portei, cada uma desligada no larp a não ser que o
+   preset abaixo ligue. Ele compila o `larp.exe` e põe do lado o D3D12 Agility SDK 1.621.0 da
    Microsoft em `D3D12\` e os arquivos do FSR 2.4.0 da AMD em `fsr\`. Cada um desses arquivos precisa ter o seu
    SHA-256 e a assinatura de quem o fez. A compilação também compila os shaders de troca do larp, com o dxc do Windows
    SDK. O launcher pode, em vez disso, baixar o mesmo motor pronto da página de versões, assinado por mim. Nenhum
    arquivo da NVIDIA é baixado nem empacotado.
 2. O launcher abre `larp.exe run game_scarlett_master.exe --execute --console series-s` com os valores do
-   `presets\larp-rx7600.txt`: FSR 3.1 no Qualidade, geração de frames desligada, limite de 30 frames por segundo, sem
-   mods. Os quatro que o menu do larp no jogo (F10) também muda ficam no `settings.ini` do larp, os outros vão como
+   `presets\larp-rx7600.txt`: FSR 3.1 desenhando na metade do tamanho e mostrando 1920x1080, geração de frames
+   desligada, limite de 30 frames por segundo, sem mods, o detalhe do mundo do jogo pela metade e mantido assim, e as
+   chaves do patch, cada linha com o seu motivo. Os quatro que o menu do larp no jogo (F10) também muda ficam no `settings.ini` do larp, os outros vão como
    variáveis de ambiente. Numa RX 7600 ele soma `--stream-budget 2500`, 2.500 MB pra texturas e geometria carregadas
    aos poucos, que é o conselho do próprio larp pra placas de 8 GB.
 3. A primeira vez que abre é lenta: o larp monta os pipelines da placa no menu do jogo e guarda no cache dele. Não tem
@@ -44,12 +48,13 @@ Neste PC, com o larp:
 
 | | |
 |---|---|
-| Compilar com o `setup.ps1` | [a medir] |
-| Primeira vez, até o menu do jogo com os pipelines prontos | [a medir] |
-| Das outras vezes, até o menu do jogo | [a medir] |
-| Primeira sala jogável, frames por segundo desenhados | [a medir] |
-| A cidade, parado | [a medir] |
-| Memória da placa no pico | [a medir] |
+| Primeira vez, até o menu do jogo com os pipelines prontos | 34 a 35 minutos (2.064 e 2.101 s) |
+| Das outras vezes, até o menu do jogo | 34 a 46 segundos |
+| A cidade, parado (o ponto de todo teste City1) | 21,1 quadros por segundo desenhados (47,3 ms no meio), 3 quadros acima de 100 ms em 3 minutos, o pior 0,3 s. 22,9 (43,7 ms) sem os dados de dispositivo removido que a casa abaixo precisa |
+| O mesmo, larp puro com FSR no Qualidade | 18,5 quadros por segundo |
+| O mesmo, antes dos cortes de CPU portados, do envio só das páginas mudadas e do detalhe do mundo mantido | 19,5 quadros por segundo (51,3 ms), 54 quadros acima de 100 ms |
+| O interior de uma casa, com a luz certa | 22,3 quadros por segundo (44,9 ms), 15 quadros acima de 100 ms em 90 segundos. Sem os dados de dispositivo removido, a placa caiu ao entrar nela em 3 de 3 boots |
+| Primeira sala jogável | ainda não medida no larp |
 
 ## O que funciona
 
@@ -83,20 +88,23 @@ De 41 testes entre a noite de 2026-12-04 e 2026-12-05, 5 foram rápidos (31,6 a 
 o lento é o normal, e nenhuma linha do log separa os dois. Como eu testo, o que aprendi e a lista do que falta
 tentar estão em [playbook/](playbook/README.md), em inglês.
 
-**Próximo passo: o motor vai para o canal AMD do [larp](https://github.com/gamingwithhomie/larp)** (decidido em
+**Versão 0.3.0: o motor é o canal AMD do [larp](https://github.com/gamingwithhomie/larp)** (decidido em
 2026-12-06). O larp tem as três coisas que o meu patch no ReVIctory não tem, cada uma semanas de trabalho aqui: a
 memória gráfica do jogo vai pra placa sem páginas vigiadas nem comparação de cópias, ray tracing de verdade (os
-interiores ficam com a luz certa) e todos os pipelines feitos no menu (sem travadas de pipeline jogando). Os fixes
-menores dele, portados um a um, quase não mudaram nada neste PC. Estou levando as configurações deste PC, o launcher
-e as minhas correções pro larp; a versão 0.3.0 sai com ele quando rodar aqui e passar a 0.2.0. A 0.2.0 fica
-como está até lá.
+interiores ficam com a luz certa) e todos os pipelines feitos no menu (sem travadas de pipeline jogando). Por cima
+dele vão as configurações deste PC, o launcher, as minhas correções (o alocador de faixas, a contagem de travadas,
+os perfis de save, três pra este Xeon) e mudanças de outros forks do larp: os cortes de CPU do pull request #424 do
+larp, feitos pelo kirksw, o detalhe do mundo do jogo mantido pela metade e a memória do jogo enviada à placa só nas
+páginas de 4 KiB que mudaram.
 
-Onde o larp está neste PC (2026-12-06, o mesmo ponto da cidade, parado): 19,3 quadros por segundo (51,6 a 51,9 ms),
-contra 24 a 28 na 0.2.0, com os interiores iluminados certo. Medindo o trabalho da placa pelo que rodou: ela desenha
-uns 20 ms por quadro e espera o resto, 10 a 17 ms pelo processador mandar o próximo trabalho e uns 7 a 11 ms por
-envios da memória do jogo pelo PCIe 3.0 x8. Por isso resolução menor, texturas mais grossas e as configurações do
-próprio jogo deram no máximo 1,7 ms. O trabalho agora é o lado do processador, o volume desses envios e a versão AMD
-mais nova do larp (1.1.12), que devolve memória mais cedo num PC de 16 GB como este.
+Onde está neste PC (2026-12-06, o mesmo ponto da cidade, parado): 21,1 a 22,9 quadros por segundo (47,3 e 43,7 ms), contra 19,5
+antes dessas últimas mudanças, 18,5 do larp puro e 24 a 28 do motor da versão 0.2.0. Então, parado na cidade, ainda
+é um pouco mais lento que a 0.2.0, com os interiores iluminados certo e 10 quadros acima de 100 ms em 3 minutos,
+contra 54 antes dessas mudanças. O que segura o quadro é a thread principal do próprio jogo neste Xeon de núcleo
+lento (74 a 92 % de um núcleo); a placa faz uns 20 ms de trabalho por quadro e espera por ela. Um save dentro de
+uma casa derrubava a placa ao entrar no mundo em 3 de 3 boots, o tipo de remoção de dispositivo AMD da issue #430 do
+larp. Com os dados de dispositivo removido do D3D12 forçados, passou em 2 de 2, então o preset liga isso
+(`LARP_D3D12_DRED=1`), a uns 3,6 ms por quadro: 21,1 quadros por segundo na cidade com ele, 22,9 sem.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 
