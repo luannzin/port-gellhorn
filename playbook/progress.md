@@ -51,4 +51,10 @@ RESEARCH.md and backlog.md as well.
   the engine used the launcher's data folder, where `City1` does not exist. Stopped, the empty `save-profiles`
   folder the run made there removed, up5's `victory.toml` (`updata`, `up5cache`) copied into `wt-clean` and
   `wt-kbm`. Rule: every worktree that runs the game gets that file first, and the first log line with
-  `saves=` must point at `C:\vt-pr\updata`. R4 started again.
+  `saves=` must point at `C:\vt-pr\updata`. R4 started again; its first run (031002) reads `updata\...\City1`.
+- B54 built on branch `kbm` (4190bd2, 59678d7, 20e3e97; not merged): key caps in the title's prompts
+  (`VICTORY_PROMPTS=keyboard`, from upstream), click to capture the mouse, raw mouse counts, the wheel as short
+  d-pad presses in menus, W and S as gas and brake in the driver's seat (`title_seat.rs` from larp and Darner,
+  GPL-3.0 like ours). All off by default and only with `VICTORY_KBM_GTA=1`. Compiles; 14 + 2 + 38 unit tests
+  pass; diag build made. Not done: the 1:1 mouse camera (needs a per-frame hook on the camera thread). Next: a
+  review, then the owner's five-minute play after R4, then the launcher row.
