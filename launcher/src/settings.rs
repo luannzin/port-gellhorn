@@ -195,9 +195,6 @@ pub fn variables(own: &str, overlay: &str, measured_card: bool, threads: usize) 
     if get(own, "keyboard_mouse") != Some("0") {
         put("VICTORY_KBM_GTA", "1");
     }
-    if get(own, "quality") == Some("console") {
-        out.remove("VICTORY_TITLE_QUALITY");
-    }
     // Its larger picture needs that room. Measured: 1.1 frames a second with it, 10.2 to 11.1 without.
     if console(own) == "series-x" {
         out.remove("VICTORY_CARD_WINDOWS_MB");
@@ -266,10 +263,12 @@ pub mod tests {
         let here = variables("", "", true, 28);
         assert_eq!((here["VICTORY_THIN_THREADS"].as_str(), here["VICTORY_INPLACE"].as_str()), ("20", "2"));
         assert_eq!(here["VICTORY_KBM_GTA"], "1");
+        // The game keeps the console's own levels: nothing asks it for others, not even an old file's "lower".
+        assert!(!variables("quality=lower\n", "", true, 28).contains_key("VICTORY_TITLE_QUALITY"));
         let there = variables("keyboard_mouse=0\nfull_screen=1\nquality=console\n", "", false, 12);
         assert_eq!(there["VICTORY_THIN_THREADS"], "8");
         assert_eq!(there["VICTORY_BORDERLESS"], "1");
-        for name in ["VICTORY_INPLACE", "VICTORY_POOL_SMALL", "VICTORY_KBM_GTA", "VICTORY_TITLE_QUALITY"] {
+        for name in ["VICTORY_INPLACE", "VICTORY_CARD_ROOM_FOR_WINDOWS", "VICTORY_KBM_GTA", "VICTORY_TITLE_QUALITY"] {
             assert!(!there.contains_key(name), "{name}");
         }
         assert!(here.contains_key("VICTORY_CARD_WINDOWS_MB"));
@@ -314,12 +313,12 @@ pub mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        // (The folder of AMD's files is a place on this PC and not a setting.)
+        // (The folder of AMD's files, and whether the card is NVIDIA's, are facts of this PC and not settings.)
         let set: BTreeMap<&str, &str> = text
             .lines()
             .filter(|l| l.starts_with("VICTORY_"))
             .filter_map(|l| l.trim_end().split_once('='))
-            .filter(|(k, _)| *k != "VICTORY_FIDELITYFX_DIR")
+            .filter(|(k, _)| !["VICTORY_FIDELITYFX_DIR", "VICTORY_NVIDIA"].contains(k))
             .collect();
         let ours: BTreeMap<&str, &str> = preset().into_iter().map(|v| (v.name, v.value)).collect();
         assert!(!set.is_empty(), "the script printed nothing: {text}{}", String::from_utf8_lossy(&out.stderr));

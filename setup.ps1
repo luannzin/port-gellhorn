@@ -8,7 +8,7 @@ param(
 )
 $root = $PSScriptRoot
 $base = Join-Path $root 'base'
-$commit = '925ac0a32f6a05c31373a2843bc555f57afba4f7'
+$commit = '44406e7aafc7b2185bd691c17f81d053223223b9'
 $patch = Join-Path $root 'patches\rx7600.patch'
 $agility = '1.621.0'
 
@@ -18,6 +18,9 @@ if (-not (Test-Path (Join-Path $base '.git'))) {
     git -C $base checkout --quiet $commit
     if ($LASTEXITCODE -ne 0) { Write-Host "Commit $commit is not in the clone."; exit 1 }
 }
+
+# NVIDIA's Streamline files of that commit stay out of this build; the patch leaves their deletion to here.
+Remove-Item -Recurse -Force (Join-Path $base 'bin\streamline') -ErrorAction SilentlyContinue
 
 # Applied already when it comes off cleanly in reverse.
 git -C $base apply --reverse --check $patch 2>$null

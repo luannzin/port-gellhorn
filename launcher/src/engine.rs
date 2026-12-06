@@ -22,7 +22,7 @@ const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION")
 
 const REPOSITORY: &str = "https://github.com/ReTerryDavis/ReVIctory";
 /// Git names a commit after what is in it, so this is also the check of the source.
-pub const COMMIT: &str = "925ac0a32f6a05c31373a2843bc555f57afba4f7";
+pub const COMMIT: &str = "44406e7aafc7b2185bd691c17f81d053223223b9";
 const PATCH: &str = include_str!("../../patches/rx7600.patch");
 
 const AGILITY: &str = "1.621.0";
@@ -75,8 +75,12 @@ pub fn said(dirs: &Dirs, key: &str) -> String {
     get(&text, key).unwrap_or_default().to_owned()
 }
 
+/// An engine before the one in use that this launcher can play with: one of its own recipe. One of an older launcher
+/// would only bring the Engine step back.
 pub fn has_previous(dirs: &Dirs) -> bool {
-    dirs.engine().join("previous").join("victory.exe").is_file()
+    let previous = dirs.engine().join("previous");
+    previous.join("victory.exe").is_file()
+        && fs::read_to_string(previous.join("engine.txt")).is_ok_and(|text| text.starts_with(&recipe()))
 }
 
 /// A program the build needs.
@@ -273,6 +277,8 @@ fn source(dirs: &Dirs, git: &Path, copy: Option<&Path>, job: &Job) -> Result<(),
         return Err(tf("The source is {} and not {}.", &[&head, COMMIT]));
     }
     job.title("Apply the patch");
+    // NVIDIA's Streamline files of that commit stay out of this build; the patch leaves their deletion to here.
+    remove(&here.join(r"bin\streamline"))?;
     let file = dirs.own().join("rx7600.patch");
     settings::write(&file, &patch()).map_err(io(&file))?;
     job.run_shown(git(&["apply", "--whitespace=nowarn", &file.to_string_lossy()]), &log)?;
@@ -491,11 +497,12 @@ mod tests {
         assert!(install(&dirs).is_err());
         assert_eq!(status(&dirs), Status::Ready);
 
-        // A newer one does, and the old one can come back.
+        // A newer one does, and the old one can come back, but only one of this launcher is offered.
         compile(&dirs, &program, &job).unwrap();
         install(&dirs).unwrap();
-        fs::write(dirs.engine().join(r"previous\engine.txt"), "commit=old\n").unwrap();
         assert!(has_previous(&dirs));
+        fs::write(dirs.engine().join(r"previous\engine.txt"), "commit=old\n").unwrap();
+        assert!(!has_previous(&dirs));
         go_back(&dirs).unwrap();
         assert_eq!(status(&dirs), Status::Older);
         go_back(&dirs).unwrap();
