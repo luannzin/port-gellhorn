@@ -56,5 +56,16 @@ RESEARCH.md and backlog.md as well.
   (`VICTORY_PROMPTS=keyboard`, from upstream), click to capture the mouse, raw mouse counts, the wheel as short
   d-pad presses in menus, W and S as gas and brake in the driver's seat (`title_seat.rs` from larp and Darner,
   GPL-3.0 like ours). All off by default and only with `VICTORY_KBM_GTA=1`. Compiles; 14 + 2 + 38 unit tests
-  pass; diag build made. Not done: the 1:1 mouse camera (needs a per-frame hook on the camera thread). Next: a
-  review, then the owner's five-minute play after R4, then the launcher row.
+  pass; diag build made. Not done: the 1:1 mouse camera (needs a per-frame hook on the camera thread).
+- B54 reviewed (nothing blocking; with every switch off the same as 18fcf43) and its seven findings fixed on `kbm`
+  (e14e600 to c0048a4): raw mouse counts on a window of their own thread at the poll's 125 Hz instead of once a
+  frame on the title's thread; the cursor until the first relative report (Remote Desktop, tablets); no capture
+  by a click in the pause menu; a released poll and 70 ms between wheel presses; the prompts need
+  `VICTORY_KBM_GTA`; the seat reader skips guard pages and changes only after two equal reads; click, raw and
+  wheel folded into `VICTORY_KBM_MOUSE=1`. 20 + 38 tests pass; diag build made. Next: the owner's five-minute
+  play after R4, then the launcher row.
+- The 0.2.0 engine's unit tests on the release tree: 700 graphics, 320 shader translator, 44 texture formats, 257
+  system calls, none failed. The card's tests need the D3D12 runtime beside the test programs
+  (`<target>\debug\D3D12`); without it 46 fail with "no SM 6.6 device".
+- R4, release 0.2.0 in the city: plain 39.7 and 38.8 ms (25.2 and 25.8 fps), the card 95 to 96 % busy; diagnostics
+  41.3 ms, 88 %. About 5,500 draws a frame in these boots.
