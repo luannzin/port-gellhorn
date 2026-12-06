@@ -1,0 +1,390 @@
+diff --git a/crates/victory-gpu/src/indirect.rs b/crates/victory-gpu/src/indirect.rs
+index 844f2fa..daa0b84 100644
+--- a/crates/victory-gpu/src/indirect.rs
++++ b/crates/victory-gpu/src/indirect.rs
+@@ -603,13 +603,13 @@ fn record_clamp_as(
+     true
+ }
+ 
+-/// The batched clamp's pipeline ([`batch`]), of this run's shape
+-/// ([`batch::Shape::current`]).
+-fn batch_clamp() -> Option<&'static Clamp> {
+-    static CLAMP: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+-    CLAMP
++/// The batched clamp's pipeline ([`batch`]) of `shape`, this run's
++/// ([`batch::Shape::current`]), near or not ([`batch::near`]).
++fn batch_clamp(shape: batch::Shape) -> Option<&'static Clamp> {
++    static CLAMP: [std::sync::OnceLock<Option<Clamp>>; 2] = [const { std::sync::OnceLock::new() }; 2];
++    CLAMP[usize::from(shape.near)]
+         .get_or_init(|| {
+-            let source = batch::Shape::current().source();
++            let source = shape.source();
+             let made = host().ok_or_else(windows::core::Error::empty).and_then(|h| make_from(&h.device, &source));
+             match made {
+                 Ok(c) => Some(c),
+@@ -633,8 +633,8 @@ pub(crate) fn open_batch(
+     source: (u64, &ID3D12Resource),
+     recent: &[(u64, ID3D12Resource)],
+ ) -> Option<(batch::Table, ID3D12Resource)> {
+-    let c = batch_clamp()?;
+-    let shape = batch::Shape::current();
++    let shape = batch::Shape { near: batch::near(), ..batch::Shape::current() };
++    let c = batch_clamp(shape)?;
+     let budget = list.budget()?;
+     let (jobs, at) = list.scratch(shape.table())?;
+     let (dst, base, before) = list.batch_place(shape.jobs)?;
+@@ -3457,13 +3457,14 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
+     }
+ 
+     /// The shapes a batch pass can have ([`batch::Shape`]).
+-    fn shapes() -> [batch::Shape; 4] {
++    fn shapes() -> [batch::Shape; 5] {
+         use batch::{JOBS, MOST_SOURCES, SOURCES, Shape, WIDE_JOBS};
+         [
+             Shape::OLD,
+-            Shape { jobs: JOBS, sources: SOURCES, scan: true },
+-            Shape { jobs: WIDE_JOBS, sources: MOST_SOURCES, scan: false },
+-            Shape { jobs: WIDE_JOBS, sources: MOST_SOURCES, scan: true },
++            Shape { jobs: JOBS, sources: SOURCES, scan: true, near: false },
++            Shape { jobs: WIDE_JOBS, sources: MOST_SOURCES, scan: false, near: false },
++            Shape { jobs: WIDE_JOBS, sources: MOST_SOURCES, scan: true, near: false },
++            Shape { jobs: WIDE_JOBS, sources: MOST_SOURCES, scan: true, near: true },
+         ]
+     }
+ 
+@@ -3473,12 +3474,19 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
+     /// run empty, the budget ends full, and what it notes is what the
+     /// records say (refused, the largest cost); records of no cost still
+     /// run. Then a pass with room for all of them leaves the rest charged.
++    /// The same of a pass that reads the far jobs after the count.
+     #[test]
+     fn warp_batch_scan_charges_in_lane_order() {
+         let Some(mut warp) = WarpHarness::new() else {
+             return;
+         };
+-        let shape = batch::Shape { jobs: batch::WIDE_JOBS, sources: batch::MOST_SOURCES, scan: true };
++        for near in [false, true] {
++            scan_charges_in_lane_order(&mut warp, near);
++        }
++    }
++
++    fn scan_charges_in_lane_order(warp: &mut WarpHarness, near: bool) {
++        let shape = batch::Shape { jobs: batch::WIDE_JOBS, sources: batch::MOST_SOURCES, scan: true, near };
+         let pass = make_from(&warp.device, &shape.source()).expect("the scanning clamp must compile on WARP");
+         const BUDGET: u32 = 1 << 27;
+         const RECORDS: usize = 600;
+diff --git a/crates/victory-gpu/src/indirect/batch.rs b/crates/victory-gpu/src/indirect/batch.rs
+index 8b2b470..2b83c1b 100644
+--- a/crates/victory-gpu/src/indirect/batch.rs
++++ b/crates/victory-gpu/src/indirect/batch.rs
+@@ -32,6 +32,9 @@
+ //!   between them: in capture-2 24 of the 218 passes followed a full table
+ //!   and 7 a fifth source. Replayed without the 30 passes it saves
+ //!   (`--join-clamps`): 0.8 ms.
++//!
++//! A third, `VICTORY_CLAMP_NEAR=1`, changes what a scanning pass reads of its
++//! table ([`near`]).
+ 
+ use windows::Win32::Graphics::Direct3D12::*;
+ 
+@@ -68,11 +71,14 @@ pub(crate) struct Shape {
+     pub(crate) sources: usize,
+     /// One group, with a prefix sum ([`SCAN_BODY`]); else groups of 64.
+     pub(crate) scan: bool,
++    /// A scanning pass reads the first [`NEAR`] jobs with the count, and the
++    /// others only once the count says they are there ([`near`]).
++    pub(crate) near: bool,
+ }
+ 
+ impl Shape {
+     /// The shape lists were recorded with before the switches.
+-    pub(crate) const OLD: Shape = Shape { jobs: JOBS, sources: SOURCES, scan: false };
++    pub(crate) const OLD: Shape = Shape { jobs: JOBS, sources: SOURCES, scan: false, near: false };
+ 
+     /// The shape this run's passes have (`VICTORY_CLAMP_SCAN`,
+     /// `VICTORY_INDIRECT_BATCH_WIDE`).
+@@ -86,6 +92,7 @@ impl Shape {
+                 jobs: if wide { WIDE_JOBS } else { JOBS },
+                 sources: if wide { MOST_SOURCES } else { SOURCES },
+                 scan,
++                near: false,
+             };
+             if shape != Shape::OLD {
+                 tracing::info!(
+@@ -114,6 +121,9 @@ impl Shape {
+         let n = self.sources;
+         let srvs: Vec<String> = (0..=n).map(|i| format!("SRV(t{i})")).collect();
+         let mut s = format!("#define RS \"{}, UAV(u0), UAV(u1)\"\n#define JOBS {}u\n", srvs.join(", "), self.jobs);
++        if self.near {
++            s += &format!("#define NEAR {NEAR}u\n");
++        }
+         for i in 0..n {
+             s += &format!("ByteAddressBuffer src{i} : register(t{i});\n");
+         }
+@@ -313,7 +323,21 @@ void main(uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
+     // beside them. One group charges: lists recorded for passes of groups
+     // of 64 dispatch more, which do nothing.
+     uint count = jobs.Load(0);
++#ifdef NEAR
++    // Two tests, not one of both: the near lanes do not wait for the count.
++    uint4 job = uint4(0, 0, 0, 0);
++    [branch]
++    if (gi < NEAR) {
++        job = jobs.Load4(16 + gi * 16);
++    } else {
++        [branch]
++        if (gi < count) {
++            job = jobs.Load4(16 + gi * 16);
++        }
++    }
++#else
+     uint4 job = jobs.Load4(16 + gi * 16);
++#endif
+     uint4 noted = uint4(0, 0, 0, 0);
+     uint biggest_noted = 0;
+     if (gi == 0) {
+@@ -495,6 +519,25 @@ impl Table {
+     }
+ }
+ 
++/// The jobs a near pass reads without knowing the count: a wave or two of
++/// threads, 1 KiB.
++const NEAR: u32 = 64;
++
++/// Whether the passes read their tables near first (`VICTORY_CLAMP_NEAR=1`,
++/// for passes of one group, `VICTORY_CLAMP_SCAN`). A scanning pass reads its
++/// whole table whatever the count, 16 KiB of upload memory across the bus for
++/// a wide one; of 145 passes of a captured frame 109 served four executions
++/// or fewer and 18 more than 64. Passes with more jobs than that wait once
++/// more, for the count.
++pub(crate) fn near() -> bool {
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = crate::ab::pick("VICTORY_CLAMP_NEAR") {
++        return on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_CLAMP_NEAR").is_some_and(|v| v == "1"))
++}
++
+ /// Whether the wait before a batch and its scratch buffer's move go with the
+ /// barriers held for the list's next use (`VICTORY_JOIN_CLAMP_BARRIERS=1`,
+ /// with `VICTORY_JOIN_BARRIERS=1`): one call with the title's barriers
+diff --git a/crates/victory-gpu/src/replay/play.rs b/crates/victory-gpu/src/replay/play.rs
+index d7660d6..5c96180 100644
+--- a/crates/victory-gpu/src/replay/play.rs
++++ b/crates/victory-gpu/src/replay/play.rs
+@@ -2786,7 +2786,7 @@ impl Player {
+             report.notes.push(format!("--merge-clamp-barriers joined {clamp_merged} barrier calls of clamps to the call before"));
+         }
+         if o.clamp_scan {
+-            let shape = crate::indirect::batch::Shape { scan: true, ..crate::indirect::batch::Shape::OLD };
++            let shape = crate::indirect::batch::Shape { scan: true, near: crate::indirect::batch::near(), ..crate::indirect::batch::Shape::OLD };
+             match crate::indirect::batch_shaped_for(&self.device, shape) {
+                 Ok((root, pso)) => {
+                     self.roots.insert(edit::SCAN_CLAMP, root);
+diff --git a/crates/victory-gpu/src/shader_cache.rs b/crates/victory-gpu/src/shader_cache.rs
+index 784c4ba..97d86c2 100644
+--- a/crates/victory-gpu/src/shader_cache.rs
++++ b/crates/victory-gpu/src/shader_cache.rs
+@@ -162,6 +162,14 @@ fn build() -> [u8; 32] {
+         if victory_shader::emit::kill_continue() {
+             bytes.extend_from_slice(b"VICTORY_KILL_CONTINUE=1");
+         }
++        // Mesh maxima at the lanes (`VICTORY_MESH_LANES`), likewise.
++        if victory_shader::emit::mesh_lanes() {
++            bytes.extend_from_slice(b"VICTORY_MESH_LANES=1");
++        }
++        // Root constants from the first dword read (`VICTORY_USER_TRIM`), likewise.
++        if victory_shader::emit::user_trim() {
++            bytes.extend_from_slice(b"VICTORY_USER_TRIM=1");
++        }
+         // What ray node tests answer (`VICTORY_BVH_MISS`), likewise.
+         if let Some(form) = victory_shader::emit::bvh_miss() {
+             bytes.extend_from_slice(b"VICTORY_BVH_MISS=");
+diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
+index e0128b3..f1b9634 100644
+--- a/crates/victory-shader/src/emit/lower.rs
++++ b/crates/victory-shader/src/emit/lower.rs
+@@ -3632,13 +3632,21 @@ impl<'a> Lower<'a> {
+     /// all sit at 16 and above. (The host's root signature has 64 dwords:
+     /// a builder stage with constants up to index 45, eight root views,
+     /// their biases and the memory directory would not fit with 16 dwords
+-    /// nothing reads in front.)
++    /// nothing reads in front.) With `super::user_trim` the row of the first
++    /// dword the program reads before it writes that register.
+     fn user_first(&self) -> u32 {
+         if crate::spill::is_spilled(self.x.native) {
+-            16
+-        } else {
+-            0
++            return 16;
++        }
++        if !super::user_trim() {
++            return 0;
+         }
++        // Every dword [`Self::user`] is asked for is one of `params`.
++        let first = self.params.values().filter_map(|&(param, dword)| {
++            let rp = self.x.native.layout[param];
++            matches!(rp.root, RootType::Constants | RootType::Table).then_some(u32::from(rp.user_data) + dword)
++        });
++        first.min().unwrap_or(0) & !3
+     }
+ 
+     /// A user-data dword no register of the console's holds: one the host
+@@ -5922,13 +5930,13 @@ impl<'a> Lower<'a> {
+         // D3D12 caps the outputs of the declared maxima at 32 KiB. Lane n
+         // writes only vertex n and primitive n, so maxima past the lanes are
+         // never reached: they come down to the lane count when the outputs
+-        // do not fit.
++        // do not fit (always, if `super::mesh_lanes` says so).
+         use super::container::{MESH_OUTPUT_LIMIT, mesh_output_bytes};
+         let (outputs, prims) = (&self.s.outputs, &self.s.prims);
+         let fits = |m: super::shader::Mesh| {
+             mesh_output_bytes(outputs, prims, m.max_vertices, m.max_primitives) <= MESH_OUTPUT_LIMIT
+         };
+-        if !fits(mesh) {
++        if super::mesh_lanes() || !fits(mesh) {
+             mesh.max_vertices = mesh.max_vertices.min(threads);
+             mesh.max_primitives = mesh.max_primitives.min(threads);
+             // Still too much at 128 vertices (the ped and spatter programs'
+@@ -12290,6 +12298,43 @@ mod tests {
+         .map(|_| ())
+     }
+ 
++    /// [`super::super::user_trim`]: a program that reads a table at user-data
++    /// index 6, behind three root descriptors, finds it at dword 2 of the
++    /// root constants (they start at a row of four), and at 6 without.
++    #[test]
++    fn root_constants_start_at_the_row_of_the_first_dword_read() {
++        let words = [
++            0xBE87_0380, // s_mov_b32 s7, 0
++            0xF408_0203, // s_load_dwordx4 s[8:11], s[6:7], 0
++            0xFA00_0000,
++            0x7E00_0280, // v_mov_b32 v0, 0
++            0xE070_0000, // buffer_store_dword v0, off, s[8:11], 0
++            0x8002_0000,
++            S_ENDPGM,
++        ];
++        let table_at = |on| {
++            let views = (0..3).map(|n| root(RootType::Descriptor, 2 * n, n));
++            let layout = views.chain([root(RootType::Table, 6, 3)]).collect();
++            let buffer = UsedResource {
++                kind: ResourceType::Uav,
++                root: RootType::Table,
++                table_offset_dwords: 0,
++                lower_bound: 0,
++                stride: 0,
++                dwords: 4,
++                user_data: 6,
++                slot: 3,
++            };
++            super::super::TEST_USER_TRIM.set(Some(on));
++            let l = lower_with(&words, layout, vec![buffer]);
++            super::super::TEST_USER_TRIM.set(None);
++            let read = l.unwrap().user_data;
++            read.iter().find(|u| u.root == RootType::Table && u.slot == 3).map(|u| u.index)
++        };
++        assert_eq!(table_at(false), Some(6));
++        assert_eq!(table_at(true), Some(2));
++    }
++
+     #[test]
+     fn the_24_bit_multiplies_lower_both_halves() {
+         // VOP2 `op v0, v1, v2`: v_mul_i32_i24 and v_mul_u32_u24 (the low
+diff --git a/crates/victory-shader/src/emit/mod.rs b/crates/victory-shader/src/emit/mod.rs
+index a2918c6..3ce00de 100644
+--- a/crates/victory-shader/src/emit/mod.rs
++++ b/crates/victory-shader/src/emit/mod.rs
+@@ -172,6 +172,46 @@ std::thread_local! {
+     pub(crate) static TEST_KILL_CONTINUE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+ }
+ 
++/// Whether every mesh program declares (and culls first) at most one vertex and one primitive per
++/// lane (`VICTORY_MESH_LANES=1`; off unless set), which without it only those do whose outputs pass
++/// the host's 32 KiB. Lane n writes vertex n and primitive n alone, so what a program declares past
++/// its lanes is only ever an unused vertex or a culled primitive. Part of the translation: the
++/// shader cache keys on it.
++pub fn mesh_lanes() -> bool {
++    #[cfg(test)]
++    if let Some(on) = TEST_MESH_LANES.get() {
++        return on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_MESH_LANES").is_some_and(|v| v == "1"))
++}
++
++#[cfg(test)]
++std::thread_local! {
++    /// A test's choice for [`mesh_lanes`], for its thread only.
++    pub(crate) static TEST_MESH_LANES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
++}
++
++/// Whether a program's root constants start at the first user-data dword it reads, not at dword 0
++/// (`VICTORY_USER_TRIM=1`; off unless set). The constants carry zeros for the dwords in front that
++/// no code reads as constants (root descriptors are bound as root views): in a captured frame eight
++/// in each of the 6,126 graphics calls, most of them of 16 dwords, and four in 3,372 of the 3,411
++/// compute ones. Part of the translation: the shader cache keys on it.
++pub fn user_trim() -> bool {
++    #[cfg(test)]
++    if let Some(on) = TEST_USER_TRIM.get() {
++        return on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_USER_TRIM").is_some_and(|v| v == "1"))
++}
++
++#[cfg(test)]
++std::thread_local! {
++    /// A test's choice for [`user_trim`], for its thread only.
++    pub(crate) static TEST_USER_TRIM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
++}
++
+ /// The iteration count after which a translated loop is left, per lane and
+ /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
+ ///
+@@ -2217,6 +2257,11 @@ mod tests {
+ 
+     /// The triangle with its far corners at `reach` - 1.
+     fn triangle_mesh_to(prim: u32, reach: f32) -> Result<HostShader, ShaderError> {
++        triangle_mesh_of(prim, reach, 32)
++    }
++
++    /// The same, of a program that declares `maxima` vertices and primitives.
++    fn triangle_mesh_of(prim: u32, reach: f32, maxima: u32) -> Result<HostShader, ShaderError> {
+         // (the second corner's y comes out as 2 x its lane bit: half of it)
+         let [x, y] = [reach.to_bits(), (reach / 2.0).to_bits()];
+         let words = [
+@@ -2252,8 +2297,8 @@ mod tests {
+                 outputs: vec![],
+                 clip_cntl: 0,
+                 threads: 32,
+-                max_vertices: 32,
+-                max_primitives: 32,
++                max_vertices: maxima,
++                max_primitives: maxima,
+                 topology: 2,
+                 lds_bytes: 0,
+             }),
+@@ -2308,6 +2353,22 @@ mod tests {
+         }
+     }
+ 
++    /// [`mesh_lanes`]: a program of 32 lanes that declares 64 vertices and
++    /// primitives becomes the one that declares 32, and one that declares 32
++    /// stays as it was.
++    #[test]
++    fn mesh_maxima_come_down_to_the_lanes() {
++        let made = |on, maxima| {
++            TEST_MESH_LANES.set(Some(on));
++            let ms = triangle_mesh_of(TRIANGLE, 4.0, maxima);
++            TEST_MESH_LANES.set(None);
++            ms.expect("the program translates").dxil
++        };
++        assert_ne!(made(false, 64), made(false, 32));
++        assert_eq!(made(true, 64), made(false, 32));
++        assert_eq!(made(true, 32), made(false, 32));
++    }
++
+     /// A triangle mesh program on the host GPU and on WARP (where they have
+     /// mesh shaders): triangle (0, 1, 2) covers the target with its corners'
+     /// edge flags set as without them; with the culling bit, nothing is lit.

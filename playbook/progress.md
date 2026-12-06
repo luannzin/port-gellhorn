@@ -184,3 +184,117 @@ RESEARCH.md and backlog.md as well.
   lab recordings in `C:\victory-captures` (21.7 GB).
 - `smooth1` rebuilt with the sweep; the smoothness runs started in the city at the 33.3 ms cap: `sm-even`, `sm-sweep`,
   `sm-pw1`, `sm-hot`, `sm-cap50`, `sm-pw2`, `sm-cold`.
+- **Owner's decision: the engine moves to larp-amd** (plan.md, "The engine moves to larp-amd"). The smoothness and
+  interior runs on the ReVIctory engine stopped before they ran (the house's `house-alpha1` and `house-hot` had
+  finished, `house-ab-amb` ran, not scored). Three helpers started: larp built and booted on this PC (L1), our own
+  engine work ported onto larp (L2), the launcher and setup on larp (L3). Base: gamingwithhomie/larp
+  `origin/amd-test` at 2a5bc74, 226 commits ahead of iceboerg00/larp-amd's fork base.
+- L1 under way: larp built from source on this PC; its first boot started at 13:53 (larp makes every pipeline at the
+  menu on a first run).
+- L2 done (helper, `C:\vt-pr\larp-ours`, branch `gellhorn-port`, release build and 61 + 105 + 35 targeted tests
+  pass, not run in the game). larp already has, by its own names: larp #103's guard, key prompts
+  (`LARP_PROMPTS=keys`), mouse capture and raw mouse, keyboard driving (`LARP_KEYBOARD_DRIVING`), the Series S with
+  1920x1080 pinned, data and cache folders (`LARP_DATA_DIR`, `LARP_CACHE_DIR`), the save read that ignores a failed
+  delete. Moot on larp: ReVIctory's memory-path switches, the stand-in light. Ported, one commit each: the range
+  allocator fix (xmem #466, ReVIctory #153; on by default, `LARP_RANGE_ALLOCATOR_FIX=0` off; 6ff41ff), the hitch
+  counts on larp's 5 s present line (fefa914), and `LARP_SAVE_PROFILE` so the launcher's save profiles carry over
+  (a bad name stops the start instead of writing into the main saves; 22f1d1c). Left for after the first numbers:
+  the SSE4a replacement (count larp's emulated instructions first), sound decoding off the mixer thread, thread
+  priorities, the uniform-branch translator change. Risks named for 8 GB: larp's 2,500 MB stream budget against
+  the 2 GB pool that froze our prologue; `LARP_KEPT_MIPS_MB` growing (larp #889), 512 suggested.
+- A fourth helper started on larp-ours: the CPU items of this Xeon that larp lacks, each behind a switch, off until
+  a run shows it: SSE4a instructions patched at their first fault (larp emulates them every pass on Intel), sound
+  decoding off the mixer thread, the frame threads' priority.
+- L3 done (helper, `C:\vt-pr\wt-pg-larp`, branch `larp-base`: 4cbf76b, cecf2ba, 0a316ad, b8071eb; not merged, it waits
+  for 0.3.0). `setup.ps1` and the launcher's Build clone larp at 2a5bc74 and apply `patches\larp-rx7600.patch` when
+  it is not empty; beside `larp.exe` go the Agility SDK 1.621.0 (nuget.org, hash and Microsoft's signature) and FSR
+  2.4.0 (hash and AMD's signature). Nothing of NVIDIA's is fetched or packed: `package.ps1` stops at an NVIDIA file
+  name, every packed DLL must carry AMD's signature, the launcher refuses a package that lists an NVIDIA path. Four
+  steps instead of six (no shader or warm-up steps: larp makes its pipelines at the menu). Every choice kept, now
+  setting larp's values (`settings.ini` upscaler, frame generation and rate shared with larp's F10 menu;
+  `--stream-budget 2500` on an RX 7600; `LARP_DISPLAY_MODE`, `LARP_RESOLUTION=1920x1080` on the Series S,
+  `LARP_SKIP_INTRO`, `LARP_CONTROLS=mnk` and `LARP_KEYBOARD_DRIVING`, `LARP_*_DIR`, `LARP_NO_MODS`). On the first
+  play the launcher copies ReVIctory's `saves` and `storage` into larp's data folder once, if larp has none; nothing
+  moved or deleted. 37 tests (the crash-choice test restated for larp, the preset test against larp's source),
+  clippy and fmt pass. README sections drafted with the numbers left to measure. Open: the boot's numbers, the
+  launcher's pictures, the old `presets\rx7600.txt` and `patches\rx7600.patch` (removed at 0.3.0; git keeps them).
+- The CPU items on larp done (helper, `gellhorn-port`, release build and tests pass, not run in the game), each off
+  by default: `LARP_SSE4A_PATCH=1` (7e0e887; `extrq`/`insertq` with immediates replaced by plain code at their first
+  fault; on up6 one `insertq` faulted 450 to 2,300 times a second before, none after), `LARP_AUDIO_DECODE_THREAD=1`
+  (55a647a; decoding on four threads of ours in command order; on up6 the sound kept 92 to 100 % of real time
+  against 68 to 100 % without), `LARP_FRAME_THREAD_PRIORITY=1` (7a861b7; larp's relay and frame threads above
+  normal, priority only). The first two go on in our preset once one larp run shows their log lines and no crash.
+- L1 done (helper, `C:\vt-pr\larp-amd`, branch `gellhorn`; audit of the source passed, release and diagnostics
+  builds, four City1 boots with the players' settings, logs and pictures in `C:\vt-pr\larp-run`). Plain larp on this
+  PC, boot 4 with a warm cache: middle frame 50.8 ms (19.7 fps), 18.5 fps standing; worst frame 2,316 ms; 1,835 of
+  3,602 frames over 50 ms, 27 over 100 ms; the card 79 to 82 % busy; private memory 16.3 GB on this 16 GB PC (one
+  8 s stall at 16.5 GB, so likely paging). Pictures right, interiors lit (`pics\20261206-151322`), a dark strip about
+  16 px wide on the right edge. The first start held the menu 2,101 s for 60,619 pipelines on 4 workers (larp picks 4
+  for 15 GiB of RAM), then about 25 min of world pipelines; a warm start holds it 34 s. Mesh pipelines are still made
+  in play on a warm cache (12 waits of 0.25 to 2.7 s; "created from its blob" then "made (no blob)"). Boot 2 lost the
+  device at world entry (0x887A0005 then 0x887A0006, exit -2005270523) while mesh pipelines were being made. So larp
+  is slower here than our 0.2.0 (24 to 28 fps standing, other evening). Added to larp by L1: the `h` step of the input
+  script (waits until larp frees the input), the card's busy share on the 5 s line, AMD guards in `dlss.rs` and
+  `reflex.rs` (f5684f6), and `gellhorn\build.ps1`, `run-larp.ps1`, `score-larp.ps1`, `start.input`.
+- L1's branch merged into ours (`gellhorn-port` d60ed74; the present-times line kept in the format our scorer reads).
+  `run-larp.ps1` takes `-Target` and `-Source`, so one script boots plain larp or ours. Two helpers started on
+  `gellhorn-port`, each in its own worktree: memory on a 16 GB PC (`mem16`, aim under 11 GB private) and the mesh
+  pipelines made in play plus the device loss at world entry (`pipes`). One boot of ours with the CPU switches and
+  512 MB of kept mips started.
+- Our larp, one City1 boot (152323) with `LARP_SSE4A_PATCH=1`, `LARP_AUDIO_DECODE_THREAD=1`,
+  `LARP_FRAME_THREAD_PRIORITY=1`, `LARP_KEPT_MIPS_MB=512`: all three switches log, no crash, picture right. Middle
+  frame 53.6 ms (18.7 fps), worst 1,881 ms, 2,893 of 4,411 frames over 50 ms, 86 over 100 ms; private memory 16.4 to
+  16.8 GB. The 5 s lines say why: 8,000 to 9,000 draws, frames 50 to 62 ms, **the card 78 to 88 % busy**, so about
+  44 ms of card work a frame against about 35 ms on ReVIctory at the same spot (no ray tracing there). The card is
+  the first limit on larp here, the CPU switches cannot show. A third helper started on the card's time (`card`,
+  larp's `LARP_CARD_TIMES` sums first, then the cuts).
+- The session ended with the three helpers (L1a to L1c) mid-work; their code was committed to their branches
+  as it stood (`mem16` 97d9ed8, `pipes` c7fc70f, `card` a853e27, each untested in the game).
+- **The card is not the limit after all.** The card helper's `LARP_CARD_TIMES` boot (153156, City1, about 54 ms
+  frames) splits the graphics queue's 36.7 to 40.3 ms a frame: about 20 ms of draws, dispatches and the layer's
+  own work, and 17 to 26 ms of the card idle between lists, which larp's busy share counts as busy: 10 to 17 ms
+  waiting for a submission not yet sent (the CPU side), 6.4 to 7.3 ms behind a wait for the copy queue (uploads
+  ahead of a submission), 2 to 4 ms after texture uploads and mip copies. So "78 to 88 % busy" was not 44 ms of
+  work. The helper's `LARP_UPLOADS_ON_GRAPHICS=1` puts those uploads on the graphics queue so no host queue waits
+  for the copy queue.
+- The memory helper's report (154900): private 16.2 GB, working set 8.6 GB, up to 13,400 pages read in a second;
+  the card's own memory 6,602 of a 6,728 MB budget, 1,815 MB of kept textures dropped in 30 s to stay under it;
+  7.7 GB committed as write-combined buffers shared with the card (1.7 GB of it in RAM).
+- larp upstream moved 52 commits to v1.1.12-amd (ce34809) since our pin: a host RAM floor before new card copies
+  (#1162), unused mip and upload memory returned sooner (#1256), one cached pipeline recipe at a time (#1240), the
+  stream budget lowered on its own under 10 GiB (#1122), an RDNA 2 world-entry ray-tracing crash fixed. Merged
+  into `gellhorn-port` (e605e54) without conflicts, with the three helpers' branches, all their switches off
+  unless set (fd06fdf). Its shader sources changed, so its first boot makes every pipeline again.
+- Other ports on the same card (the `extreme` fork's notes, i5-12400F + RX 7600 8 GB + 32 GB RAM): larp
+  1.1.6-amd about 32 real fps standing in the heavy city with the title's `lod_scale = 0.5`, against 28 for their
+  ReVIctory fork; they found the CPU the limit and larp's F10 ray-tracing and texture options no help standing.
+- Checkpoints on our larp (City1 boots, the three CPU switches and 512 MB of kept mips in each; baseline 152323:
+  53.6 ms, 18.7 fps, 86 frames over 100 ms):
+  - CP1 (155831), FSR at 0.5 instead of 0.667 and `LARP_TEXTURE_DETAIL=1`: 51.9 ms (19.3 fps), 69 over 100 ms,
+    the card 73 % busy, picture right. Small, as the split above predicts: pixels are not the limit. Kept for now.
+  - CP2 (160844), plus `LARP_UPLOADS_ON_GRAPHICS=1` and `LARP_CARD_TIMES=1`: 51.6 ms (19.4 fps). The copy queue
+    wait is gone, but the uploads now take 11.2 to 11.6 ms a frame of the graphics queue themselves: they are bytes
+    over PCIe 3.0 x8, and on the copy queue they overlapped. No gain; the switch stays off. The lever is the
+    uploads' volume, not their queue.
+  - CP3 (161526), plus the title's `lod_scale = 0.5` in larp's settings.ini (the `extreme` fork's setting): the
+    title took 0.5 at the first apply, yet the draws stayed at a median of 8,137 a frame, 51.7 ms (19.3 fps). The
+    title's LOD start-up writes 1.0 again, as found on ReVIctory (game-patch.md, route B). No gain; reverted.
+  - The title's own values on the Series S (larp prints them now): the ray-traced shadows already low, `bvh_quality`
+    low, GI and lighting medium, volumetrics and water at the console's own levels. Little left to cut there for a
+    card doing about 20 ms of work.
+  - Release builds compile out larp's debug lines, so the uploads' split by kind (`copy_line`: fed heap, buffer
+    objects, taken buffers, pieces) needs a diagnostics build.
+- CP4 (162106): the merged build (v1.1.12-amd with ours, fd06fdf), its first boot. The menu made every pipeline
+  again in 2,064 s with 8 workers (`LARP_PRELOAD_THREADS=8`; 2,101 s with 4 in L1, so more workers buy nothing
+  here). In the world 50.1 ms (20.0 fps), 15 frames over 100 ms, worst 887 ms, no device loss.
+- CP5 (170021): the same build, warm: 51.3 ms (19.5 fps), 54 over 100 ms, worst 1,423 ms, the card 73 % busy. So
+  v1.1.12 holds the frame (50.1 and 51.3 against 51.6 to 51.9) and is kept; its hitch counts vary between boots.
+  Memory still about 16 GB committed: the title's heaps 4.3 GB (2.9 in RAM), the process heap 3.1 GB, write-combined
+  buffers 7.6 GB (1.5 in RAM).
+- **What holds the frame**: `C:\vt-pr\tools\thread-cpu.ps1` (each thread's share of a core over 10 s, with its
+  start address) during CP5's world: the 14 busiest threads are all the title's own (start `+0x2215ea0` in the
+  title image). One of them runs 74 to 92 % of a core, the next 56 to 60 %, twelve more 30 to 45 %; larp's own
+  threads stay under 34 %. 9 to 11 of the 28 logical processors busy. So the title's main thread on this slow-core
+  Xeon is the limit; the card waits for it (the 10 to 17 ms "not yet sent" above). Part of that thread's time may
+  be larp's own code it calls (recording, system calls) and faults on title pages not in RAM (1.4 GB of its heaps
+  out); a stack profile of that thread decides which (L1d).

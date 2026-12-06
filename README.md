@@ -97,6 +97,20 @@ Each change to the layer's code comes with unit tests: 700 in the graphics part,
 translator, 44 in the texture formats and 257 in the system part passed on the engine of release 0.2.0
 (`cargo test`). Those that draw run on the RX 7600 itself.
 
+**Next: the engine moves to [larp](https://github.com/gamingwithhomie/larp)'s AMD channel** (decided
+2026-12-06). larp has the three things my patch on ReVIctory lacks, each weeks of work here: the game's graphics
+memory fed to the card without page guards or comparing copies, real ray tracing (so interiors are lit right),
+and every pipeline made at the menu (so no pipeline hitches while playing). Its smaller fixes, ported one by one,
+gave almost nothing on this PC. I am moving this PC's settings, the launcher and my own fixes onto larp; release
+0.3.0 ships it once it runs here and beats 0.2.0. Release 0.2.0 stays as it is until then.
+
+Where larp stands on this PC (2026-12-06, the same city spot, standing): 19.3 frames a second (51.6 to 51.9 ms),
+against 24 to 28 on release 0.2.0, with interiors lit right. Timing the card's work by what ran shows why: the card
+draws for about 20 ms a frame and waits the rest, 10 to 17 ms for the processor to send the next work and about
+7 to 11 ms for uploads of the game's memory over PCIe 3.0 x8. So lower render sizes, coarser textures and the
+game's own quality settings gave at most 1.7 ms. The work now is the processor's side and the volume of those
+uploads, and larp's newest AMD release (1.1.12), which returns memory sooner on a 16 GB PC like this one.
+
 ## Launcher
 
 One program, `port-gellhorn.exe`, that gets the PC ready, keeps settings and saves, and starts the game.

@@ -1,0 +1,285 @@
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 4c37f2b..1b3049a 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -2977,6 +2977,98 @@ impl Drop for Compared {
+ /// (offset, bytes) in order: every differing byte is in a run and no equal
+ /// byte is.
+ fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
++    #[cfg(target_arch = "x86_64")]
++    if diff_avx2() {
++        // SAFETY: the processor has AVX2 (`diff_avx2`).
++        return unsafe { changed_runs_avx2(now, was) };
++    }
++    changed_runs_scalar(now, was)
++}
++
++/// Whether [`changed_runs`] looks 32 bytes at a time with AVX2
++/// (`VICTORY_DIFF_AVX2=1`; off: the scalar look, as before). A processor
++/// without AVX2 keeps the scalar look. `VICTORY_AB` naming it turns it off and
++/// on while the title runs (diagnostics builds).
++#[cfg(target_arch = "x86_64")]
++fn diff_avx2() -> bool {
++    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let has = *HAS.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"));
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = crate::ab::pick("VICTORY_DIFF_AVX2") {
++        return has && on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    has && *ON.get_or_init(|| crate::switch::on("VICTORY_DIFF_AVX2"))
++}
++
++/// [`changed_runs_scalar`], 32 bytes at a time. Ported from larp 6f1b3f4
++/// (GPL-3.0), "Shadow: accelerate changed_runs diffing with runtime-detected
++/// AVX2".
++///
++/// # Safety
++/// AVX2.
++#[cfg(target_arch = "x86_64")]
++#[target_feature(enable = "avx2")]
++unsafe fn changed_runs_avx2(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
++    use std::arch::x86_64::{__m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8};
++
++    let n = now.len().min(was.len());
++    let now_ptr = now.as_ptr();
++    let was_ptr = was.as_ptr();
++    let mut runs = Vec::new();
++    let mut i = 0;
++    while i < n {
++        // Skip equal bytes 32 at a time using AVX2 unaligned loads.
++        while i + 32 <= n {
++            // SAFETY: i + 32 <= n <= now.len(), was.len(), and _mm256_loadu_si256
++            // permits arbitrary byte alignment.
++            let eq = unsafe {
++                let a = _mm256_loadu_si256(now_ptr.add(i) as *const __m256i);
++                let b = _mm256_loadu_si256(was_ptr.add(i) as *const __m256i);
++                _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32
++            };
++            if eq == u32::MAX {
++                i += 32;
++            } else {
++                i += (!eq).trailing_zeros() as usize;
++                break;
++            }
++        }
++        while i + 8 <= n && now[i..i + 8] == was[i..i + 8] {
++            i += 8;
++        }
++        while i < n && now[i] == was[i] {
++            i += 1;
++        }
++        if i >= n {
++            break;
++        }
++        let first = i;
++        // Skip differing bytes 32 at a time using AVX2 unaligned loads.
++        while i + 32 <= n {
++            // SAFETY: i + 32 <= n <= now.len(), was.len().
++            let eq = unsafe {
++                let a = _mm256_loadu_si256(now_ptr.add(i) as *const __m256i);
++                let b = _mm256_loadu_si256(was_ptr.add(i) as *const __m256i);
++                _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32
++            };
++            if eq == 0 {
++                i += 32;
++            } else {
++                i += eq.trailing_zeros() as usize;
++                break;
++            }
++        }
++        while i < n && now[i] != was[i] {
++            i += 1;
++        }
++        runs.push((first, i - first));
++    }
++    runs
++}
++
++/// [`changed_runs`] a byte, eight or 512 at a time.
++fn changed_runs_scalar(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+     let n = now.len().min(was.len());
+     let mut runs = Vec::new();
+     let mut i = 0;
+@@ -3327,7 +3419,9 @@ pub(crate) fn land_as_before(start: usize, now: usize, held: usize, n: usize, ti
+ 
+ #[cfg(test)]
+ mod merge_tests {
+-    use super::{PAGE, PIECE, back_piece, changed_runs, dword_runs, put_changed, word_runs, word_runs_put};
++    use super::{PAGE, PIECE, back_piece, changed_runs, changed_runs_scalar, dword_runs, put_changed, word_runs, word_runs_put};
++    #[cfg(target_arch = "x86_64")]
++    use super::changed_runs_avx2;
+ 
+     /// A piece put back takes the GPU's bytes where the copy changed and
+     /// the title's everywhere else, reads and writes title memory only from
+@@ -3469,36 +3563,150 @@ mod merge_tests {
+         assert!(dword_runs(0, &title, &title, 0).is_empty());
+     }
+ 
+-    /// The runs hold exactly the bytes that differ: putting them into the
+-    /// old bytes gives the new ones, and no run holds an equal byte.
+-    /// What looking at a page that did not change costs, against the look
+-    /// eight bytes at a time that it was (a frame has some 250 of them, on
+-    /// the submitting thread). Run with `--ignored --nocapture`.
++    /// What looking at a page costs (a frame has some 250 of them, on the
++    /// submitting thread): the scalar look against AVX2's
++    /// (`VICTORY_DIFF_AVX2`), on pages that are the same, with a word changed
++    /// in every 4 KiB, and in every 64 bytes. Run with
++    /// `--profile diag -- --ignored --nocapture` (the dev profile does not
++    /// optimize).
++    #[cfg(target_arch = "x86_64")]
+     #[test]
+     #[ignore]
+     fn runs_of_equal_pages() {
+-        let (a, b) = (vec![7u8; 64 << 10], vec![7u8; 64 << 10]);
+-        let eights = || {
+-            let (now, was) = (std::hint::black_box(&a), std::hint::black_box(&b));
+-            let mut i = 0;
+-            while i + 8 <= now.len() && now[i..i + 8] == was[i..i + 8] {
+-                i += 8;
+-            }
+-            std::hint::black_box(i);
+-        };
+-        let best = |f: &dyn Fn()| {
+-            (0..500)
++        use std::hint::black_box;
++        // Best of 15 passes over 64 MiB, in ns a call.
++        let best = |f: &dyn Fn(), bytes: usize| {
++            let reps = ((64 << 20) / bytes).max(1);
++            (0..15)
+                 .map(|_| {
+                     let t = std::time::Instant::now();
+-                    f();
+-                    t.elapsed().as_secs_f64() * 1e6
++                    for _ in 0..reps {
++                        f();
++                    }
++                    t.elapsed().as_secs_f64() * 1e9 / reps as f64
+                 })
+                 .fold(f64::MAX, f64::min)
+         };
+-        let runs = || drop(std::hint::black_box(changed_runs(std::hint::black_box(&a), std::hint::black_box(&b))));
+-        println!("64 KiB that are the same: {:.1} us by eights, {:.1} us now", best(&eights), best(&runs));
++        let has = std::arch::is_x86_feature_detected!("avx2");
++        for size in [4usize << 10, 64 << 10, 1 << 20, 16 << 20] {
++            for (what, every) in [("same", 0usize), ("a word in 4 KiB", 4096), ("a word in 64 bytes", 64)] {
++                let a: Vec<u8> = (0..size).map(|i| (i * 7 + 3) as u8).collect();
++                let mut b = a.clone();
++                if every > 0 {
++                    for at in (0..size).step_by(every) {
++                        for x in &mut b[at..at + 4] {
++                            *x ^= 0x5a;
++                        }
++                    }
++                }
++                let scalar = best(&|| drop(black_box(changed_runs_scalar(black_box(&a), black_box(&b)))), size);
++                // SAFETY: only where the processor has AVX2.
++                let avx2 = has.then(|| best(&|| drop(black_box(unsafe { changed_runs_avx2(black_box(&a), black_box(&b)) })), size));
++                let mbs = |ns: f64| size as f64 / ns * 1e3;
++                println!(
++                    "{:>6} KiB, {what:<18}: scalar {:>8.0} ns {:>6.0} MB/s; avx2 {:>8.0} ns {:>6.0} MB/s",
++                    size >> 10,
++                    scalar,
++                    mbs(scalar),
++                    avx2.unwrap_or(f64::NAN),
++                    avx2.map_or(f64::NAN, mbs)
++                );
++            }
++        }
++    }
++
++    /// The AVX2 look (`VICTORY_DIFF_AVX2`) finds the runs the scalar one does:
++    /// every length to 300 and some to a few MB, unaligned starts, changes at
++    /// the first and last byte, runs a few bytes apart (what `dword_runs`
++    /// joins), all the same, all different, unequal lengths, and at random.
++    #[cfg(target_arch = "x86_64")]
++    #[test]
++    fn changed_runs_avx2_finds_the_scalar_runs() {
++        if !std::arch::is_x86_feature_detected!("avx2") {
++            eprintln!("no AVX2: nothing to compare");
++            return;
++        }
++        let check = |now: &[u8], was: &[u8], what: &str| {
++            // SAFETY: the processor has AVX2.
++            let avx2 = unsafe { changed_runs_avx2(now, was) };
++            assert_eq!(avx2, changed_runs_scalar(now, was), "{what} ({} and {} bytes)", now.len(), was.len());
++        };
++        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
++        let mut next = move || {
++            seed ^= seed << 13;
++            seed ^= seed >> 7;
++            seed ^= seed << 17;
++            seed
++        };
++        let lengths: Vec<usize> = (0..=300).chain([511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097, 65535, 65536, 65537, (3 << 20) + 7]).collect();
++        let big: Vec<u8> = (0..(3 << 20) + 64).map(|_| next() as u8).collect();
++        for &len in &lengths {
++            // Unaligned starts, each side its own.
++            for (s, t) in [(0, 0), (1, 1), (3, 17), (31, 5), (13, 32)] {
++                let was = &big[s..s + len];
++                let mut buf = vec![0u8; len + 32];
++                let now = &mut buf[t..t + len];
++                now.copy_from_slice(was);
++                check(now, was, "all the same");
++                for b in now.iter_mut() {
++                    *b = !*b;
++                }
++                check(now, was, "all different");
++                if len == 0 {
++                    continue;
++                }
++                now.copy_from_slice(was);
++                now[0] ^= 1;
++                check(now, was, "first byte");
++                now[len - 1] ^= 1;
++                check(now, was, "first and last byte");
++                now[0] ^= 1;
++                check(now, was, "last byte");
++            }
++        }
++        // Runs of 1 to 40 bytes, gaps of 1 to 40, from every start in a block.
++        let was: Vec<u8> = big[7..7 + 1500].to_vec();
++        for run in [1usize, 2, 3, 4, 5, 7, 8, 9, 31, 32, 33, 40] {
++            for gap in [1usize, 2, 3, 4, 5, 8, 15, 16, 17, 31, 32, 33, 40] {
++                for start in 0..40 {
++                    let mut now = was.clone();
++                    let mut at = start;
++                    while at < now.len() {
++                        for b in &mut now[at..(at + run).min(was.len())] {
++                            *b = b.wrapping_add(1);
++                        }
++                        at += run + gap;
++                    }
++                    check(&now, &was, &format!("runs of {run}, gaps of {gap}, from {start}"));
++                }
++            }
++        }
++        // Unequal lengths: only the common part counts.
++        check(&big[..40], &big[1..97], "short now");
++        check(&big[1..97], &big[..40], "short was");
++        // At random: sparse, dense and long runs, on every few lengths.
++        for round in 0..400 {
++            let len = lengths[round * 7 % lengths.len()].min(70_000);
++            let s = (next() % 32) as usize;
++            let was = &big[s..s + len];
++            let mut now = was.to_vec();
++            for _ in 0..(next() % 300) {
++                if len == 0 {
++                    break;
++                }
++                let at = (next() as usize) % len;
++                let n = [1usize, 2, 4, 31, 32, 33, 300, 5000][(next() % 8) as usize].min(len - at);
++                for b in &mut now[at..at + n] {
++                    *b = b.wrapping_add(1 + (next() % 255) as u8);
++                }
++            }
++            check(&now, was, &format!("round {round}"));
++        }
+     }
+ 
++    /// The runs hold exactly the bytes that differ: putting them into the
++    /// old bytes gives the new ones, and no run holds an equal byte.
++
+     #[test]
+     fn word_runs_put_finds_the_word_runs_and_puts_the_title_in() {
+         let mut seed = 0x2545_f491_4f6c_dd1du64;

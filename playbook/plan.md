@@ -10,6 +10,30 @@ How every step ends: the measured result in RESEARCH.md, the row's status in bac
 and README.pt-BR.md, the GitHub description if the headline number moved, a push to main, and a release when the
 step changed what users get. Progress is noted in progress.md as it happens.
 
+## The engine moves to larp-amd (2026-12-06, afternoon)
+
+The owner's decision, after the survey and a day of small ports: the engine base moves from ReVIctory to CNF
+larp's AMD channel (gamingwithhomie/larp `origin/amd-test`, pinned at 2a5bc74, GPL-3.0-or-later). larp has the
+three pieces our ReVIctory engine lacks, each weeks of work here: the heap feed (no page guards, no CPU diffing),
+host ray tracing (interiors lit right), and every pipeline made at the menu (no pipeline hitches in play). Its
+small fixes ported one by one gave almost nothing on this PC (AVX2 0.006 ms a frame; its early list 93 % inside
+ours). The owner wants results, many helpers at once, and no long run campaigns.
+
+| Step | What | Who | State |
+|---|---|---|---|
+| L1 | larp built from source on this PC after an audit of its build scripts and binaries (no NVIDIA file loaded or shipped, no prebuilt exe); a run script with this PC's settings (Series S, FSR quality, frame generation off, 8 GB, the 33.3 ms cap, City1); one boot and its numbers | helper | done: 18.5 fps standing, 50.8 ms middle, 16.3 GB private on 16 GB, mesh pipelines still made in play, one device loss at world entry; merged into `gellhorn-port` (d60ed74) |
+| L1a | larp to fit a 16 GB PC (aim under 11 GB private, no paging) | helper, then lead | helper stopped at a session's end; its memory map (`LARP_MEMORY_REPORT`) merged; upstream v1.1.12-amd's RAM fixes merged (fd06fdf), first boot CP4 under way |
+| L1b | No pipeline made in play on a warm cache; the device loss at world entry | helper, then lead | `LARP_QUAD_NO_WAIT` merged, untested; upstream's RDNA 2 world-entry fix merged |
+| L1c | The card's time per frame | helper, then lead | done as a finding: the card does about 20 ms of work a frame; the rest of its "busy" share is waiting for the CPU (10 to 17 ms) and for uploads (about 7 ms behind the copy queue, 11 ms when on the graphics queue). Card-side cuts (FSR 0.5, textures, the title's settings) gave at most 1.7 ms (CP1 to CP3) |
+| L1d | The title's main thread (74 to 92 % of a core, the limit, CP5): a stack profile of it (`LARP_STACKS` at many times, or the stacks sampled from outside) splits title code, larp code it calls and page faults; then, in order of sure gain: keep the title's heaps in RAM (larp's own RAM: 3.1 GB process heap, 846 MB of kept translations), cut larp's code on that thread, then the uploads' volume by kind (diagnostics build) | lead | next |
+| L2 | Our own engine work that larp lacks, ported onto larp, one commit each (inventory first: crash fixes, hitch counter, keyboard and mouse, Series S and 8 GB settings) | helper | done: range allocator fix, hitch counts, save profiles (6ff41ff, fefa914, 22f1d1c) |
+| L3 | Launcher and setup on larp: the variables mapped to `LARP_*`, setup builds larp at the pinned commit with `patches\larp-rx7600.patch`, players' saves and settings kept, NVIDIA files left out, the crash-choice test restated, README draft | helper | done (`larp-base`, 4 commits, 37 tests); merged at 0.3.0 |
+| L4 | Join L1 to L3, one boot each in the city and the house (frame, hitch counts, pictures), the owner's play; it must beat 0.2.0 (24 to 28 fps standing in City1) | lead, owner | the owner can play it now (`C:\vt-pr\tools\play-larp.ps1`); today 19.3 fps standing in City1, so not yet |
+| L5 | Release 0.3.0 on larp (with keyboard and mouse, so 0.2.1 folds into it) | lead | after L4 |
+
+Parked on the ReVIctory engine: `up6`, `smooth1` (the smoothness switches, the sweep without a drain),
+`diff-avx2`, `early-list`, the interior stand-in tuning (N3 to N6, N8). They stay in C:\vt-pr\up5 for reference.
+
 ## What changed on 2026-12-06
 
 The owner played the open world on the up5 diagnostics build (2026-12-05, about 22:00 to 23:40), the 1080p

@@ -1,0 +1,641 @@
+diff --git a/crates/victory-gpu/src/ab.rs b/crates/victory-gpu/src/ab.rs
+index 8f7df37..8b6c0c0 100644
+--- a/crates/victory-gpu/src/ab.rs
++++ b/crates/victory-gpu/src/ab.rs
+@@ -6,7 +6,10 @@
+ //! small gains that are lost in the noise one by one, measured as their sum.
+ //! Each phase's frame times are
+ //! logged at its end (the frames of its first second left out). A switch
+-//! named here does not go by its own variable any more.
++//! named here does not go by its own variable any more. Names that exist
++//! only here: `VICTORY_PIPELINE_WAIT_SHORT` (pipeline wait 5 ms) and
++//! `VICTORY_CAP_50` (frame interval 50 ms), `crate::queue`;
++//! `VICTORY_TEXTURE_PIECE_SHORT` (texture pass pieces of 4 ms), `crate::draw`.
+ 
+ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+ use std::sync::{Mutex, OnceLock};
+@@ -84,6 +87,13 @@ fn summary(frames: &mut [f32]) -> (f32, f32, f32) {
+     (mean, frames[frames.len() / 2], frames[frames.len() * 9 / 10])
+ }
+ 
++/// The longest frame (ms) and how many were over 50 and over 100 ms, as the
++/// frame-rate line's `worst`, `over50` and `over100` (`host::present`).
++fn hitches(frames: &[f32]) -> (f32, usize, usize) {
++    let over = |ms: f32| frames.iter().filter(|f| **f > ms).count();
++    (frames.iter().copied().fold(0.0, f32::max), over(50.0), over(100.0))
++}
++
+ /// The title's present ends on this thread. `change`: called when another
+ /// phase begins, before any switch changes, with what `switch` is and what it
+ /// will be.
+@@ -116,9 +126,10 @@ pub(crate) fn presented(change: impl Fn(&str, bool, bool)) {
+     let bits = |number: u64| (number % (1 << asked.switches.len())) as u32;
+     let (was, will) = (bits(p.number), bits(number));
+     let (mean, median, most) = summary(&mut p.frames);
++    let (worst, over50, over100) = hitches(&p.frames);
+     let on: Vec<&str> = asked.switches.iter().enumerate().filter(|(n, _)| was >> n & 1 != 0).map(|(_, s)| s.as_str()).collect();
+     tracing::info!(
+-        "A/B phase {} bits {was} on [{}]: {} frames, mean {mean:.1} ms, median {median:.1}, p90 {most:.1}, {:.0} draws a frame",
++        "A/B phase {} bits {was} on [{}]: {} frames, mean {mean:.1} ms, median {median:.1}, p90 {most:.1}, {:.0} draws a frame | worst={worst:.1}ms, over50={over50}, over100={over100}",
+         p.number,
+         on.join(" "),
+         p.frames.len(),
+@@ -149,6 +160,8 @@ mod tests {
+         assert!(parse("0,VICTORY_A").is_none());
+         assert_eq!(summary(&mut [30.0, 10.0, 20.0]), (20.0, 20.0, 30.0));
+         assert_eq!(summary(&mut []), (0.0, 0.0, 0.0));
++        assert_eq!(hitches(&[30.0, 50.0, 50.5, 100.0, 180.5]), (180.5, 3, 1));
++        assert_eq!(hitches(&[]), (0.0, 0, 0));
+         assert_eq!(pick("VICTORY_NONE_SUCH"), None);
+     }
+ }
+diff --git a/crates/victory-gpu/src/draw.rs b/crates/victory-gpu/src/draw.rs
+index 3ea8115..9eef12b 100644
+--- a/crates/victory-gpu/src/draw.rs
++++ b/crates/victory-gpu/src/draw.rs
+@@ -1480,8 +1480,13 @@ fn handed_ms() -> u64 {
+ 
+ /// Milliseconds of a piece of the texture pass beside the lists
+ /// (`VICTORY_HEAP_TEXTURES_PIECE_MS`, 32): the heap is held for that long,
+-/// and a list that runs the pass itself waits at most that.
++/// and a list that runs the pass itself waits at most that. 4 in the phases
++/// of `VICTORY_AB` that have `VICTORY_TEXTURE_PIECE_SHORT`.
+ fn piece_ms() -> u64 {
++    #[cfg(feature = "diagnostics")]
++    if crate::ab::pick("VICTORY_TEXTURE_PIECE_SHORT") == Some(true) {
++        return 4;
++    }
+     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+     *MS.get_or_init(|| {
+         std::env::var("VICTORY_HEAP_TEXTURES_PIECE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(32).max(1)
+@@ -2671,18 +2676,17 @@ impl State {
+             if fallback && sampler_heap.is_none() {
+                 sampler_heap = crate::host::host().and_then(|h| h.fallback_sampler_heap().cloned());
+             }
+-            let mut heaps: Vec<Option<ID3D12DescriptorHeap>> = Vec::with_capacity(2);
+-            if let Some(h) = view_heap {
++            // On the stack, not in a Vec (larp 5b29228): views first, then samplers.
++            let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
++            let mut n = 0;
++            for h in [view_heap, sampler_heap].into_iter().flatten() {
+                 list.keep(&h);
+-                heaps.push(Some(h));
++                heaps[n] = Some(h);
++                n += 1;
+             }
+-            if let Some(h) = sampler_heap {
+-                list.keep(&h);
+-                heaps.push(Some(h));
+-            }
+-            if !heaps.is_empty() {
++            if n > 0 {
+                 // SAFETY: an open list and shader-visible heaps.
+-                unsafe { l.quiet().SetDescriptorHeaps(&heaps) };
++                unsafe { l.quiet().SetDescriptorHeaps(&heaps[..n]) };
+             }
+             self.host_heaps = self.heaps;
+             self.host_heaps_set = true;
+diff --git a/crates/victory-gpu/src/frame.rs b/crates/victory-gpu/src/frame.rs
+index 1bd8d63..20e214f 100644
+--- a/crates/victory-gpu/src/frame.rs
++++ b/crates/victory-gpu/src/frame.rs
+@@ -14,6 +14,9 @@
+ //! once); unset, the title's interval as before. The loader gives the title
+ //! the matching frame rate too (`victory_loader::frame_rate`), as the title
+ //! would otherwise keep to its 30 with a limiter of its own.
++//!
++//! Off unless set, each alone or both: `VICTORY_EVEN_PACING=1` ([`even_pacing`])
++//! and `VICTORY_PRESENT_WAIT=<frames>` (`crate::host::present_room`).
+ #![allow(clippy::not_unsafe_ptr_arg_deref)]
+ 
+ use std::sync::Mutex;
+@@ -117,8 +120,17 @@ fn restart(interval: Duration) {
+ }
+ 
+ /// The menu changed our interval: the clock ticks at it (or at the title's
+-/// again) from now.
++/// again) from now, and it is kept for later runs.
+ pub(crate) fn interval_changed() {
++    follow_interval();
++    if crate::live::FRAME_INTERVAL_SET.get() {
++        crate::overlay::save("frame_interval_ms", &format!("{:.3}", crate::live::FRAME_INTERVAL_MS.get()));
++    }
++}
++
++/// The clock and the title's own limiter go at the interval the menu has
++/// now; nothing kept (also `VICTORY_AB`'s `VICTORY_CAP_50`).
++pub(crate) fn follow_interval() {
+     let title = match TITLE_INTERVAL_US.load(Ordering::Relaxed) {
+         0 => SIXTIETH,
+         us => Duration::from_micros(us),
+@@ -129,9 +141,6 @@ pub(crate) fn interval_changed() {
+     // (The title's own rate is 30.)
+     let ms = ours().map_or(1000.0 / 30.0, |d| d.as_secs_f64() * 1000.0);
+     crate::overlay::frame_interval(ms);
+-    if crate::live::FRAME_INTERVAL_SET.get() {
+-        crate::overlay::save("frame_interval_ms", &format!("{:.3}", crate::live::FRAME_INTERVAL_MS.get()));
+-    }
+ }
+ 
+ /// The interval the clock ticks at now, and the title's (`None`: not set yet).
+@@ -200,6 +209,51 @@ fn next_tick(kind: u32) -> (u64, Duration) {
+     )
+ }
+ 
++/// `VICTORY_EVEN_PACING=1`: a blocking wait (one whose time-out is an
++/// interval or more) ends one interval after the last wait of its kind
++/// ended, or at once if that has passed, never sooner to catch up with the
++/// grid of ticks: at a cap a frame sometimes misses, a 45 ms frame is no
++/// longer followed by one begun at once on the next tick (presents 14 ms
++/// apart after 45 ms ones at a 33 ms cap, a judder). From larp's fb0a3f0
++/// (`LARP_EVEN_PACING`), itself from Zelbrad/VIda-LARP 6426a77, both
++/// GPL-3.0-or-later; there it is for the origin wait only, here for each
++/// kind apart, as this title blocks on the flip and polls the origin (see
++/// the module's notes). Off unless set; in diagnostics builds `VICTORY_AB`
++/// may swap it while the title runs.
++fn even_pacing() -> bool {
++    #[cfg(all(windows, feature = "diagnostics"))]
++    if let Some(on) = crate::ab::pick("VICTORY_EVEN_PACING") {
++        return on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = std::env::var("VICTORY_EVEN_PACING").is_ok_and(|v| v.trim() == "1");
++        if on {
++            tracing::info!("frame pacing: even (a blocking frame wait ends one interval after the last of its kind, never sooner to catch up; VICTORY_EVEN_PACING)");
++        }
++        on
++    })
++}
++
++/// Even pacing: per event kind, when the last blocking wait for it ended.
++fn even_last(kind: u32) -> std::sync::MutexGuard<'static, Option<Instant>> {
++    static LAST_END: [Mutex<Option<Instant>>; 3] = [const { Mutex::new(None) }; 3];
++    LAST_END[(kind as usize).min(LAST_END.len() - 1)].lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// Even pacing: how long from `now` until one `interval` after `last`.
++fn even_wait(last: Option<Instant>, interval: Duration, now: Instant) -> Duration {
++    last.map_or(Duration::ZERO, |b| (b + interval).saturating_duration_since(now))
++}
++
++/// Even pacing: the end kept for a wait that ended at `now`: on the even
++/// schedule when on time (the sleep's few hundred microseconds over do not
++/// add up), now when late.
++fn even_end(last: Option<Instant>, interval: Duration, now: Instant) -> Instant {
++    let due = last.map_or(now, |b| b + interval);
++    if now.saturating_duration_since(due) < Duration::from_millis(2) { due } else { now }
++}
++
+ /// Device method: blocks until the next tick (or the time-out); an origin
+ /// wait then hands out the new frame's token. Other events keep the token
+ /// the title passes. Ticks are absolute (start plus whole intervals), so
+@@ -217,8 +271,19 @@ pub(crate) extern "system" fn wait(
+     // taken here, on the title's thread (one load while none waits).
+     #[cfg(windows)]
+     crate::overlay::feed::title_thread_point();
++    // `VICTORY_PRESENT_WAIT`: a frame begins once the swap chain has room for
++    // it (an origin poll that starts the frame, or a blocking origin wait),
++    // and its tick is taken from then.
++    #[cfg(windows)]
++    if origin && (flags & TOKEN_ON_TIMEOUT != 0 || timeout_ms != 0) {
++        crate::host::present_room();
++    }
+     let (mut tick, mut wait) = next_tick(kind);
+     let limit = Duration::from_millis(u64::from(timeout_ms));
++    // `VICTORY_EVEN_PACING=1` ([`even_pacing`]): a blocking wait ends one
++    // interval after the last of its kind, or at once if it is late.
++    let interval = intervals().0.unwrap_or(SIXTIETH);
++    let even = !interval.is_zero() && limit >= interval && even_pacing();
+     // A blocking wait for an event that has happened since the last wait
+     // for it ended (a frame took longer than a tick) ends at once, on the
+     // tick that passed: sleeping on to the next one cost 17 ms of every
+@@ -226,7 +291,9 @@ pub(crate) extern "system" fn wait(
+     // time-out shorter than a tick) answer as before.
+     // `VICTORY_LATE_WAITS=1` sleeps to the next tick, as before.
+     static SLEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    if !*SLEEP.get_or_init(|| std::env::var_os("VICTORY_LATE_WAITS").is_some_and(|v| v == "1"))
++    if even {
++        wait = even_wait(*even_last(kind), interval, Instant::now());
++    } else if !*SLEEP.get_or_init(|| std::env::var_os("VICTORY_LATE_WAITS").is_some_and(|v| v == "1"))
+         && limit >= wait
+         && tick > last(kind).load(Ordering::Relaxed) + 1
+     {
+@@ -242,6 +309,10 @@ pub(crate) extern "system" fn wait(
+             std::thread::sleep(wait);
+         }
+         last(kind).fetch_max(tick, Ordering::Relaxed);
++        if even {
++            let mut ended = even_last(kind);
++            *ended = Some(even_end(*ended, interval, Instant::now()));
++        }
+         S_OK
+     };
+     #[cfg(all(windows, feature = "diagnostics"))]
+@@ -380,6 +451,21 @@ mod tests {
+         assert_eq!(parse_ms("fast"), None);
+     }
+ 
++    #[test]
++    fn even_pacing_waits_one_interval_from_the_last_end_and_never_catches_up() {
++        let (t0, i) = (Instant::now(), Duration::from_millis(33));
++        let ms = Duration::from_millis;
++        // The first wait ends at once; one 20 ms after the last waits 13 ms more.
++        assert_eq!(even_wait(None, i, t0), Duration::ZERO);
++        assert_eq!(even_wait(Some(t0), i, t0 + ms(20)), ms(13));
++        // Late (a 45 ms frame): at once, and the next counts from then, not from the grid.
++        assert_eq!(even_wait(Some(t0), i, t0 + ms(45)), Duration::ZERO);
++        assert_eq!(even_end(Some(t0), i, t0 + ms(45)), t0 + ms(45));
++        // On time with a sleep a little over: the schedule is kept.
++        assert_eq!(even_end(Some(t0), i, t0 + ms(34)), t0 + i);
++        assert_eq!(even_end(None, i, t0), t0);
++    }
++
+     #[test]
+     fn waits_end_on_ticks_and_count_frames() {
+         let null = std::ptr::null();
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index df9bc84..f9f9415 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -3148,6 +3148,30 @@ pub(crate) fn late_free_present() -> bool {
+     late_stage() > 2
+ }
+ 
++/// Whether the sweep behind flights in the air waits for them to land first
++/// ([`late_free_present`]; on; `VICTORY_SWEEP_SETTLE=0`: not, after larp
++/// 5b29228 "async 5s sweep without GPU settle"). Without the wait the sweep
++/// frees nothing the card may still use: what it lets go of goes through
++/// [`retire`] (dropped [`bury_lag`] submissions after the last that may use
++/// it has finished), or comes from pools whose things were given back only
++/// after their submission ran (and which drop their overflow at once, at any
++/// time), or is let go of by the fence (`preludes::trim`). The sweep's own
++/// work beside the drawing threads already runs on a thread of its own, while
++/// flights fly. A diagnostics build can swap it in a run (`VICTORY_AB`).
++fn sweep_settle() -> bool {
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = crate::ab::pick("VICTORY_SWEEP_SETTLE") {
++        return on;
++    }
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_SETTLE").is_none_or(|v| v != "0"))
++}
++
++/// Since the frame-rate line of every five seconds: the sweep's waits for
++/// flights to land ([`sweep_settle`]), the longest of them in microseconds,
++/// and sweeps made behind flights without one.
++static SWEEP_SETTLES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
++
+ /// The relay's first stage (`VICTORY_RELAY=1`; off by default; it turns
+ /// [`late`] on at stage 3 unless `VICTORY_LATE_WAIT` says another stage,
+ /// and is off with it, in the timing run and with kept snapshots).
+@@ -6905,8 +6929,17 @@ impl Host {
+             SWEPT.store(now_ms(), Ordering::Relaxed);
+         } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
+             // With the present sent ahead nothing else brings a moment
+-            // with nothing in the air: one is made for the sweep.
+-            self.settle(&mut submitted, WHY_SYNC);
++            // with nothing in the air: one is made for the sweep, unless
++            // `VICTORY_SWEEP_SETTLE=0` ([`sweep_settle`]; the up-copy check
++            // still needs it).
++            if sweep_settle() || upcheck::on() {
++                let waiting = std::time::Instant::now();
++                self.settle(&mut submitted, WHY_SYNC);
++                SWEEP_SETTLES[0].fetch_add(1, Ordering::Relaxed);
++                SWEEP_SETTLES[1].fetch_max(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
++            } else {
++                SWEEP_SETTLES[2].fetch_add(1, Ordering::Relaxed);
++            }
+             if upcheck::on() {
+                 upcheck::at_rest(self);
+             }
+diff --git a/crates/victory-gpu/src/host/present.rs b/crates/victory-gpu/src/host/present.rs
+index 834dea2..d91a005 100644
+--- a/crates/victory-gpu/src/host/present.rs
++++ b/crates/victory-gpu/src/host/present.rs
+@@ -14,6 +14,122 @@ pub(super) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+ 
+ pub(super) const BUFFERS: u32 = 3;
+ 
++/// `VICTORY_PRESENT_WAIT=<n>` (1 to 16): the swap chain is made with a
++/// frame-latency waitable object and at most `n` frames queued, and each
++/// frame of the title begins once it has room ([`present_room`], from
++/// `crate::frame::wait`). Unset or 0: as before. Not with frame generation,
++/// whose swap chain is FidelityFX's or Streamline's (said once).
++pub(crate) fn present_wait() -> u32 {
++    static N: OnceLock<u32> = OnceLock::new();
++    *N.get_or_init(|| {
++        let spec = std::env::var("VICTORY_PRESENT_WAIT").unwrap_or_default();
++        wait_latency(&spec).unwrap_or_else(|| {
++            tracing::warn!(spec, "VICTORY_PRESENT_WAIT: expected 0 to 16 frames; off");
++            0
++        })
++    })
++}
++
++/// "" or "0" → 0 (off); 1 to 16 → that latency; else `None`.
++fn wait_latency(spec: &str) -> Option<u32> {
++    match spec.trim() {
++        "" => Some(0),
++        n => n.parse().ok().filter(|n| *n <= 16),
++    }
++}
++
++/// The waitable swap chain's object (a handle) and the index of the title's
++/// present before the one that made it; set once, as the swap chain is made
++/// once (a lost device ends the process: `crate::host::fail`).
++static ROOM: OnceLock<(usize, u64)> = OnceLock::new();
++/// Presents made on it: the latest one's index (high 32 bits) and how many.
++static ROOM_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++/// Room taken from its object: what it held when made, then a wait met each.
++static ROOM_TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++/// Sets the latency of a swap chain made with the waitable flag (by the
++/// title's present `frame`) and keeps its object for [`present_room`].
++fn keep_room(swap_chain: &IDXGISwapChain3, latency: u32, frame: u64) {
++    // SAFETY: a swap chain made with DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.
++    if let Err(e) = unsafe { swap_chain.SetMaximumFrameLatency(latency) } {
++        tracing::warn!(error = %e, latency, "VICTORY_PRESENT_WAIT: the latency was refused; frames begin without waiting");
++        return;
++    }
++    // SAFETY: as above; the handle lives as long as the swap chain.
++    let handle = unsafe { swap_chain.GetFrameLatencyWaitableObject() };
++    if handle.is_invalid() {
++        tracing::warn!("VICTORY_PRESENT_WAIT: no waitable object; frames begin without waiting");
++        return;
++    }
++    // What it holds before any present (the latency, if DXGI fills it so) is
++    // taken now and counted, so that the presents' retirements alone give
++    // the frames room, one each, whatever it held.
++    let mut held = 0;
++    // SAFETY: a time-out of zero on the swap chain's object.
++    while held < 64 && unsafe { WaitForSingleObject(handle, 0) } == windows::Win32::Foundation::WAIT_OBJECT_0 {
++        held += 1;
++    }
++    ROOM_TAKEN.store(held, Ordering::Relaxed);
++    if ROOM.set((handle.0 as usize, frame.saturating_sub(1))).is_ok() {
++        tracing::info!(
++            latency,
++            held,
++            "the swap chain's frame-latency waitable object is on: each frame of the title begins once at most {latency} frames wait to be shown, 100 ms at most (VICTORY_PRESENT_WAIT; held: what the object held when made)"
++        );
++    }
++}
++
++/// After the title's present `frame` was made on the swap chain.
++fn room_presented(frame: u64) {
++    if ROOM.get().is_some() {
++        // (One writer: the presenting thread, under the presenter's lock.)
++        let made = ROOM_MADE.load(Ordering::Relaxed) & 0xffff_ffff;
++        ROOM_MADE.store((frame << 32) | (made + 1), Ordering::Release);
++    }
++}
++
++/// The room taken once the frame after the title's `presents` begins: one
++/// for each of its presents from `before` on (the one that made the swap
++/// chain and those after it, the frames' that began before it too) and one
++/// for this frame, less the presents not made (`made`: the latest made and
++/// how many, as [`ROOM_MADE`]), which give none back.
++fn room_wanted(before: u64, made: u64, presents: u64) -> u64 {
++    let dropped = ((made >> 32).max(before) - before).saturating_sub(made & 0xffff_ffff);
++    (presents.saturating_sub(before) + 1).saturating_sub(dropped)
++}
++
++/// Before a frame of the title begins (`VICTORY_PRESENT_WAIT`): waits until
++/// the swap chain has room for it, 100 ms at most each wait. A wait that
++/// times out takes nothing (the frame begins; the next one takes the late
++/// room), so lateness never adds up. Only room a present the title made
++/// gives back is waited for: frames begun without presents wait for none.
++// ponytail: a present the swap chain refused (occluded, minimized) counts as
++// not made; if DXGI gives its room back all the same, the latency grows by
++// one each. Watch the "held" line and the late warnings if that matters.
++pub(crate) fn present_room() {
++    let Some(&(handle, before)) = ROOM.get() else {
++        return;
++    };
++    let want = room_wanted(before, ROOM_MADE.load(Ordering::Acquire), crate::queue::title_presents());
++    if ROOM_TAKEN.load(Ordering::Relaxed) >= want {
++        return;
++    }
++    let _waiting = crate::timeline::span("a frame waits for room in the swap chain");
++    while ROOM_TAKEN.load(Ordering::Relaxed) < want {
++        // SAFETY: the swap chain's object, which lives as long as the process.
++        let met = unsafe { WaitForSingleObject(HANDLE(handle as *mut _), 100) };
++        if met != windows::Win32::Foundation::WAIT_OBJECT_0 {
++            static LATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++            let late = LATE.fetch_add(1, Ordering::Relaxed) + 1;
++            if late.is_power_of_two() {
++                tracing::warn!(late, "a frame of the title began without room in the swap chain after 100 ms (VICTORY_PRESENT_WAIT)");
++            }
++            return;
++        }
++        ROOM_TAKEN.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
+ /// Microseconds spent inside `IDXGISwapChain::Present` since the last meter
+ /// tick (for diagnosing DWM / FFX / driver present stalls in release logs).
+ static PRESENT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+@@ -21,6 +137,9 @@ static PRESENT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
+ pub(super) struct Presenter {
+     pub(super) swap_chain: IDXGISwapChain3,
+     pub(super) allow_tearing: bool,
++    /// The flags the swap chain was made with, which `ResizeBuffers` keeps
++    /// (the waitable object's may not change there).
++    pub(super) flags: DXGI_SWAP_CHAIN_FLAG,
+     pub(super) width: u32,
+     pub(super) height: u32,
+     pub(super) format: DXGI_FORMAT,
+@@ -253,8 +372,11 @@ impl Meter {
+                     }
+                 }
+                 let Hitches { worst_ms, over: [over50, over100] } = hitches;
++                // (The sweep's waits for flights, `VICTORY_SWEEP_SETTLE`.)
++                let [drains, drain_us, undrained] = [0, 1, 2].map(|i| SWEEP_SETTLES[i].swap(0, Ordering::Relaxed));
++                let drain_ms = drain_us as f64 / 1000.0;
+                 tracing::info!(
+-                    "{fps:.1} fps | {ms:.1}ms (prep {cpu:.1}ms, gpu {gpu:.1}ms, present {present_ms:.1}ms, idle {idle_ms:.1}ms, thin {thin_ms:.1}ms, readback {back_ms:.1}ms) | focused={focused} | draws={draws:.0}{pipe_note} | worst={worst_ms:.1}ms, over50={over50}, over100={over100}"
++                    "{fps:.1} fps | {ms:.1}ms (prep {cpu:.1}ms, gpu {gpu:.1}ms, present {present_ms:.1}ms, idle {idle_ms:.1}ms, thin {thin_ms:.1}ms, readback {back_ms:.1}ms) | focused={focused} | draws={draws:.0}{pipe_note} | worst={worst_ms:.1}ms, over50={over50}, over100={over100} | sweep_drains={drains} (worst {drain_ms:.1}ms), undrained={undrained}"
+                 );
+             }
+             if !stats {
+@@ -610,7 +732,7 @@ impl Host {
+         let (width, height) = (desc.Width as u32, desc.Height);
+         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+         if presenter.is_none() {
+-            *presenter = match self.presenter(width, height, format) {
++            *presenter = match self.presenter(width, height, format, frame) {
+                 Ok(p) => Some(p),
+                 Err(e) => {
+                     tracing::warn!(error = %e, "no swap chain");
+@@ -666,18 +788,13 @@ impl Host {
+                 fg.resizing();
+             }
+             // SAFETY: no back buffer is held; every submission was waited for.
+-            let flags = if p.allow_tearing {
+-                DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+-            } else {
+-                DXGI_SWAP_CHAIN_FLAG(0)
+-            };
+             let resized = unsafe {
+                 p.swap_chain.ResizeBuffers(
+                     BUFFERS,
+                     buffer_width,
+                     buffer_height,
+                     format,
+-                    flags,
++                    p.flags,
+                 )
+             };
+             match resized {
+@@ -1040,6 +1157,7 @@ impl Host {
+             PRESENT_US.fetch_add(present_began.elapsed().as_micros() as u64, Ordering::Relaxed);
+             showing.next("the frame meter");
+             if status == windows::Win32::Foundation::S_OK {
++                room_presented(frame);
+                 if let Some(fg) = p.framegen.as_mut() {
+                     fg.after_present(&p.swap_chain, generated);
+                     p.panel.set_generation(fg.rate());
+@@ -1059,11 +1177,13 @@ impl Host {
+         }
+     }
+ 
++    /// The swap chain and what presents to it, made by the title's present `frame`.
+     pub(super) fn presenter(
+         &self,
+         width: u32,
+         height: u32,
+         format: DXGI_FORMAT,
++        frame: u64,
+     ) -> windows::core::Result<Presenter> {
+         let hwnd = match title_window() {
+             Some(hwnd) => hwnd,
+@@ -1108,24 +1228,37 @@ impl Host {
+             // on an NVIDIA GPU, else AMD FFX when loaded, else plain DXGI.
+             // (What the swap chain takes of the card is counted in the
+             // ledger's line: `crate::ledger::measured`.)
++            // (Frame generation's swap chains are made without the waitable
++            // object of `VICTORY_PRESENT_WAIT`: they pace their own presents.)
++            let latency = present_wait();
+             let made = crate::ledger::measured("the swap chain (and frame generation's)", || {
+                 if let Some((dlss_fg, swap_chain)) = crate::dlss::DlssSwap::create(&factory, hwnd, &desc, &self.queue) {
+-                    return Ok::<_, windows::core::Error>((None, Some(dlss_fg), swap_chain));
++                    return Ok::<_, windows::core::Error>((None, Some(dlss_fg), swap_chain, desc.Flags));
+                 }
+                 Ok::<_, windows::core::Error>(match crate::framegen::Swap::create(&factory, hwnd, &desc, &self.queue) {
+-                    Some((fg, swap_chain)) => (Some(fg), None, swap_chain),
++                    Some((fg, swap_chain)) => (Some(fg), None, swap_chain, desc.Flags),
+                     None => {
++                        let mut desc = desc;
++                        if latency > 0 {
++                            desc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32;
++                        }
+                         let sc = factory
+                             .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
+                             .cast::<IDXGISwapChain3>()?;
++                        if latency > 0 {
++                            keep_room(&sc, latency, frame);
++                        }
+                         // When DLSS SR is active without DLSS-G, upgrade the swap chain so
+                         // Streamline's `presentCommon()` runs every frame.
+                         let sc = crate::dlss::upgrade_swap_chain(sc);
+-                        (None, None, sc)
++                        (None, None, sc, desc.Flags)
+                     }
+                 })
+             });
+-            let (framegen, dlss_fg, swap_chain) = made?;
++            let (framegen, dlss_fg, swap_chain, flags) = made?;
++            if latency > 0 && (framegen.is_some() || dlss_fg.is_some()) {
++                tracing::info!("VICTORY_PRESENT_WAIT: not on frame generation's swap chain, which paces its own presents; frames begin as before");
++            }
+             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+             let copy = self.new_list()?;
+             copy.close();
+@@ -1134,6 +1267,7 @@ impl Host {
+             Ok(Presenter {
+                 swap_chain,
+                 allow_tearing,
++                flags: DXGI_SWAP_CHAIN_FLAG(flags as i32),
+                 width,
+                 height,
+                 format,
+@@ -1200,9 +1334,35 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
+ 
+ #[cfg(test)]
+ mod present_status_tests {
+-    use super::{HWND, Hitches, Meter};
++    use super::{HWND, Hitches, Meter, room_wanted, wait_latency};
++
++    #[test]
++    fn a_frame_wants_room_for_each_present_made_since_the_swap_chain_and_for_itself() {
++        let made = |last: u64, count: u64| (last << 32) | count;
++        // Made by present 10 (before = 9), nothing made yet, the title has presented 10:
++        // room for frame 10's present and for frame 11.
++        assert_eq!(room_wanted(9, 0, 10), 2);
++        // The title ran two presents ahead of what was made (11 and 12 are in the line).
++        assert_eq!(room_wanted(9, made(10, 1), 12), 4);
++        // Present 11 was not made (12 was): it gives no room back, so none is wanted for it.
++        assert_eq!(room_wanted(9, made(12, 2), 12), 3);
++        // Frames begun without presents want no more.
++        assert_eq!(room_wanted(9, made(12, 3), 12), 4);
++    }
+     use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, E_FAIL, S_OK};
+ 
++    #[test]
++    fn the_present_wait_switch_reads_a_latency_of_up_to_16_frames() {
++        assert_eq!(wait_latency(""), Some(0));
++        assert_eq!(wait_latency("0"), Some(0));
++        assert_eq!(wait_latency(" 1 "), Some(1));
++        assert_eq!(wait_latency("2"), Some(2));
++        assert_eq!(wait_latency("16"), Some(16));
++        assert_eq!(wait_latency("17"), None);
++        assert_eq!(wait_latency("-1"), None);
++        assert_eq!(wait_latency("on"), None);
++    }
++
+     #[test]
+     fn hitches_keep_the_worst_interval_and_count_those_over_50_and_100_ms() {
+         let mut h = Hitches::default();
+diff --git a/crates/victory-gpu/src/overlay/shots.rs b/crates/victory-gpu/src/overlay/shots.rs
+index 1f265dd..e3dcfd3 100644
+--- a/crates/victory-gpu/src/overlay/shots.rs
++++ b/crates/victory-gpu/src/overlay/shots.rs
+@@ -202,7 +202,8 @@ fn every_tab_is_drawn_and_written() {
+         let front = egui::Context::default();
+         ui::apply_style(&front);
+         front.style_mut(|s| s.animation_time = 0.0);
+-        let mut state = MenuState { tab, ..Default::default() };
++        let mut state = MenuState::default();
++        state.tab = tab;
+         if tab == Tab::Graphics {
+             state.title_edits.push(("directionalShadowQuality", 3));
+         }
+diff --git a/crates/victory-gpu/src/queue.rs b/crates/victory-gpu/src/queue.rs
+index 92def4d..8fafe5c 100644
+--- a/crates/victory-gpu/src/queue.rs
++++ b/crates/victory-gpu/src/queue.rs
+@@ -1154,10 +1154,20 @@ fn frame_ends() {
+     crate::timeline::presented();
+     crate::faultbook::frame();
+     crate::flash::presented();
+-    crate::ab::presented(|switch, was, will| {
+-        if switch == "VICTORY_ASYNC_SUBMIT" && was && !will {
+-            behind::leave();
++    // (Off: what the run started with, as the menu's reset.)
++    crate::ab::presented(|switch, was, will| match switch {
++        "VICTORY_ASYNC_SUBMIT" if was && !will => behind::leave(),
++        "VICTORY_PIPELINE_WAIT_SHORT" => {
++            let wait = &crate::live::PIPELINE_WAIT_MS;
++            wait.set(if will { 5.0 } else { wait.start() });
+         }
++        "VICTORY_CAP_50" if was != will => {
++            let (set, ms) = (&crate::live::FRAME_INTERVAL_SET, &crate::live::FRAME_INTERVAL_MS);
++            set.set(will || set.start());
++            ms.set(if will { 50.0 } else { ms.start() });
++            crate::frame::follow_interval();
++        }
++        _ => {}
+     });
+     if let Some(on) = crate::ab::pick("VICTORY_LANE_CORE") {
+         static WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

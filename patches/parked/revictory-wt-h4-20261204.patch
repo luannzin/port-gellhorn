@@ -1,0 +1,716 @@
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 4d7074c..3fbff5f 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -6637,6 +6637,10 @@ fn buffer_uav_on(
+     at: D3D12_CPU_DESCRIPTOR_HANDLE,
+     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+ ) -> Option<Kept> {
++    // (A window in place that moved to the card since it was found.)
++    let (start, len) = shadow.span();
++    let moved = if shadow.viewed_for_writes() { crate::shadow::find(start, len) } else { None };
++    let shadow = moved.as_ref().unwrap_or(shadow);
+     // SAFETY: a live buffer.
+     let flags = unsafe { shadow.buffer.GetDesc() }.Flags;
+     if flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0 {
+diff --git a/crates/victory-gpu/src/draw.rs b/crates/victory-gpu/src/draw.rs
+index cb49650..86d127a 100644
+--- a/crates/victory-gpu/src/draw.rs
++++ b/crates/victory-gpu/src/draw.rs
+@@ -5204,7 +5204,7 @@ impl State {
+             };
+             // (The copy lent, `crate::shadow::find_with`.)
+             let fits = crate::shadow::find_with(address, u64::from(size), |shadow| {
+-                if !shadow.in_place() {
++                if !shadow.in_place_for_constants() {
+                     Err(Afresh::NotInPlace)
+                 } else if !shadow.gpu(address).is_multiple_of(256) {
+                     Err(Afresh::Unaligned)
+@@ -5256,7 +5256,7 @@ impl State {
+             };
+             // (The copy lent, `crate::shadow::find_with`.)
+             let fits = crate::shadow::find_with(address, u64::from(size), |shadow| {
+-                if !shadow.in_place() {
++                if !shadow.in_place_for_constants() {
+                     Err(Afresh::NotInPlace)
+                 } else if !crate::descriptor::host::constant_raw_fits(&shadow.buffer, shadow.gpu(address)) {
+                     Err(Afresh::Unaligned)
+@@ -7026,7 +7026,7 @@ fn fresh_constant(
+     if crate::port_cbv::in_place_on() {
+         // (The copy lent, `crate::shadow::find_with`.)
+         let made = crate::shadow::find_with(address, u64::from(size), |shadow| {
+-            shadow.in_place().then(|| host.constant_raw_at(index, &shadow.buffer, shadow.gpu(address), size))
++            shadow.in_place_for_constants().then(|| host.constant_raw_at(index, &shadow.buffer, shadow.gpu(address), size))
+         });
+         match made.flatten() {
+             Some(true) => {
+@@ -7109,7 +7109,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
+     // (The copy lent where this thread holds it: a new reference to the same
+     // few copies from every translating thread was one shared count.)
+     let _ = crate::descriptor::host::buffer_copy_with(view, |shadow, address, len| {
+-        shadow.refresh(list, address, len);
++        shadow.refresh_for(list, address, len, true);
+         if kind == ResourceType::Uav {
+             // A shader that cannot store to buffers leaves the range as
+             // the title has it: nothing to find afterwards.
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 4e1f945..ac0d219 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -712,6 +712,7 @@ fn sweep() {
+     static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+     let go = || {
+         crate::shadow::let_go_idle();
++        crate::shadow::sleep_card::tick();
+         crate::texture::let_go_idle();
+         crate::texture::trim_through();
+         crate::resource::let_go_idle();
+@@ -8559,24 +8560,27 @@ impl HostList {
+ 
+     /// Brings `[address, address + len)` of a buffer's host copy up to date
+     /// when the list is submitted (once per range until a title copy
+-    /// intervenes), keeping the copy alive until the list is reset.
++    /// intervenes), keeping the copy alive until the list is reset. Whether
++    /// the list had not asked for that yet.
+     pub(crate) fn defer_refresh(
+         &self,
+         shadow: &std::sync::Arc<crate::shadow::Shadow>,
+         address: usize,
+         len: usize,
+-    ) {
++    ) -> bool {
+         let mut deferred = self.deferred();
+         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
+         if deferred.last_refresh == key {
+-            return;
++            return false;
+         }
+         deferred.last_refresh = key;
+-        if deferred.refreshed.insert(key) {
++        let new = deferred.refreshed.insert(key);
++        if new {
+             deferred
+                 .copies
+                 .push(Step::Refresh(shadow.clone(), address, len));
+         }
++        new
+     }
+ 
+     /// Shaders of the list write `[address, address + len)` of a buffer's
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 7f818e1..a2473ac 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -24,6 +24,15 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+ use crate::host::{HostList, host};
+ use crate::watch::PAGE;
+ 
++pub(crate) mod sleep_card;
++
++/// [`Shadow::marks`]: a slot was made through which shaders can write it;
++/// constants were read from it in place; a copy on the card took its place
++/// ([`sleep_card`]).
++const VIEWED: u8 = 1;
++const CONSTANTS: u8 = 2;
++const MOVED: u8 = 4;
++
+ /// A title buffer's host copy.
+ pub(crate) struct Shadow {
+     /// Title memory's pages of 4 KiB (from the one `start` lies in on), a bit
+@@ -116,6 +125,11 @@ pub(crate) struct Shadow {
+     /// ([`in_place_written`]). Not for renderer port 1's region, which
+     /// tells nothing by design (`crate::port`).
+     place_tells: bool,
++    /// In place: how often lists read it since [`sleep_card`] last looked, by
++    /// address and through a table's view (each range once a list).
++    uses: [AtomicU64; 2],
++    /// [`VIEWED`], [`CONSTANTS`], [`MOVED`].
++    marks: AtomicU8,
+     /// Of title memory only the GPU uses (`crate::watch::gpu_only`, whole):
+     /// the host copy is all there is of it. Nothing is brought up from the
+     /// title, and what shaders write is not snapshotted, compared, fetched
+@@ -651,7 +665,8 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
+     {
+         return None;
+     }
+-    if WINDOW_CARD_BYTES.fetch_add(size, Ordering::Relaxed) + size > most {
++    // (What was moved there later has room of its own.)
++    if WINDOW_CARD_BYTES.fetch_add(size, Ordering::Relaxed) + size > most + sleep_card::bytes() {
+         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+         return None;
+     }
+@@ -3924,9 +3939,39 @@ impl Shadow {
+         self.place.is_some() && self.place_tells
+     }
+ 
++    /// [`Shadow::in_place`], for constants the card is to read there.
++    pub(crate) fn in_place_for_constants(&self) -> bool {
++        if self.place.is_some() && self.marks.load(Ordering::Relaxed) & CONSTANTS == 0 {
++            self.marks.fetch_or(CONSTANTS, Ordering::AcqRel);
++        }
++        self.place.is_some()
++    }
++
++    /// A slot through which shaders can write it is about to be made. Whether a
++    /// copy on the card took its place meanwhile ([`sleep_card`]), and the slot
++    /// is to show that: shaders' writes are declared for what an ask finds.
++    /// (One of the two sees the other's mark: both are set in one step.)
++    pub(crate) fn viewed_for_writes(&self) -> bool {
++        let marks = self.marks.load(Ordering::Acquire);
++        let marks = if marks & VIEWED == 0 { self.marks.fetch_or(VIEWED, Ordering::AcqRel) } else { marks };
++        marks & MOVED != 0
++    }
++
++    /// A list reads it: in place, counted ([`Shadow::uses`]).
++    pub(crate) fn note_use(&self, view: bool) {
++        if self.place.is_some() {
++            self.uses[usize::from(view)].fetch_add(1, Ordering::Relaxed);
++        }
++    }
++
+     /// Brings `len` bytes at `address` up to date when `list` is submitted,
+     /// and keeps the copy alive until the list is reset.
+     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
++        self.refresh_for(list, address, len, false);
++    }
++
++    /// [`Shadow::refresh`], for what a table's view shows.
++    pub(crate) fn refresh_for(self: &Arc<Self>, list: &HostList, address: u64, len: u64, view: bool) {
+         let len = len.min(self.start + self.len - address);
+         // Memory only the GPU uses (`crate::watch::gpu_only`): the title has
+         // nothing to bring up; only kept alive with the list, as the step
+@@ -3937,7 +3982,9 @@ impl Shadow {
+             }
+             return;
+         }
+-        list.defer_refresh(self, address as usize, len as usize);
++        if list.defer_refresh(self, address as usize, len as usize) {
++            self.note_use(view);
++        }
+     }
+ 
+     /// Whether the copy is of title memory only the GPU uses
+@@ -3990,6 +4037,8 @@ impl Shadow {
+             mapped: false,
+             place: None,
+             place_tells: false,
++            uses: Default::default(),
++            marks: AtomicU8::new(0),
+             gpu_only: crate::watch::gpu_only(start as usize, (start + len) as usize),
+             early_state: std::sync::atomic::AtomicI32::new(0),
+         }
+@@ -6600,6 +6649,8 @@ pub(crate) fn in_place_let_go(at: u64, len: u64) -> u64 {
+             }
+         }
+     }
++    // Windows that moved to the card: what still shows them in place.
++    gone.extend(sleep_card::let_go_over(at, end));
+     let n = gone.len() as u64;
+     if n > 0 {
+         // What translating threads hold of it goes at their next lookup: the
+diff --git a/crates/victory-gpu/src/shadow/sleep_card.rs b/crates/victory-gpu/src/shadow/sleep_card.rs
+new file mode 100644
+index 0000000..837849f
+--- /dev/null
++++ b/crates/victory-gpu/src/shadow/sleep_card.rs
+@@ -0,0 +1,500 @@
++//! Windows read in place that the title does not write any more, in the card's
++//! memory (`VICTORY_SLEEP_CARD=1`, off by default), and the count of them.
++//!
++//! Title memory in place (`crate::inplace`) needs no copy, and the card reads
++//! it over the bus, every time. Of memory nothing writes a copy costs nothing
++//! to keep, so a window that was not written for [`TICKS`] seconds gets one
++//! with two sides, like a window under `VICTORY_CARD_WINDOWS_MB`, and takes
++//! its place in the table. The refreshes bring it up to date as any other copy
++//! if the title does write there again.
++//!
++//! `crate::watch`'s quiet memory (`VICTORY_ASK_SLEEP`) does not say which
++//! windows: only copies are asked about, and memory open as a heap cannot be
++//! made read-only. So it is asked about here, once a second.
++//!
++//! What was made from the window before goes on showing title memory in place:
++//! a list, and a descriptor slot until the title writes another record into
++//! it. That is always right, only slower. The other way round it is not: a slot
++//! that shows a copy nobody brings up to date shows old bytes. So a window that
++//! woke too often goes back in place only once nothing holds its copy; until
++//! then it stays a copy that is refreshed.
++//!
++//! Not moved: what shaders write or have an unordered view of, or what lies
++//! over such a window or buffer in place (its slots would write title memory
++//! while the copy is declared written); what holds constants (they are read
++//! where they are, or copied for every draw); title buffers (the big one is a
++//! view of the page pool that nothing tracks, the others are small); memory
++//! the kernel does not watch (every refresh would copy all of it).
++//!
++//! shortcut: a shader that writes a moved window for the first time writes the
++//! copy, and slots made before the move show it when the submission has landed,
++//! not at once. Warned of and counted; the window does not move back.
++
++use std::collections::{HashMap, HashSet, VecDeque};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, OnceLock, Weak};
++
++use super::{
++    CARDED, CONSTANTS, Card, LOOSE, LOOSE_CHANGED, LOOSE_GONE, MOVED, Shadow, VIEWED, WINDOW_CARD_BYTES, buffers_read, cards,
++    held_by_map_alone, keys_of, own_key,
++};
++use crate::watch::PAGE;
++
++/// How many looks, a second or more apart, must find nothing written.
++const TICKS: usize = 5;
++/// Windows moved by one look, at most: each is copied whole by the next
++/// submission that reads it.
++const AT_ONCE: usize = 4;
++/// Looks that found a moved window written, after which it goes back.
++const WOKEN: u32 = 3;
++/// What must stay free of the PC's memory: the copy's other side is there.
++const PC_FREE: u64 = 256 << 20;
++
++fn on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| crate::switch::on("VICTORY_SLEEP_CARD"))
++}
++
++/// The most bytes moved at once (`VICTORY_SLEEP_CARD_MB`, 512).
++fn most() -> u64 {
++    static MOST: OnceLock<u64> = OnceLock::new();
++    *MOST.get_or_init(|| std::env::var("VICTORY_SLEEP_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(512) << 20)
++}
++
++/// Bytes of the moved windows' copies. They are counted with the windows on
++/// the card (`WINDOW_CARD_BYTES`), whose room they do not take.
++static BYTES: AtomicU64 = AtomicU64::new(0);
++
++pub(super) fn bytes() -> u64 {
++    BYTES.load(Ordering::Relaxed)
++}
++
++/// Moved windows' old sides, in place, as long as a list or a slot shows them:
++/// the title's release of that memory has to find them ([`let_go_over`]).
++static OLD: Mutex<Vec<Arc<Shadow>>> = Mutex::new(Vec::new());
++
++/// Takes out of [`OLD`] what `gone` says.
++fn old_gone(gone: impl Fn(&Arc<Shadow>) -> bool) -> Vec<Arc<Shadow>> {
++    let mut old = OLD.lock().unwrap_or_else(|e| e.into_inner());
++    let (gone, held) = std::mem::take(&mut *old).into_iter().partition(gone);
++    *old = held;
++    gone
++}
++
++/// The moved windows' old sides over title memory `[at, end)`, which is about
++/// to be given up (`super::in_place_let_go`).
++pub(super) fn let_go_over(at: u64, end: u64) -> Vec<Arc<Shadow>> {
++    old_gone(|s| s.start < end && s.start + s.len > at)
++}
++
++/// How much of what lies in place was not written for a while.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++enum Share {
++    All,
++    /// Over 90 %.
++    Most,
++    Less,
++    /// Not looked at for long enough.
++    Young,
++    /// The kernel does not tell.
++    Unwatched,
++}
++
++/// What a look found: `asked` are the askings of the looks before it, `now`
++/// its own, `written` the blocks ever written with the asking that last found
++/// them so, of `blocks`. With the blocks that were not written since the first
++/// of the looks.
++fn judged(asked: &mut VecDeque<u64>, now: u64, written: &[(usize, u64)], blocks: usize) -> (Share, usize) {
++    let since = if asked.len() < TICKS { None } else { asked.pop_front() };
++    asked.push_back(now);
++    let Some(since) = since else {
++        return (Share::Young, 0);
++    };
++    let quiet = blocks - written.iter().filter(|w| w.1 > since).count().min(blocks);
++    let share = match quiet {
++        _ if quiet == blocks => Share::All,
++        _ if quiet * 10 > blocks * 9 => Share::Most,
++        _ => Share::Less,
++    };
++    (share, quiet)
++}
++
++#[derive(Default)]
++struct Seen {
++    /// The askings of the last looks.
++    asked: VecDeque<u64>,
++    /// [`Shadow::uses`] since the last line.
++    uses: [u64; 2],
++}
++
++/// Something in place, as a look found it.
++#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++struct Looked<'a> {
++    shadow: &'a Arc<Shadow>,
++    share: Share,
++    quiet: u64,
++    asked: u64,
++    /// Since the look before.
++    uses: u64,
++}
++
++struct Moved {
++    /// Start and length.
++    span: (u64, u64),
++    copy: Weak<Shadow>,
++    /// The asking that last looked, and the looks that found it written.
++    asked: u64,
++    woken: u32,
++    /// Whether shaders were declared to write it since.
++    written: bool,
++}
++
++#[derive(Default)]
++struct State {
++    seen: HashMap<u64, Seen>,
++    moved: Vec<Moved>,
++    /// Woken too often: not moved again.
++    barred: HashSet<(u64, u64)>,
++    /// Since the start: windows moved, put back, and written by shaders after
++    /// they were moved.
++    counts: [u64; 3],
++    /// When the line was last written, and the frame then.
++    said: (u64, u64),
++}
++
++static STATE: Mutex<Option<State>> = Mutex::new(None);
++
++/// What lies in place: windows and title buffers.
++fn in_place() -> Vec<Arc<Shadow>> {
++    let mut all: Vec<Arc<Shadow>> = {
++        let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
++        map.iter().filter(|(key, s)| s.place.is_some() && own_key(key, s)).map(|(_, s)| s.clone()).collect()
++    };
++    all.extend(buffers_read().values().filter_map(|e| e.shadow.as_ref().filter(|s| s.place.is_some()).cloned()));
++    all
++}
++
++/// Shaders write it, or a slot lets them.
++fn may_be_written(s: &Shadow) -> bool {
++    s.written() || s.marks.load(Ordering::Acquire) & VIEWED != 0
++}
++
++/// Once a second, from the sweep (`crate::host`): looks at what lies in place,
++/// and moves what sleeps.
++pub(crate) fn tick() {
++    if crate::inplace::level() == 0 || !(on() || cfg!(feature = "diagnostics")) {
++        return;
++    }
++    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    let state = state.get_or_insert_default();
++    let all = in_place();
++    let mut before = std::mem::take(&mut state.seen);
++    let mut looked = Vec::with_capacity(all.len());
++    for shadow in &all {
++        // (Title buffers are only counted.)
++        if !shadow.window && !cfg!(feature = "diagnostics") {
++            continue;
++        }
++        let mut seen = before.remove(&shadow.id).unwrap_or_default();
++        let uses = shadow.uses.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
++        seen.uses.iter_mut().zip(uses).for_each(|(sum, n)| *sum += n);
++        let (from, to) = (shadow.start as usize / PAGE * PAGE, ((shadow.start + shadow.len) as usize).next_multiple_of(PAGE));
++        let told = if shadow.gpu_only { None } else { crate::watch::writes(from, to, false) };
++        let (asked, (share, quiet)) = match told {
++            Some((now, written)) => (now, judged(&mut seen.asked, now, &written, (to - from) / PAGE)),
++            None => {
++                seen.asked.clear();
++                (0, (Share::Unwatched, 0))
++            }
++        };
++        state.seen.insert(shadow.id, seen);
++        looked.push(Looked { shadow, share, quiet: (quiet * PAGE) as u64, asked, uses: uses[0] + uses[1] });
++    }
++    let left_out = if on() { moves(state, &all, &looked) } else { 0 };
++    let now = crate::host::now_ms();
++    if now < state.said.0 + 10_000 {
++        return;
++    }
++    let frame = crate::frame::current();
++    #[cfg(feature = "diagnostics")]
++    line(&looked, &mut state.seen, (frame.saturating_sub(state.said.1)).max(1) as f64);
++    state.said = (now, frame);
++    if on() {
++        let (held, slots) = {
++            let old = OLD.lock().unwrap_or_else(|e| e.into_inner());
++            (old.len(), old.iter().map(|s| crate::host::references(&s.buffer) - 1).sum::<u32>())
++        };
++        tracing::info!(
++            "windows read in place, moved to the card (VICTORY_SLEEP_CARD): {} now, {} MB of at most {}, {left_out} more left out for room; \
++             {held} of them still shown in place, by {slots} slots; since the start {} moved, {} woken too often and put back ({} barred), \
++             {} written by shaders after they were moved",
++            state.moved.len(),
++            bytes() >> 20,
++            most() >> 20,
++            state.counts[0],
++            state.counts[1],
++            state.barred.len(),
++            state.counts[2],
++        );
++    }
++}
++
++/// Looks after what was moved, and moves what sleeps. How many windows were
++/// left out because there is no room for them.
++fn moves(state: &mut State, all: &[Arc<Shadow>], looked: &[Looked]) -> usize {
++    for old in old_gone(|s| Arc::strong_count(s) == 1 && crate::host::references(&s.buffer) == 1) {
++        crate::host::retire(old);
++    }
++    let State { moved, barred, counts, .. } = state;
++    moved.retain_mut(|m| {
++        let Some(written) = m.copy.upgrade().map(|copy| copy.written()) else {
++            return false;
++        };
++        let (start, len) = m.span;
++        if written && !m.written {
++            m.written = true;
++            counts[2] += 1;
++            tracing::warn!(
++                start = format_args!("{start:#x}"),
++                len,
++                "shaders write a window that was moved to the card (VICTORY_SLEEP_CARD): slots made before show it late"
++            );
++        }
++        if let Some((now, pages)) = crate::watch::writes(start as usize, (start + len) as usize, false) {
++            m.woken += u32::from(pages.iter().any(|p| p.1 > m.asked));
++            m.asked = now;
++        }
++        if m.woken > WOKEN {
++            barred.insert(m.span);
++            if put_back(m) {
++                counts[1] += 1;
++                return false;
++            }
++        }
++        true
++    });
++    let mut due: Vec<&Looked> = looked
++        .iter()
++        .filter(|l| {
++            let s = l.shadow;
++            s.window
++                && l.share == Share::All
++                && l.uses > 0
++                && s.in_place_tells()
++                && !may_be_written(s)
++                && s.marks.load(Ordering::Relaxed) & CONSTANTS == 0
++                && !barred.contains(&s.span())
++        })
++        .collect();
++    due.sort_unstable_by_key(|l| std::cmp::Reverse(l.uses));
++    let mut total: u64 = moved.iter().map(|m| m.span.1).sum();
++    let (mut left_out, mut made) = (0, 0);
++    if let Some(host) = crate::host::host().filter(|h| cards() && h.card_ready()) {
++        for l in due {
++            let (start, len) = l.shadow.span();
++            let over = |s: &Arc<Shadow>| s.start < start + len && start < s.start + s.len;
++            if all.iter().any(|s| over(s) && may_be_written(s)) {
++                continue;
++            }
++            if total + len > most() || !room(host, len) {
++                left_out += 1;
++                continue;
++            }
++            if made == AT_ONCE {
++                break;
++            }
++            let Some(copy) = copy_for(host, l.shadow).filter(|copy| swap(l.shadow, copy)) else {
++                continue;
++            };
++            CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&copy));
++            OLD.lock().unwrap_or_else(|e| e.into_inner()).push(l.shadow.clone());
++            moved.push(Moved { span: (start, len), copy: Arc::downgrade(&copy), asked: l.asked, woken: 0, written: false });
++            counts[0] += 1;
++            total += len;
++            made += 1;
++        }
++    }
++    BYTES.store(total, Ordering::Relaxed);
++    left_out
++}
++
++/// Whether the card, the memory it shares and the PC's have room for a copy of
++/// `len` bytes, which has a side on the card and one in the PC. (The card up to
++/// the texture queue's own line, nine tenths: where textures fill it the
++/// windows' own line, eight, leaves no room at all.)
++fn room(host: &crate::host::Host, len: u64) -> bool {
++    let fits = |[budget, used]: [u64; 2]| used + len <= budget / 10 * 9;
++    host.video_memory().is_none_or(|[a, b, c, d]| fits([a, b]) && fits([c, d]))
++        && crate::host::available_ram().is_none_or(|free| free >= len + PC_FREE)
++}
++
++/// A copy with two sides of what `old` shows in place.
++fn copy_for(host: &crate::host::Host, old: &Shadow) -> Option<Arc<Shadow>> {
++    let (start, len) = old.span();
++    let (staging, data) = host.shared_buffer(len)?;
++    let buffer = host.uav_buffer(len)?;
++    crate::host::name(&staging, || format!("title memory {start:#x}+{len:#x}"));
++    crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x} on the card"));
++    // SAFETY: a live buffer.
++    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
++    let mut copy = Shadow::new(buffer, data, gpu, start, len);
++    copy.window = true;
++    copy.card = Some(Card {
++        staging,
++        before: Mutex::default(),
++        dirty: Mutex::default(),
++        sent: Mutex::default(),
++        touched: Default::default(),
++        size: len,
++        offset: 0,
++    });
++    // (Counted down when it goes.)
++    WINDOW_CARD_BYTES.fetch_add(len, Ordering::Relaxed);
++    *copy.used.get_mut() = old.used.load(Ordering::Relaxed);
++    *copy.unsized_asks.get_mut() = old.unsized_asks.load(Ordering::Relaxed);
++    for (to, from) in copy.asked.iter_mut().zip(&old.asked) {
++        *to.get_mut() = from.load(Ordering::Relaxed);
++    }
++    Some(Arc::new(copy))
++}
++
++/// Puts `copy` in the table in place of `old`, under all its keys.
++fn swap(old: &Arc<Shadow>, copy: &Arc<Shadow>) -> bool {
++    let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
++    if !map.get(&old.span()).is_some_and(|s| Arc::ptr_eq(s, old)) {
++        return false;
++    }
++    // Before the mark: who finds the mark looks again, and what its thread
++    // remembers no longer counts then (`Shadow::viewed_for_writes`).
++    LOOSE_CHANGED.fetch_add(1, Ordering::SeqCst);
++    LOOSE_GONE.fetch_add(1, Ordering::SeqCst);
++    if old.marks.fetch_or(MOVED, Ordering::AcqRel) & VIEWED != 0 || old.written() {
++        old.marks.fetch_and(!MOVED, Ordering::AcqRel);
++        return false;
++    }
++    for key in keys_of(&map, old) {
++        map.insert(key, copy.clone());
++    }
++    true
++}
++
++/// Lets go of a moved window's copy if nothing but the table holds it: the next
++/// ask has it in place again.
++fn put_back(m: &Moved) -> bool {
++    let mut gone = None;
++    {
++        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
++        let Some(copy) = map.get(&m.span).filter(|s| Arc::as_ptr(s) == m.copy.as_ptr()) else {
++            return false;
++        };
++        if !held_by_map_alone(&map, &m.span, copy) {
++            return false;
++        }
++        LOOSE_CHANGED.fetch_add(1, Ordering::SeqCst);
++        LOOSE_GONE.fetch_add(1, Ordering::SeqCst);
++        for key in keys_of(&map, copy) {
++            gone = map.remove(&key);
++        }
++    }
++    crate::host::retire(gone);
++    true
++}
++
++/// How much of what lies in place sleeps, and how often it is read.
++#[cfg(feature = "diagnostics")]
++fn line(looked: &[Looked], seen: &mut HashMap<u64, Seen>, frames: f64) {
++    const NAMES: [&str; 5] = ["all of it", "over 90 %", "less", "looked at for less than 5 s", "not write-watched"];
++    let mb = |bytes: f64| bytes / f64::from(1 << 20);
++    for (window, what) in [(true, "windows"), (false, "title buffers")] {
++        // Per share: how many, their bytes, the quiet ones, reads by address
++        // and through a table's view, slots.
++        let mut sums = [[0f64; 6]; 5];
++        // Of those that sleep whole: what shaders write, what holds constants.
++        let mut kept = [[0f64; 2]; 2];
++        for l in looked.iter().filter(|l| l.shadow.window == window) {
++            let s = l.shadow;
++            let uses = seen.get_mut(&s.id).map(|seen| std::mem::take(&mut seen.uses)).unwrap_or_default();
++            let slots = crate::host::references(&s.buffer) - 1;
++            let found = [1.0, s.len as f64, l.quiet as f64, uses[0] as f64 / frames, uses[1] as f64 / frames, f64::from(slots)];
++            sums[l.share as usize].iter_mut().zip(found).for_each(|(sum, n)| *sum += n);
++            if l.share == Share::All {
++                for (kept, so) in kept.iter_mut().zip([may_be_written(s), s.marks.load(Ordering::Relaxed) & CONSTANTS != 0]) {
++                    kept[0] += f64::from(u8::from(so));
++                    kept[1] += if so { s.len as f64 } else { 0.0 };
++                }
++            }
++        }
++        let parts: Vec<String> = NAMES
++            .iter()
++            .zip(&sums)
++            .filter(|(_, s)| s[0] > 0.0)
++            .map(|(name, s)| {
++                format!(
++                    "{name}: {:.0} of {:.0} MB ({:.0} MB quiet), read {:.1} times by address and {:.1} by a table's view, {:.0} slots",
++                    s[0],
++                    mb(s[1]),
++                    mb(s[2]),
++                    s[3],
++                    s[4],
++                    s[5]
++                )
++            })
++            .collect();
++        tracing::info!(
++            "title memory in place that was not written for {TICKS} s, {what}, per frame: {}; of those all quiet, {:.0} of {:.0} MB shaders \
++             write or may write and {:.0} of {:.0} MB hold constants",
++            parts.join("; "),
++            kept[0][0],
++            mb(kept[0][1]),
++            kept[1][0],
++            mb(kept[1][1]),
++        );
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Share, TICKS, judged};
++    use std::collections::VecDeque;
++
++    /// Looks `n` times with nothing written; the askings are 10, 20, ...
++    fn looked(n: usize, blocks: usize) -> (VecDeque<u64>, Option<(Share, usize)>) {
++        let (mut asked, mut last) = (VecDeque::new(), None);
++        for k in 1..=n as u64 {
++            last = Some(judged(&mut asked, k * 10, &[], blocks));
++        }
++        (asked, last)
++    }
++
++    #[test]
++    fn nothing_is_said_before_enough_looks() {
++        assert_eq!(looked(TICKS, 64).1, Some((Share::Young, 0)));
++        let (asked, last) = looked(TICKS + 1, 64);
++        assert_eq!(last, Some((Share::All, 64)));
++        assert_eq!(asked.len(), TICKS, "no more are kept than are needed");
++    }
++
++    /// A block counts as written while the look that found it is among those
++    /// compared, and no longer.
++    #[test]
++    fn a_write_counts_until_it_is_old_enough() {
++        let (mut asked, _) = looked(TICKS, 64);
++        // Found written by this look, the asking 60.
++        assert_eq!(judged(&mut asked, 60, &[(7, 60)], 64), (Share::Most, 63));
++        // The looks before it go one by one.
++        for k in 0..TICKS as u64 - 1 {
++            assert_eq!(judged(&mut asked, 70 + k * 10, &[(7, 60)], 64).0, Share::Most, "{k}");
++        }
++        assert_eq!(judged(&mut asked, 200, &[(7, 60)], 64), (Share::All, 64));
++    }
++
++    #[test]
++    fn over_nine_tenths_is_more_than_nine_tenths() {
++        let written = |n: usize| (0..n).map(|page| (page, 1000)).collect::<Vec<_>>();
++        let share = |n| judged(&mut looked(TICKS, 100).0, 1000, &written(n), 100).0;
++        assert_eq!(share(0), Share::All);
++        assert_eq!(share(9), Share::Most);
++        assert_eq!(share(10), Share::Less);
++        assert_eq!(share(100), Share::Less);
++    }
++}

@@ -1,0 +1,584 @@
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 4e1f945..ef5951c 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -2760,13 +2760,174 @@ enum Step {
+     Placed(place::Placed),
+ }
+ 
++/// Whether what a submission asks of its lists' steps of some kinds looks at
++/// those alone ([`Steps::cpu`], [`Steps::gpu_writes`]), and asks what cannot
++/// change until it is prepared once ([`late_blocked`]). `VICTORY_STEP_KINDS=0`:
++/// it goes through all of them, each time, as before.
++fn step_kinds() -> bool {
++    crate::toggled!("VICTORY_STEP_KINDS")
++}
++
++/// A list's steps in recorded order, and the places of those that are not
++/// refreshes. Most steps are refreshes (some 10,000 a frame, beside 2,800 fills
++/// and a few others), and a submission went through all of them several times
++/// to find the others.
++///
++/// Steps are added and cleared only in here, together with their places, and
++/// no step can be replaced by one of another kind: the places are always right.
++#[derive(Default)]
++struct Steps {
++    all: Vec<Step>,
++    /// The places of all but `Refresh` and `GpuWrite`, rising.
++    cpu: Vec<u32>,
++    /// The places of `GpuWrite`, rising.
++    gpu_writes: Vec<u32>,
++}
++
++impl Steps {
++    fn push(&mut self, step: Step) {
++        let at = self.all.len() as u32;
++        match step {
++            Step::Refresh(..) => {}
++            Step::GpuWrite(..) => self.gpu_writes.push(at),
++            _ => self.cpu.push(at),
++        }
++        self.all.push(step);
++    }
++
++    /// [`put_among`], and the places behind them move on.
++    fn put_among(&mut self, at: usize, found: &[aside::Refresh]) {
++        put_among(&mut self.all, at, found);
++        for places in [&mut self.cpu, &mut self.gpu_writes] {
++            let from = places.partition_point(|&i| (i as usize) < at);
++            places[from..].iter_mut().for_each(|i| *i += found.len() as u32);
++        }
++    }
++
++    /// The last step, if it is a title buffer copy: its destination, source
++    /// and bytes.
++    fn last_copy(&mut self) -> Option<(usize, usize, &mut usize)> {
++        match self.all.last_mut() {
++            Some(Step::Copy(dst, src, len)) => Some((*dst, *src, len)),
++            _ => None,
++        }
++    }
++
++    /// The last copy at its place that goes to `dst`.
++    fn placed_to(&mut self, dst: usize) -> Option<&mut place::Placed> {
++        self.all.iter_mut().rev().find_map(|step| match step {
++            Step::Placed(p) if p.dst == dst => Some(p),
++            _ => None,
++        })
++    }
++
++    /// Empties it, keeping room for `most` steps at most.
++    fn clear(&mut self, most: usize) {
++        self.all.clear();
++        self.all.shrink_to(most);
++        for places in [&mut self.cpu, &mut self.gpu_writes] {
++            places.clear();
++            places.shrink_to(most);
++        }
++    }
++
++    /// The steps that are more than a refresh or a shader's write, in order,
++    /// each with its place. (Others may be among them: [`step_kinds`].)
++    fn cpu(&self) -> impl Iterator<Item = (usize, &Step)> {
++        self.only(&self.cpu)
++    }
++
++    /// The same of what shaders write ([`Step::GpuWrite`]).
++    fn gpu_writes(&self) -> impl Iterator<Item = (usize, &Step)> {
++        self.only(&self.gpu_writes)
++    }
++
++    fn only<'a>(&'a self, places: &'a [u32]) -> impl Iterator<Item = (usize, &'a Step)> {
++        let (all, places) = if step_kinds() { (&self.all[..0], places) } else { (&self.all[..], &places[..0]) };
++        all.iter().enumerate().chain(places.iter().map(move |&i| (i as usize, &self.all[i as usize])))
++    }
++}
++
++impl std::ops::Deref for Steps {
++    type Target = [Step];
++
++    fn deref(&self) -> &[Step] {
++        &self.all
++    }
++}
++
++impl<'a> IntoIterator for &'a Steps {
++    type Item = &'a Step;
++    type IntoIter = std::slice::Iter<'a, Step>;
++
++    fn into_iter(self) -> Self::IntoIter {
++        self.all.iter()
++    }
++}
++
++#[cfg(test)]
++mod steps_tests {
++    use super::{Step, Steps};
++
++    /// Whatever is pushed and put among them, and after a list is used again:
++    /// the places are those that going through all the steps finds.
++    #[test]
++    fn the_places_of_steps_by_kind_are_those_found_among_all() {
++        let mut room = vec![0u8; 4096];
++        let shadow = crate::shadow::Shadow::unbacked(0x10_0000, room.as_mut_ptr(), 4096, false);
++        let mut seed = 12345u32;
++        let mut random = move |n: u32| {
++            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
++            (seed >> 16) % n
++        };
++        let mut steps = Steps::default();
++        for round in 0..200 {
++            steps.clear(8);
++            assert!(steps.is_empty() && steps.cpu.is_empty() && steps.gpu_writes.is_empty());
++            for at in 0..random(60) as usize {
++                match random(8) {
++                    0 => steps.push(Step::Copy(at, at, 1)),
++                    1 => steps.push(Step::Fill(at, at, 1, None)),
++                    2 => steps.push(Step::Host(Box::new(|| {}), (0, 0))),
++                    3 => steps.push(Step::Run(Box::new(|| {}))),
++                    4 => steps.push(Step::GpuWrite(shadow.clone(), at, 1)),
++                    5 => {
++                        // At a place of it, at its end and behind that.
++                        let found: Vec<_> = (0..random(4)).map(|_| (shadow.clone(), 0x10_0000, 0x10_0040)).collect();
++                        let len = steps.len();
++                        steps.put_among(random(len as u32 + 3) as usize, &found);
++                        assert_eq!(steps.len(), len + found.len());
++                    }
++                    _ => steps.push(Step::Refresh(shadow.clone(), at, 1)),
++                }
++            }
++            let places = |of: fn(&Step) -> bool| -> Vec<u32> { (0..steps.len()).filter(|&i| of(&steps[i])).map(|i| i as u32).collect() };
++            assert_eq!(steps.cpu, places(|s| !matches!(s, Step::Refresh(..) | Step::GpuWrite(..))), "round {round}");
++            assert_eq!(steps.gpu_writes, places(|s| matches!(s, Step::GpuWrite(..))), "round {round}");
++            assert!(steps.cpu().all(|(i, s)| std::ptr::eq(s, &steps[i])));
++        }
++    }
++
++    /// Only the length of a copy changes where it stands.
++    #[test]
++    fn the_last_copy_can_grow() {
++        let mut steps = Steps::default();
++        assert!(steps.last_copy().is_none());
++        steps.push(Step::Copy(10, 20, 5));
++        *steps.last_copy().unwrap().2 += 7;
++        assert!(matches!(steps[0], Step::Copy(10, 20, 12)));
++        steps.push(Step::Fill(1, 2, 3, None));
++        assert!(steps.last_copy().is_none() && steps.placed_to(10).is_none());
++    }
++}
++
+ /// What a list does on the CPU when it is submitted: copies between host
+ /// memory regions (title buffers, upload buffers and buffer copies), and
+ /// the upload buffers its GPU commands read, kept until the list is reset.
+ #[derive(Default)]
+ struct Deferred {
+     /// Destination, source, bytes.
+-    copies: Vec<Step>,
++    copies: Steps,
+     uploads: Vec<ID3D12Resource>,
+     /// The bytes of `uploads` (counted in [`ALIVE`] while they are held).
+     upload_bytes: u64,
+@@ -2852,10 +3013,7 @@ impl Deferred {
+         const CAP_MOST: usize = 4096;
+         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
+         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
+-        self.copies.clear();
+-        if self.copies.capacity() > CAP_MOST {
+-            self.copies.shrink_to(CAP_MOST);
+-        }
++        self.copies.clear(CAP_MOST);
+         self.uploads.clear();
+         if self.uploads.capacity() > CAP_MOST {
+             self.uploads.shrink_to(CAP_MOST);
+@@ -3473,7 +3631,11 @@ fn acquire_flight_guards(
+ /// CPU (the title's buffer copies, fills of upload memory, textures) and
+ /// runs steps of ours that may read or write it anywhere; what the
+ /// flights' shaders write is not there yet.
+-fn late_blocked(runs: &[&HostList]) -> Option<usize> {
++///
++/// `clear`: [`blocked_by`] found nothing in the way a moment ago, under the
++/// same submission lock ([`Host::card_steps`]). Flights come into the line
++/// only under it, and what they write only gets less as they land.
++fn late_blocked(runs: &[&HostList], clear: bool) -> Option<usize> {
+     let (written, copies) = {
+         let line = line();
+         if line.written.is_empty() {
+@@ -3481,7 +3643,8 @@ fn late_blocked(runs: &[&HostList]) -> Option<usize> {
+         }
+         (line.written.clone(), card_steps::copies(&line))
+     };
+-    blocked_by(&written, runs, true)
++    let blocked = if clear { None } else { blocked_by(&written, runs, true) };
++    blocked
+         .or_else(|| card_steps::copied_read(&copies, runs).then_some(WHY_READ))
+         .or_else(|| early::read_elsewhere(&line(), runs).then_some(WHY_READ))
+ }
+@@ -3678,7 +3841,7 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
+     // Whether a copy at its place waits for flights if a step reads it.
+     let mut placed = false;
+     for list in runs {
+-        for step in &list.deferred().copies {
++        for (_, step) in list.deferred().copies.cpu() {
+             match step {
+                 &Step::Copy(dst, src, len) => {
+                     if let Some(_read) = copy_blocked(written, dst, src, len) {
+@@ -3867,7 +4030,7 @@ pub(crate) enum JoinRefused {
+ /// those give their shaders, write back or write when they are done, and it
+ /// changes no title memory that they read ([`Step::Copy`], [`Step::Run`]).
+ pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&HostList]) -> Result<(), JoinRefused> {
+-    if next.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..) | Step::Run(_)))) {
++    if next.iter().any(|l| l.deferred().copies.cpu().any(|(_, s)| matches!(s, Step::Copy(..) | Step::Run(_)))) {
+         return Err(JoinRefused::CpuStep);
+     }
+     let ahead: Vec<&HostList> = ahead.collect();
+@@ -4739,7 +4902,7 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
+     let mut places: ByCopy<usize> = ByCopy::default();
+     let mut seen = std::collections::HashSet::<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>::default();
+     for list in runs {
+-        for step in &list.deferred().copies {
++        for (_, step) in list.deferred().copies.gpu_writes() {
+             if let Step::GpuWrite(shadow, address, len) = step {
+                 let key = std::sync::Arc::as_ptr(shadow) as usize;
+                 if !seen.insert((key, *address, *len)) {
+@@ -6697,14 +6860,15 @@ impl Host {
+         // settles them first, one sent ahead only if preparing it reads
+         // what they write.
+         // Or the reads are done on the card, behind the flights.
+-        let own = if late { self.card_steps(runs) } else { None };
++        let mut clear = false;
++        let own = if late { self.card_steps(runs, &mut clear) } else { None };
+         #[cfg(feature = "diagnostics")]
+         ahead.part(12);
+         stage.next("submit: waiting for flights it reads from");
+         if !late {
+             self.settle(&mut submitted, WHY_SYNC);
+         } else if own.is_none()
+-            && let Some(why) = late_blocked(runs)
++            && let Some(why) = late_blocked(runs, clear)
+         {
+             if relay_exact() && why == WHY_READ {
+                 // Only until the flights that may write what is read have
+@@ -7735,7 +7899,7 @@ impl HostList {
+ 
+     /// Refreshes are put among the steps, at `at`.
+     fn put_refreshes(&self, at: usize, found: &[aside::Refresh]) {
+-        put_among(&mut self.deferred().copies, at, found);
++        self.deferred().copies.put_among(at, found);
+     }
+ 
+     /// [`HostList::take_coming`] ahead of the list's turn ([`prep`]). Not of
+@@ -8486,8 +8650,8 @@ impl HostList {
+         // A copy that goes on where the one recorded just before it ended,
+         // source and destination both: with `join_copies` the two are one
+         // step.
+-        if let Some(Step::Copy(d, s, n)) = deferred.copies.last_mut()
+-            && continues((*d, *s, *n), (dst as usize, src as usize, len))
++        if let Some((d, s, n)) = deferred.copies.last_copy()
++            && continues((d, s, *n), (dst as usize, src as usize, len))
+         {
+             COPIES_JOINED[1].fetch_add(1, Ordering::Relaxed);
+             if join_copies() {
+@@ -8518,11 +8682,7 @@ impl HostList {
+         let mut src = src as usize;
+         if let Some((from, through)) = deferred.placed.of(src, len) {
+             src = from;
+-            let copy = deferred.copies.iter_mut().rev().find_map(|step| match step {
+-                Step::Placed(p) if p.dst == through => Some(p),
+-                _ => None,
+-            });
+-            if let Some(copy) = copy {
++            if let Some(copy) = deferred.copies.placed_to(through) {
+                 copy.through = true;
+             }
+         }
+@@ -9681,8 +9841,17 @@ fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)>
+ }
+ 
+ /// Steps of a submission's lists from which [`Batch::refresh_front`] makes
+-/// each list's part beside the submitting thread (renderer port #6).
+-const WIDE_PLAN_STEPS: usize = 4096;
++/// each list's part beside the submitting thread (renderer port #6): 4,096, or
++/// 1,024 with `VICTORY_WIDE_PLAN=1` (off; smaller submissions too, the same
++/// folds joined in the same order).
++fn wide_plan_steps() -> usize {
++    #[cfg(feature = "diagnostics")]
++    if let Some(on) = crate::ab::pick("VICTORY_WIDE_PLAN") {
++        return if on { 1024 } else { 4096 };
++    }
++    static STEPS: OnceLock<usize> = OnceLock::new();
++    *STEPS.get_or_init(|| if crate::switch::on("VICTORY_WIDE_PLAN") { 1024 } else { 4096 })
++}
+ 
+ /// One list's part of [`front_spans`] (renderer port #6, [`list_front`]).
+ #[derive(Default)]
+@@ -9878,7 +10047,7 @@ impl Plan {
+         let folds: std::sync::Arc<Vec<std::sync::Mutex<Option<(ListFront, (usize, usize))>>>> =
+             std::sync::Arc::new((0..runs.len()).map(|_| std::sync::Mutex::new(None)).collect());
+         let lens: Vec<usize> = runs.iter().map(|l| l.deferred().copies.len()).collect();
+-        if runs.len() < 2 || lens.iter().sum::<usize>() < WIDE_PLAN_STEPS {
++        if runs.len() < 2 || lens.iter().sum::<usize>() < wide_plan_steps() {
+             return Plan { lists, folds, spawned: None };
+         }
+         PLANNED[0].fetch_add(1, Ordering::Relaxed);
+@@ -10341,7 +10510,7 @@ impl Batch {
+         // a frame has most of the frame's steps, 3-6 ms of this alone (run
+         // guard-4).
+         let steps: usize = runs.iter().map(|list| list.deferred().copies.len()).sum();
+-        if crate::watch::port_guard_plan() && runs.len() >= 2 && steps >= WIDE_PLAN_STEPS {
++        if crate::watch::port_guard_plan() && runs.len() >= 2 && steps >= wide_plan_steps() {
+             #[derive(Clone, Copy)]
+             struct Lists(*const *const HostList, usize);
+             // SAFETY: the lists outlive the call, which waits for every job.
+diff --git a/crates/victory-gpu/src/host/card_steps.rs b/crates/victory-gpu/src/host/card_steps.rs
+index f5f5db8..f746f85 100644
+--- a/crates/victory-gpu/src/host/card_steps.rs
++++ b/crates/victory-gpu/src/host/card_steps.rs
+@@ -146,12 +146,19 @@ impl Writer {
+ 
+ /// What `items` of the line write.
+ pub(super) fn writers(items: &[Late]) -> Vec<Writer> {
++    writers_near(items, |_, _| true)
++}
++
++/// [`writers`], of what the flights' shaders declare only the ranges (from,
++/// to) that are `near`: those of all the flights, each with a hold on its host
++/// copy, for the few places a submission's steps read.
++fn writers_near(items: &[Late], near: impl Fn(usize, usize) -> bool) -> Vec<Writer> {
+     let mut out = Vec::new();
+     for item in items {
+         match item {
+             Late::Run(flight) => {
+                 for (shadow, ranges) in &flight.back {
+-                    out.extend(ranges.iter().map(|&(from, to)| Writer {
++                    out.extend(ranges.iter().filter(|r| near(r.0, r.1)).map(|&(from, to)| Writer {
+                         shadow: Some(shadow.clone()),
+                         from,
+                         to,
+@@ -205,17 +212,30 @@ pub(super) fn copied_read(copies: &[Writer], runs: &[&HostList]) -> bool {
+     if copies.is_empty() {
+         return false;
+     }
++    let other = other_copy(copies);
+     runs.iter().any(|list| {
+         list.deferred().copies.iter().any(|step| match step {
+-            Step::Refresh(shadow, at, len) => copies
+-                .iter()
+-                .any(|w| w.from < *at + *len && *at < w.to && w.shadow.as_ref().is_none_or(|s| !same_bytes(s, shadow))),
++            Step::Refresh(shadow, at, len) => other(shadow, *at, *len),
+             Step::Host(_, (from, to)) => copies.iter().any(|w| w.from < *to && *from < w.to),
+             _ => false,
+         })
+     })
+ }
+ 
++/// Whether a refresh of `len` bytes at `at` of a host copy brings another one
++/// than it was written through up to date of a destination in `copies`.
++fn other_copy(copies: &[Writer]) -> impl Fn(&Arc<Shadow>, usize, usize) -> bool {
++    // (Nearly every refresh of the thousands meets none of them.)
++    let mut joined = Vec::new();
++    join_ranges(&mut joined, copies.iter().map(|w| (w.from, w.to)));
++    move |shadow: &Arc<Shadow>, at: usize, len: usize| {
++        (len == 0 || touches(&joined, at, at + len))
++            && copies
++                .iter()
++                .any(|w| w.from < at + len && at < w.to && w.shadow.as_ref().is_none_or(|s| !same_bytes(s, shadow)))
++    }
++}
++
+ /// What a step of a submission does to title memory, as the plan sees it.
+ /// `asked`: flights in the air stop it from being done on the CPU now.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -370,21 +390,21 @@ fn pairwise_levels(does: &[Does], order: &[usize]) -> Vec<(usize, u32)> {
+         };
+         let writes = w.0 < w.1;
+         let mut level = 0;
+-        // Behind what writes what this reads or writes, and, if this
+-        // writes, behind what reads it.
+-        let ahead: Box<dyn Iterator<Item = usize>> =
+-            if writes { Box::new(0..out.len()) } else { Box::new(copies.iter().copied()) };
+-        for k in ahead {
+-            let (j, at): (usize, u32) = out[k];
+-            let Some((jr, jw)) = reads_writes(&does[j]) else {
+-                continue;
+-            };
+-            if at >= level && (meet(jw, r) || meet(jw, w) || meet(jr, w)) {
++        let mut behind = |(j, at): (usize, u32)| {
++            if let Some((jr, jw)) = reads_writes(&does[j])
++                && at >= level
++                && (meet(jw, r) || meet(jw, w) || meet(jr, w))
++            {
+                 level = at + 1;
+             }
+-        }
++        };
++        // Behind what writes what this reads or writes, and, if this
++        // writes, behind what reads it.
+         if writes {
++            out.iter().for_each(|&o| behind(o));
+             copies.push(out.len());
++        } else {
++            copies.iter().for_each(|&k| behind(out[k]));
+         }
+         out.push((i, level));
+     }
+@@ -497,14 +517,15 @@ fn same_bytes(a: &Arc<Shadow>, b: &Arc<Shadow>) -> bool {
+     Arc::ptr_eq(a, b) || a.in_place() && b.in_place()
+ }
+ 
+-/// Whether a refresh of `runs` brings a host copy other than `shadow` up to
+-/// date in `[from, to)`.
+-fn elsewhere(runs: &[&HostList], shadow: &Arc<Shadow>, from: usize, to: usize) -> bool {
+-    let other = |step: &Step| match step {
+-        Step::Refresh(s, at, len) => meet((*at, *at + *len), (from, to)) && !same_bytes(s, shadow),
+-        _ => false,
+-    };
+-    runs.iter().any(|list| list.deferred().copies.iter().any(other))
++/// Whether a refresh of `runs` brings another host copy of a destination in
++/// `copies` up to date.
++fn elsewhere(runs: &[&HostList], copies: &[Writer]) -> bool {
++    if copies.is_empty() {
++        return false;
++    }
++    let other = other_copy(copies);
++    let refreshed = |step: &Step| matches!(step, Step::Refresh(shadow, at, len) if other(shadow, *at, *len));
++    runs.iter().any(|list| list.deferred().copies.iter().any(refreshed))
+ }
+ 
+ /// The host copy that holds `[from, to)` on the card once what `writers`
+@@ -541,7 +562,7 @@ fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Does>, Vec<(u
+     // name a list twice.
+     let mut steps = Vec::new();
+     for list in runs {
+-        for (i, step) in list.deferred().copies.iter().enumerate() {
++        for (i, step) in list.deferred().copies.cpu() {
+             does.push(match step {
+                 &Step::Copy(dst, src, len) => Does::Copy {
+                     dst,
+@@ -585,7 +606,7 @@ pub(super) fn cut_for(runs: &[&HostList]) -> Option<usize> {
+         return None;
+     }
+     // (Most submissions have none.)
+-    let first = runs.iter().position(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Placed(_))))?;
++    let first = runs.iter().position(|l| l.deferred().copies.cpu().any(|(_, s)| matches!(s, Step::Placed(_))))?;
+     if first + 1 == runs.len() {
+         return None;
+     }
+@@ -770,8 +791,10 @@ impl Host {
+     /// With flights in the air: if what keeps `runs` from being prepared
+     /// now is reads of title memory that can all be done on the card
+     /// ([`stage`]), the list that does them. `None` if nothing is in the
+-    /// way or the old wait is due. Under the submission lock.
+-    pub(super) fn card_steps(&self, runs: &[&HostList]) -> Option<Taken> {
++    /// way or the old wait is due. `clear` is set if [`blocked_by`] found
++    /// nothing in the way ([`late_blocked`] need not ask it again). Under the
++    /// submission lock.
++    pub(super) fn card_steps(&self, runs: &[&HostList], clear: &mut bool) -> Option<Taken> {
+         if stage() == 0 || !relay_exact() {
+             return None;
+         }
+@@ -783,7 +806,10 @@ impl Host {
+             (line.written.clone(), copies(&line))
+         };
+         let mut looked = crate::timeline::span("steps on the card: whether in the way");
+-        blocked_by(&written, runs, false)?;
++        if blocked_by(&written, runs, false).is_none() {
++            *clear = step_kinds();
++            return None;
++        }
+         looked.next("steps on the card: whether a copy is read");
+         let read = copied_read(&copies, runs);
+         looked.next("steps on the card: whether read elsewhere");
+@@ -824,15 +850,24 @@ impl Host {
+             }
+         }
+         spent.next("steps on the card: what holds their bytes");
++        // Of what flights write only what meets the bytes the steps read or
++        // write: [`holder`] goes through them for each place, a few hundred a
++        // frame. (A range from its end to its start is left to it.)
++        let mut bytes = Vec::new();
++        join_ranges(&mut bytes, chosen.iter().filter_map(|&(i, _)| reads_writes(&does[i])).flat_map(|(r, w)| [r, w]));
++        let all = !step_kinds();
++        let near = |from: usize, to: usize| all || from >= to || touches(&bytes, from, to);
+         let mut writers = {
+             let line = line();
+-            let mut all = writers(&line.line);
+-            all.extend(line.landing.iter().map(|w| Writer {
++            let mut found = writers_near(&line.line, near);
++            found.extend(line.landing.iter().filter(|w| near(w.from, w.to)).map(|w| Writer {
+                 shadow: w.shadow.clone(),
+                 ..*w
+             }));
+-            all
++            found
+         };
++        // Where those of the copies chosen here begin among them.
++        let flights = writers.len();
+         let mut ops: Vec<Op> = Vec::with_capacity(chosen.len());
+         // The places read (host copy, address, bytes, level): where in the
+         // buffer between their bytes are.
+@@ -879,9 +914,6 @@ impl Host {
+             let to = match does[i] {
+                 Does::Copy { .. } => {
+                     let to = holder(&writers, dst, dst + len)?;
+-                    if elsewhere(runs, &to, dst, dst + len) {
+-                        return Err("another host copy of what it writes is read");
+-                    }
+                     if !mapped(dst, dst + len, &mut room) {
+                         return Err("not all of what it writes is mapped");
+                     }
+@@ -910,6 +942,10 @@ impl Host {
+                 to,
+             });
+         }
++        // (Once for all the copies: it goes through every refresh.)
++        if elsewhere(runs, &writers[flights..]) {
++            return Err("another host copy of what it writes is read");
++        }
+         spent.next("steps on the card: the list");
+         let Some(own) = self.own_list() else {
+             return Err("no host list or buffer for it");
+@@ -1320,6 +1356,44 @@ mod tests {
+         assert!(holder(&writers, 104, 120).is_err());
+     }
+ 
++    /// Looking at the destinations joined first changes no answer, and the
++    /// ranges that meet none of what is read are no writers of it.
++    #[test]
++    fn what_is_left_out_meets_nothing() {
++        let mut room = vec![0u8; 4096];
++        let at = room.as_mut_ptr();
++        let shadows = [(); 2].map(|()| Shadow::unbacked(0x10_0000, at, 4096, false));
++        let mut seed = 12345u32;
++        let mut random = move |n: u32| {
++            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
++            ((seed >> 16) % n) as usize
++        };
++        let mut found = 0;
++        for _ in 0..2000 {
++            let copies: Vec<Writer> = (0..1 + random(5))
++                .map(|_| {
++                    let (from, len) = (random(100), 1 + random(9));
++                    let shadow = [None, Some(shadows[0].clone()), Some(shadows[1].clone())][random(3)].clone();
++                    Writer { shadow, from, to: from + len, copy: true }
++                })
++                .collect();
++            let (at, len, shadow) = (random(110), random(9), &shadows[random(2)]);
++            let plain = copies
++                .iter()
++                .any(|w| w.from < at + len && at < w.to && w.shadow.as_ref().is_none_or(|s| !same_bytes(s, shadow)));
++            assert_eq!(other_copy(&copies)(shadow, at, len), plain, "{len} at {at}");
++            found += usize::from(plain);
++            // As `take_steps` leaves them out.
++            let reads: Vec<(usize, usize)> = (0..1 + random(4)).map(|_| random(100)).map(|r| (r, r + 1)).collect();
++            let mut bytes = Vec::new();
++            join_ranges(&mut bytes, reads.iter().copied());
++            for w in copies.iter().filter(|w| !touches(&bytes, w.from, w.to)) {
++                assert!(reads.iter().all(|&r| !meet((w.from, w.to), r)));
++            }
++        }
++        assert!((100..1900).contains(&found), "{found}");
++    }
++
+     /// Reads are all before writes, between two buffers and within one, and
+     /// the buffers are usable in the lists that follow in the same call.
+     #[test]

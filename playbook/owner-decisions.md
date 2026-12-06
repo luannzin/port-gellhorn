@@ -13,6 +13,11 @@ Each point says what it unlocks. A new question goes to the end with the next fr
   FSR, and the pc8 members that change the picture. Pictures are still checked for faults (wrong colours,
   missing objects, black surfaces), not for beauty. (Owner, items 5 to 7)
 - **No limit on effort.** Choose the route that gives the result, not the cheap one. (Owner)
+- **Take the known answer at once (2026-12-06).** When another project already has what we need, port or adopt it
+  now, split over many helpers, whatever its size; few runs, only those that prove a result. (Owner: "ele tem oq é
+  necessário e tu ainda não fez? não importa o trampo")
+- **Work on to the finished build (2026-12-06).** Keep every note, the README and the repository current as each
+  piece lands; stop only when the finished build is ready for the owner's own performance test. (Owner)
 
 ## Answers
 
@@ -43,6 +48,7 @@ Each point says what it unlocks. A new question goes to the end with the next fr
 | 23 | The reply to issue #3 | Owner: posted on 2026-12-05, with the save request | — |
 | 24 | The user's report zip of issue #3 | Owner: not downloaded for now | — |
 | 25 | Crash fixes for "Gone Fishing" and the Detail option, in a release | Owner: yes. Ported on branch `crash-fixes` (`C:\vt-pr\wt-crash`); the base is item 19 | B52, B53 |
+| 26 | The engine base | Owner (2026-12-06): move to larp's AMD channel ("se o negocio é ir para o larp amd, então vai, pode começar o port"). Pinned at gamingwithhomie/larp `origin/amd-test` 2a5bc74; larp may be built and run from source after an audit; NVIDIA files still never loaded or shipped | plan.md L1 to L5 |
 
 ## Open
 
