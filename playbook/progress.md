@@ -86,5 +86,6 @@ RESEARCH.md and backlog.md as well.
   signed; the launcher's 37 tests with the preset test, and both signature tests, passed on the tagged commit; nine
   files up, then published as latest. `releases/latest/download/update.txt` says 0.2.0. The GitHub description
   carries the release's numbers. Branches `rel-0.2.0`, `rel-engine`, `rel-launcher` and `claude/launcher-348d1a`
-  and their worktrees removed. Left: the issue #3 reply (text shown to the owner first), the launcher's Video
+  and their worktrees removed. Issue #3 answered with the release, after the owner's yes to the text
+  (https://github.com/luannzin/port-gellhorn/issues/3#issuecomment-7458966486). Left: the launcher's Video
   picture (still with the Detail row, to be taken once the launcher runs 0.2.0 here), `next-engine` (not merged).
