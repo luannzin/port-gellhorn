@@ -93,7 +93,7 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | "Gone Fishing", the crash of [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passes | I played it to the end on the 0.5.0 engine, the island included. 0.1.1's engine lacked upstream's crash fixes for AMD cards |
 | Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it. Interiors in the city come out too bright or black |
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
-| Launcher, English and Portuguese | [Version 0.2.0](https://github.com/luannzin/port-gellhorn/releases/latest) | Its own 37 tests pass. Not tried on another PC yet |
+| Launcher, English and Portuguese | [Version 0.3.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 37 tests pass. Not tried on another PC yet |
 | Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room |
 | 30 frames a second rendered | Open | Some runs in the first room pass it (the best 31.6 ms), not the middle of them (36.7 and 37.6 ms in release 0.2.0's runs), and not the city |
 | The open world | Works, slow | I played the city for about 100 minutes on the 0.5.0 engine: 15 to 20 frames a second by my count, with drops and hitches. Standing still, release 0.2.0 renders 24 to 28 (35 to 41 ms a frame) |
