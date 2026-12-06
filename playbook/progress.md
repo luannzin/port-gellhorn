@@ -98,3 +98,7 @@ RESEARCH.md and backlog.md as well.
   nothing indoors, and the preset's `VICTORY_AMBIENT=bounds` adds none, so rooms the sun does not reach are black;
   the bright cases come from air scattering and reflections that miss into the sky, each with its own bound
   (`VICTORY_AMBIENT_AIR`, default 2.5 indoors; `VICTORY_REFLECT_*`).
+- `next-engine` deleted, locally and on GitHub, with the owner's yes: its two commits held only patches for
+  ReVIctory 5ccd6e4 and 631b2ed, both older than 0.2.0's 44406e7. The repository has only `main` now.
+- Owner: the frame rate swings a lot in play and hitches. A helper reads everything we noted, the code's pacing
+  paths and the other helpers' reports, for a ranked plan of fixes and input-free tests for smoothness.
