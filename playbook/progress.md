@@ -357,3 +357,5 @@ RESEARCH.md and backlog.md as well.
   place back). With the driver cache warm: 22.8 min on 4 threads, 11.2 on 12; cold on the new DXIL, about 23 min in two
   parts. The launcher's choosable shader cache folder merged (048dd78, 7807f84; 43 tests). City1 on the release build:
   39.2 ms (25.5 fps), 1 frame over 100 ms in 15 minutes, no device error, pictures right. House1 1 of 1 (140148).
+- Release 0.4.0 published 2026-12-07 (tag on 4bda1fb, built and packed from a fresh clone in `C:\pg-release-040`,
+  attestation and both signatures checked, `what_` 2 passed).

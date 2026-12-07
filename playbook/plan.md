@@ -33,7 +33,7 @@ ours). The owner wants results, many helpers at once, and no long run campaigns.
 | L6 | Release 0.3.1: `LARP_CLZERO_PATCH` (41.9 against 43.7 ms in City1), DRED off again | lead | done 2026-12-07 (a023ce0) |
 | L7 | `LARP_WAIT_SPIN_US` (larp PR #1629) alone, City1 and House1, two boots each against the same evening's baseline (parked on `park/wait-spin`, one boot with it lost the device) | lead | done: 50 µs in release 0.3.2 (frames over 50 ms about halved, the frame the same) |
 | L8 | Release 0.3.3: the world-entry device loss fixed in larp (`LARP_WHOLE`), five ports for the Xeon and 16 GB (#1549, #1277, #1640, #1576, #1587 in part, #1447) | lead | House1 3 of 3, City1 39.9 ms; released 2026-12-07 |
-| L9 | Release 0.4.0: larp 1.2.3-amd.2 (`dfb8574`) as base, #2233, pipelines made on more threads at the menu with driver creations capped, the launcher's choosable shader cache folder | lead, helper | first start about 23 min (34 to 35 before), City1 39.2 ms over 15 min |
+| L9 | Release 0.4.0: larp 1.2.3-amd.2 (`dfb8574`) as base, #2233, pipelines made on more threads at the menu with driver creations capped, the launcher's choosable shader cache folder | lead, helper | first start about 23 min (34 to 35 before), City1 39.2 ms over 15 min, House1 1 of 1; released 2026-12-07 |
 
 Parked on the ReVIctory engine: `up6`, `smooth1` (the smoothness switches, the sweep without a drain),
 `diff-avx2`, `early-list`, the interior stand-in tuning (N3 to N6, N8). They stay in C:\vt-pr\up5 for reference.
