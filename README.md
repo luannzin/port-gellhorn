@@ -14,7 +14,7 @@ for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
 frames a second. Release 0.2.0 renders about **27 frames a second** in the first room (22 in release 0.1.1),
 24 to 28 in the city standing still and 8 to 16 in the prologue's cutscene. Release 0.3.0 moves the engine to
-[larp](https://github.com/gamingwithhomie/larp), and 0.3.1 renders **about 24 frames a second** in the same city spot standing still, with
+[larp](https://github.com/gamingwithhomie/larp), and 0.3.2 renders **about 25 frames a second** in the same city spot standing still, with
 interiors lit by real ray tracing and no pipeline made while playing. FSR frame generation shows about double
 that, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
 ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
@@ -55,7 +55,7 @@ How a play starts here:
    download the same engine ready-made from the release, signed by me. No file of NVIDIA's is fetched or packed.
 2. The launcher starts `larp.exe run game_scarlett_master.exe --execute --console series-s` with the values of
    `presets\larp-rx7600.txt`: FSR 3.1 drawing at half size and showing 1920x1080, frame generation off, a limit of 30
-   frames a second, no mods, the game's world detail at half and held there, and the patch's switches, each line with
+   frames a second, no mods, the game's world detail at 0.35 and held there, and the patch's switches, each line with
    its reason. The
    four that larp's menu in the game (F10) changes too are kept in larp's `settings.ini`, the others are environment
    variables. On an RX 7600 it adds `--stream-budget 2500`, 2,500 MB for streamed textures and geometry, which is
@@ -71,7 +71,7 @@ On this PC, with larp:
 |---|---|
 | First start, to the game's menu with the pipelines made | 34 to 35 minutes (2,064 and 2,101 s) |
 | Later starts, to the game's menu | 34 to 46 seconds |
-| The city standing still (the spot of every City1 run) | 23.9 frames a second rendered (41.9 ms in the middle) in release 0.3.1, 2 frames over 100 ms in 2.5 minutes. 21.1 (47.3 ms) in release 0.3.0, with the device-removed data on |
+| The city standing still (the spot of every City1 run) | 25.3 frames a second rendered (39.5 ms in the middle) in release 0.3.2, 1 frame over 100 ms in 15 minutes. 23.9 (41.9 ms) in release 0.3.1, 21.1 (47.3 ms) in release 0.3.0 with the device-removed data on |
 | The same, plain larp with FSR on Quality | 18.5 frames a second |
 | The same, before the ported CPU cuts, the upload dedup and the held world detail | 19.5 frames a second (51.3 ms), 54 frames over 100 ms |
 | A house's interior, lit right | 22.3 frames a second (44.9 ms), 15 frames over 100 ms in 90 seconds, with device-removed data on. Without it, the device was lost on entering it in 3 boots of 3 |
@@ -93,7 +93,7 @@ Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on
 | "Gone Fishing", the crash of [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passes | I played it to the end on the 0.5.0 engine, the island included. 0.1.1's engine lacked upstream's crash fixes for AMD cards |
 | Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it. Interiors in the city come out too bright or black |
 | Dark specks in corners | Open | See [Known problems](#known-problems) |
-| Launcher, English and Portuguese | [Version 0.3.1](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 37 tests pass. Not tried on another PC yet |
+| Launcher, English and Portuguese | [Version 0.3.2](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 37 tests pass. Not tried on another PC yet |
 | Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room |
 | 30 frames a second rendered | Open | Some runs in the first room pass it (the best 31.6 ms), not the middle of them (36.7 and 37.6 ms in release 0.2.0's runs), and not the city |
 | The open world | Works, slow | I played the city for about 100 minutes on the 0.5.0 engine: 15 to 20 frames a second by my count, with drops and hitches. Standing still, release 0.2.0 renders 24 to 28 (35 to 41 ms a frame) |
@@ -126,6 +126,15 @@ of those loops was done by larp's exception handler, about 30,000 times a second
 patched once into plain x86-64 and never traps again. Standing in the city: 23.9 frames a second (41.9 ms), against
 22.9 the same evening without it. If a save loses the device when the world shows (the game closes with
 0x887A0006), set `LARP_D3D12_DRED=1` in the environment and try it again.
+
+**Release 0.3.2** adds a second fix of mine for Intel processors, `LARP_MWAITX_PATCH`: the game's spin waits use
+AMD's `monitorx` and `mwaitx`, about 24,000 traps a second in the city, now patched once in place. It also has
+the world detail at 0.35 with a coarser small-object cull, and larp pull request #1629's wait polling (50 µs, by
+vanya890), which about halves the frames over 50 ms. Standing in the city: 25.3 frames a second (39.5 ms) over 15 minutes, against
+23.9 in 0.3.1. The game's window is named Port Gellhorn. The 15 boots behind it ([RESEARCH.md](RESEARCH.md), section
+13) also say what is left: no thread of the game runs at 100 %, the card has finished each frame 0.3 ms after it is
+shown, and neither a third of the pixels, nor RAM, nor large pages, nor longer wait polling moves the 40 ms. The
+game's own job graph sets it, at this Xeon's speed per core. larp 1.2.0 has no change there.
 
 ## Launcher
 

@@ -35,6 +35,13 @@ LARP_CLZERO_PTR_LOOP=1
 # Ours: the title's first clzero loop, which faulted about 30,000 times a second in the city, is patched once into
 # plain x86-64 (rep stosb over the same lines). Measured: 41.9 ms a frame in the city against 43.7 ms, one boot each.
 LARP_CLZERO_PATCH=1
+# Ours: the title's monitorx and mwaitx spin waits, about 24,000 traps a second on this Intel processor, are patched
+# once into plain x86-64 at their first fault. Measured: 40.8 ms a frame in the city against 41.9 ms, one boot each.
+LARP_MWAITX_PATCH=1
+# Ported from vanya890's larp PR #1629: the title's single-object waits poll for 50 µs before they block. Measured:
+# frames over 50 ms 14 to 32 in five three-minute boots against 30 to 45 without; the middle frame stays the same.
+# Longer polls take processor time from the title's own jobs (2 ms: 41.7 ms a frame against 39.7).
+LARP_WAIT_SPIN_US=50
 # Ported from larp PR #424 by kirksw: copy-queue recording on a worker of its own, contiguous uploads coalesced.
 # kirksw measured submission preparation at 7.1 to 10.3 ms without the six LARP_OPT_ lines and 1.8 to 2.2 ms with
 # them, on an i7-12700K.
@@ -67,10 +74,10 @@ LARP_KEPT_MIPS_MB=512
 
 # --- The world's detail and the pipelines ---
 
-# The title's own world detail at half: fewer objects drawn far away. The extreme fork reached about 32 fps in its
-# city with it on larp 1.1.6-amd (i5-12400F, the same card). The title sets it back to 1.0 during each load, so the
-# next line holds it.
-LARP_TITLE_SETTINGS=lod_scale=0.5
+# The title's own world detail at 0.35 and its small-object cull at 1.5: fewer objects for the title's jobs to handle
+# far away. Measured: 39.9 ms a frame in the city against 40.8 at 0.5, the same street in the pictures. The title sets
+# them back during each load, so the next line holds them.
+LARP_TITLE_SETTINGS=lod_scale=0.35,small_cull_threshold=1.5
 # Ported: keeps the world detail, small-object cull and vehicle detail the last settings apply asked for, after the
 # title's own start-up resets them. After ReVIctory's detail.rs and the extreme fork.
 LARP_LOD_HOLD=1

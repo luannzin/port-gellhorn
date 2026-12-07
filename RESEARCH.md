@@ -2172,3 +2172,49 @@ the 5 places patched during boot.
 `LARP_WAIT_SPIN_US` is larp PR #1629 by vanya890 (title waits polled briefly before blocking; 6 to 8 % on a 5800X3D in
 the research report). It is parked on the branch `park/wait-spin` of our larp checkout and not in the patch: the one
 boot with it lost the device, and the hang at world entry comes and goes, so one boot proves nothing either way.
+
+### The 40 ms wall (2026-12-06 night to 2026-12-07; release 0.3.2)
+
+Two more fixes of ours, then a hunt for what holds the frame at about 40 ms, several guesses per boot where a boot
+could answer them together (a switch stepped every 30 s inside one run, or counters logged beside the frame lines).
+Every boot is City1 standing, FSR at half size, scored over the world's last 180 s unless said.
+
+| Boot | Change from the line above it | Middle frame | Over 50 ms | Note |
+|---|---|---|---|---|
+| 194224 (0.3.1) | | 41.9 ms | 87 | the release |
+| 220153 (A) | `LARP_MWAITX_PATCH=1`: the title's monitorx/mwaitx spin waits (about 24,000 traps a second) patched once | 40.8 ms | | pictures right |
+| 224521 (C) | `lod_scale=0.35,small_cull_threshold=1.5` | 39.9 ms | | the same street |
+| 231829 (G) | `LARP_WAIT_SPIN_US=50` | 40.1 ms | 18 | against 30 to 45 in the boots without it |
+| 232934 (H) | FSR at a third (0.333) | 40.1 ms | 29 | the card is not what holds the frame |
+| 233550 (I) | `LARP_CORES=title` (each console processor its own core) | 44.4 ms | 246 | worse; not used |
+| 234456 (J) | FTZ/DAZ A/B on the title's threads | 40.3 ms | 32 | the title sets FTZ/DAZ itself (MXCSR 0x9fbf); the A/B turned itself off |
+| 235509 (K) | every mirrored title buffer on the card (`LARP_CARD_LEAST_KB=64`) | 40.5 ms | 14 | no mirrored copies here: the buffers are fed or uploaded copies, already on the card |
+| 000427 (L) | wait spin stepped 0, 50, 500, 2000 µs every 30 s, 3 rounds | 39.7, 39.5, 40.3, 41.7 ms | 19 | 50 µs caught 63 % of about 30,000 waits a second, 2 ms 94 % |
+| 002546 (M) | `LARP_LARGE_PAGES_MB=3072` hours after a reboot | 40.2 ms | 19 | 194 of 1,617 MB got large pages, the rest error 1450 |
+| 003416 (N) | the same right after a reboot | 39.9 ms | 36 | all four regions (1,617 MB) in large pages; no gain |
+| 004013 (O) | release 0.3.2's preset (no large pages), 15 minutes | 39.5 ms (25.3 fps) | 126 | 1 over 100 ms in 23,095 frames; no device loss; pictures right |
+
+What the boots show, beside the frame:
+
+- **The card is not behind.** At each present the card has finished everything before it (0 presents in flight;
+  the present lands 0.3 ms after the call), and the thread that submits never waits for the card. The card's 85 to
+  89 % "busy" is the title's submissions spread over the frame, and it barely moves with a third of the pixels.
+- **No thread of the process runs at 100 %.** Twelve job workers of the title run at 48 to 66 % of a core each and
+  sit blocked in `WaitForSingleObjectEx` 28 % of the time (`LARP_SAMPLE`). Their time is the title's own code
+  (vector math, `exp2f`, `memmove`); larp's own code is under 1 % on them.
+- **Memory is not it.** In play 2 GB of RAM stays free and the page reads are mostly 0 to 200 a second
+  (`Win32_PerfFormattedData_PerfOS_Memory`). Large pages for the title's 2 MiB-page reservations changed nothing.
+- **Waking is not it.** Polling longer before a wait blocks catches more of the waits and makes the frame slower: the
+  spinning takes processor time from the title's jobs.
+- **The power plan is not it.** It is already "Ultra Performance" with the processor's least state at 100 %.
+
+So the 40 ms are the title's job graph at this Xeon's speed per core: about 2.9 GHz on Broadwell cores, where the
+Series S runs Zen 2 cores at 3.6 GHz. larp 1.2.0 has no change for the title's processor work (its 69 commits since
+our base are shaders, ray tracing and pipelines), so it would not move this either. What is left on this PC is less
+work for the title's jobs (world detail and culling, as above) and frame generation for what is shown.
+
+Release 0.3.2's preset adds `LARP_MWAITX_PATCH=1`, `LARP_WAIT_SPIN_US=50` and the 0.35/1.5 world detail. The
+diagnostics stay in the patch, each off unless set: `LARP_SAMPLE` with each thread's MXCSR, `LARP_FTZ_AB`,
+`LARP_WAIT_SPIN_AB` and `LARP_WAIT_SPIN_ALERTABLE`, `LARP_CARD_LEAST_KB` and `LARP_CARD_MOST_MB`,
+`LARP_LARGE_PAGES_MB` (it needs the Windows right "Lock pages in memory"), and `LARP_DSP_ASYNC` (the reverb's
+convolution on a thread of larp's: the audio thread 7 % lighter, the frame the same, not yet heard by a player).

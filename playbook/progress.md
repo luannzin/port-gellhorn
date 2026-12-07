@@ -327,3 +327,12 @@ RESEARCH.md and backlog.md as well.
   channels of four; the owner buys no RAM); the E5 v4 takes no turbo unlock (only v3 does); large pages do not fit
   in 16 GB; PR #1611 (scratch on the card) works on the card, which is not the limit. The kernel's Meltdown
   mitigation off is the owner's call (a security loss).
+- 2026-12-07, the 40 ms wall (RESEARCH.md section 13, boots A to O): `LARP_MWAITX_PATCH` (ours) 40.8 ms against
+  41.9; `lod_scale=0.35,small_cull_threshold=1.5` 39.9; `LARP_WAIT_SPIN_US=50` the same frame, frames over 50 ms 14 to
+  32 against 30 to 45. Ruled out, several per boot: the card (FSR at a third gives the same 40.1 ms; the card is done
+  0.3 ms after each present), RAM paging (2 GB free in play), `LARP_CORES=title` (44.4, worse), denormals (the title
+  sets FTZ/DAZ), small buffers over the bus (already on the card), wake latency (spin 0/50/500/2000 us: 39.7, 39.5,
+  40.3, 41.7), large pages (the owner granted "Lock pages in memory"; all 1,617 MB of the title's 2 MiB-page
+  reservations right after a reboot: 39.9), the power plan (already Ultra Performance). What is left is the title's
+  job graph at this Xeon's speed per core; larp 1.2.0 has no change there. Into release 0.3.2: the mwaitx patch, the
+  wait spin, the 0.35/1.5 world detail, the window named Port Gellhorn.
