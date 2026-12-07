@@ -15,10 +15,11 @@ As cloned it can't draw on Windows 10, and the first run that did draw showed a 
 frames a second. Release 0.2.0 renders about **27 frames a second** in the first room (22 in release 0.1.1),
 24 to 28 in the city standing still and 8 to 16 in the prologue's cutscene. Release 0.3.0 moves the engine to
 [larp](https://github.com/gamingwithhomie/larp), and 0.3.3 renders **about 25 frames a second** in the same city spot standing still, with
-interiors lit by real ray tracing and no pipeline made while playing. FSR frame generation shows about double
+interiors lit by real ray tracing and no pipeline made while playing, and on AMD cards it no longer loses the
+device as the world first shows. FSR frame generation shows about double
 that, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
-ReVIctory commit, a launch script with this PC's settings, and every run's numbers, the ones that
-failed too.
+larp commit (a ReVIctory commit up to 0.2.0), a launcher with this PC's settings, and every run's numbers, the ones
+that failed too.
 
 > This repository and its releases have no game files and no code of the game. You need your own
 > copy of the game, with its files readable on disk. Nothing here decrypts anything. Only the
@@ -79,24 +80,25 @@ On this PC, with larp:
 
 ## Status
 
-Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.2.0, as of
-2026-12-06:
+Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.3.3 on
+larp, as of 2026-12-07. Rows not measured on larp yet give release 0.2.0's engine (ReVIctory 0.5.0) and say so:
 
 | Part | Status | How far |
 |---|---|---|
 | Menus, with the keyboard | Works | Every run below starts through them |
-| The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right |
-| The first playable room | Works | About 27 frames a second rendered in release 0.2.0, 22 in release 0.1.1 |
-| FSR frame generation, FSR 3.1 and 4 | Works | Up to 40 frames a second shown |
-| Sound | Works | 97 to 100 % of real time in the cutscene |
-| Saves | Works | The game's own; a read that failed with "os error 32" is fixed |
-| "Gone Fishing", the crash of [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passes | I played it to the end on the 0.5.0 engine, the island included. 0.1.1's engine lacked upstream's crash fixes for AMD cards |
-| Indirect light | Partly | Ray tracing's structures are off, so the game's own light without it. Interiors in the city come out too bright or black |
-| Dark specks in corners | Open | See [Known problems](#known-problems) |
-| Launcher, English and Portuguese | [Version 0.3.3](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 37 tests pass. Not tried on another PC yet |
-| Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room |
-| 30 frames a second rendered | Open | Some runs in the first room pass it (the best 31.6 ms), not the middle of them (36.7 and 37.6 ms in release 0.2.0's runs), and not the city |
-| The open world | Works, slow | I played the city for about 100 minutes on the 0.5.0 engine: 15 to 20 frames a second by my count, with drops and hitches. Standing still, release 0.2.0 renders 24 to 28 (35 to 41 ms a frame) |
+| The open world, standing still | Works | 25.1 frames a second rendered (39.9 ms in the middle) in release 0.3.3, 1 frame over 100 ms in 3 minutes |
+| Entering the world on AMD cards | Fixed in 0.3.3 | A save inside a house passed 6 boots of 6; up to 0.3.2 the device was lost (0x887A0006) in about 3 boots of 4 |
+| Indirect light | Works | larp traces real rays: interiors lit right. A house's interior about 22 frames a second |
+| FSR frame generation | Works | About double shown, the HUD kept out of the made frames |
+| Pipelines | Works | All made at the game's menu: the first start takes 34 to 35 minutes, later ones 34 to 46 seconds, none made while playing |
+| Launcher, English and Portuguese | [Version 0.3.3](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 37 tests pass. Measured on this PC only |
+| 30 frames a second rendered | Open | The game's own job graph at this Xeon's speed per core holds the frame at about 40 ms ([RESEARCH.md](RESEARCH.md), section 13) |
+| The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
+| The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
+| Sound | Works | 97 to 100 % of real time in the cutscene (0.2.0's engine) |
+| Saves | Works | The game's own; larp keeps them in `%LOCALAPPDATA%\larp`, and the launcher copies ReVIctory's there |
+| "Gone Fishing", the crash of [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passes | I played it to the end on the 0.5.0 engine, the island included; not yet on larp |
+| Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room (0.2.0's engine) |
 
 Each change to the layer's code comes with unit tests: 700 in the graphics part, 320 in the shader
 translator, 44 in the texture formats and 257 in the system part passed on the engine of release 0.2.0
@@ -670,6 +672,20 @@ RX 7600 (run 101028, the same cutscene, shared memory up to 7,310 of 7,449 MB). 
 compared at full size yet.
 
 ## Known problems
+
+On release 0.3.3 (larp):
+
+- **About 25 frames a second rendered** standing in the city, not 30; about double shown with frame generation. On
+  this PC the game's own job threads hold the frame, not the card (RESEARCH.md, section 13).
+- **The first start takes 34 to 35 minutes** at the game's menu while larp makes every pipeline. Later starts take
+  well under a minute.
+- **16 GB of RAM is tight.** The game commits about 16 GB; close the browser and anything else that holds memory.
+- **Lost devices.** The one seen here at world entry on AMD cards (0x887A0006) is fixed in 0.3.3. If the game
+  still closes with a lost device, the launcher's **Report a problem** makes a zip for an issue; look into it before
+  you send it.
+- **Measured on this PC only.** Players run it on other PCs; their numbers and faults are welcome as issues.
+
+On release 0.2.0's engine (ReVIctory 0.5.0), kept for the record:
 
 - **About 27 frames a second rendered** in the first room, 24 to 28 in the city standing still and 8 to 16 in the
   prologue's cutscene, not 30; about double shown only with frame generation.

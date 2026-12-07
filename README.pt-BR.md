@@ -10,7 +10,8 @@ O [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) roda a versão de Xbox 
 com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 9070 XT. Este projeto o faz rodar num PC
 bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
 motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.3.3 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
-parado, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado durante o jogo.
+parado, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado durante o jogo, e em placas
+AMD não derruba mais a placa quando o mundo aparece.
 
 > Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
 > arquivos legíveis no disco. Nada aqui descriptografa nada.
@@ -58,19 +59,23 @@ Neste PC, com o larp:
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S (1280x720 desenhado, 1920x1080 na tela), na versão 0.2.0, até 2026-12-06:
+Medido nesse único PC, perfil do Series S, na versão 0.3.3 com o larp, até 2026-12-07. As linhas ainda não medidas
+no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 
 | Parte | Como está |
 |---|---|
 | Menus, com o teclado | Funciona |
-| Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo |
-| Primeira sala jogável | Funciona: cerca de 27 frames por segundo na versão 0.2.0 (22 na 0.1.1) |
-| Geração de frames FSR | Funciona: cerca do dobro na tela |
+| A cidade, parado | Funciona: 25,1 quadros por segundo desenhados (39,9 ms no meio) na versão 0.3.3, 1 quadro acima de 100 ms em 3 minutos |
+| Entrar no mundo com placa AMD | Corrigido na 0.3.3: um save dentro de uma casa passou em 6 de 6 boots; até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4 |
+| Luz indireta | Funciona: o larp faz ray tracing de verdade, os interiores ficam com a luz certa |
+| Geração de frames FSR | Funciona: cerca do dobro na tela, sem o HUD nos quadros feitos |
+| Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva 34 a 35 minutos, depois 34 a 46 segundos |
+| 30 frames por segundo de verdade | Ainda não: as threads do próprio jogo, na velocidade por núcleo deste Xeon, seguram o quadro em uns 40 ms |
+| Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo (motor da 0.2.0) |
+| Primeira sala jogável | Funciona: cerca de 27 frames por segundo (motor da 0.2.0); ainda não medida no larp |
 | Som e saves | Funcionam |
-| Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 frames por segundo na primeira sala |
-| A cidade | Funciona, devagar: joguei uns 100 minutos, 15 a 20 frames por segundo na minha contagem, com travadas. Parado, a versão 0.2.0 desenha 24 a 28 (35 a 41 ms por frame). Os interiores ficam claros ou escuros demais |
-| "Gone Fishing", o crash da [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passa: joguei até o fim no motor 0.5.0, a ilha inclusive |
-| 30 frames por segundo de verdade | Ainda não: só em alguns testes na primeira sala |
+| Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 frames por segundo na primeira sala (motor da 0.2.0) |
+| "Gone Fishing", o crash da [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passa: joguei até o fim no motor 0.5.0, a ilha inclusive; ainda não no larp |
 
 Desde a versão 0.2.0 o motor do launcher é o ReVIctory 0.5.0 com as minhas mudanças e as correções de crash. A
 primeira sala levou 36,7 e 37,6 ms por frame em dois testes da versão 0.2.0 (27,2 e 26,6 frames por segundo). Em
