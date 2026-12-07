@@ -65,7 +65,7 @@ fn beside(dirs: &Dirs, name: &str) -> PathBuf {
     dirs.title_data().join(name)
 }
 
-fn cannot(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+pub fn cannot(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| {
         let full = e.raw_os_error() == Some(112);
         if full {
@@ -76,8 +76,8 @@ fn cannot(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     }
 }
 
-/// Every file below `dir`. A link is an error: the game makes none.
-fn walk(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+/// Every file below `dir`. A link is an error: the game makes none, nor does larp in its cache.
+pub fn walk(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
     fn down(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;

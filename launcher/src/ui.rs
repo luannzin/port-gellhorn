@@ -1,11 +1,12 @@
 //! The window: the steps to get ready, then one page each for playing, video, controls, saves, logs and updates.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Align, Context, Layout, Ui, ViewportCommand};
 
+use crate::cache::{self, There};
 use crate::engine::{self, Status, Tool};
 use crate::i18n::{self, l, num, span, t, tenth, tf};
 use crate::look::{self, Picture, fault, mono, muted, prose, row, section, soft, strong};
@@ -71,26 +72,31 @@ fn next_step(own: &str, game: bool, engine: Status) -> Step {
     steps.iter().find(|(_, done)| !done).map_or(Step::Ready, |(step, _)| *step)
 }
 
-/// A long job: the engine.
+/// A long job: the engine, or the shader cache.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum What {
     /// Ready-made.
     Get,
     /// From its source code.
     Build,
+    /// The shader cache into another folder.
+    Move,
 }
 
-/// What a file was picked for.
+/// What a file or folder was picked for.
 enum For {
     Game,
     Source,
     Import,
     Export(Backup),
+    Cache,
 }
 
 enum Event {
     Checked([Tool; 3]),
     Picked(For, PathBuf),
+    /// The bytes in a cache folder.
+    Measured(PathBuf, u64),
 }
 
 pub struct App {
@@ -124,6 +130,12 @@ pub struct App {
     deleted: Option<PathBuf>,
     /// Both settings files as they were before a reset.
     before_reset: Option<(String, String)>,
+    /// The shader cache's folder, and its bytes once they are counted.
+    cache_size: Option<(PathBuf, Option<u64>)>,
+    /// A folder picked for the cache, and what is in it, until the player says what to do there.
+    cache_pick: Option<(PathBuf, There)>,
+    /// What happened to the cache, said under it.
+    cache_note: Option<Result<String, String>>,
     updates: Receiver<Result<Update, String>>,
     update: Option<Update>,
     update_problem: Option<String>,
@@ -167,6 +179,9 @@ impl App {
             name: String::new(),
             deleted: None,
             before_reset: None,
+            cache_size: None,
+            cache_pick: None,
+            cache_note: None,
             update: None,
             update_problem: None,
             tx,
@@ -246,23 +261,30 @@ impl App {
             For::Export(b) => {
                 (t("Save the backup as a zip"), format!("{zip}|*.zip"), format!("gellhorn-{}.zip", b.stamp), true)
             }
+            For::Cache => (t("Pick a folder for the shader cache"), String::new(), String::new(), false),
         };
         let filter = if filter.contains('|') { filter } else { format!("{filter}|{filter}") };
         std::thread::spawn(move || {
-            if let Some(path) = win::pick(&title, &filter, &name, save) {
+            let path = match what {
+                For::Cache => win::pick_folder(&title),
+                _ => win::pick(&title, &filter, &name, save),
+            };
+            if let Some(path) = path {
                 let _ = tx.send(Event::Picked(what, path));
                 ctx.request_repaint();
             }
         });
     }
 
-    /// `copy`: a copy of the source that the player has.
-    fn start(&mut self, what: What, copy: Option<PathBuf>, ctx: &Context) {
+    /// `folder`: a copy of the source that the player has, or where the cache goes.
+    fn start(&mut self, what: What, folder: Option<PathBuf>, ctx: &Context) {
         if self.work.is_some() {
             return;
         }
         self.failed = None;
         self.note = None;
+        self.cache_pick = None;
+        self.cache_note = None;
         let (dirs, repaint) = (self.dirs.clone(), ctx.clone());
         let tools = self.tools.clone();
         let work = work::start(
@@ -274,8 +296,12 @@ impl App {
                     let (Some(git), Some(cargo)) = (path(0), path(1)) else {
                         return Err(t("Install the missing tools first."));
                     };
-                    engine::build(&dirs, &git, &cargo, copy.as_deref(), job)
+                    engine::build(&dirs, &git, &cargo, folder.as_deref(), job)
                 }
+                What::Move => match &folder {
+                    Some(to) => cache::move_to(&dirs, to, job, saves::busy),
+                    None => Ok(()),
+                },
             },
         );
         self.work = Some((what, work));
@@ -309,6 +335,14 @@ impl App {
                 Event::Picked(For::Export(backup), path) => {
                     self.say(saves::export(&backup, &path).map(|()| t("The zip is made.")));
                 }
+                Event::Picked(For::Cache, path) => self.look_at(path),
+                Event::Measured(path, bytes) => {
+                    if let Some((dir, size)) = &mut self.cache_size
+                        && *dir == path
+                    {
+                        *size = Some(bytes);
+                    }
+                }
             }
         }
         match self.updates.try_recv() {
@@ -316,12 +350,25 @@ impl App {
             Ok(Err(problem)) => self.update_problem = Some(problem),
             Err(_) => {}
         }
-        if let Some((_, work)) = &self.work
+        if let Some((what, work)) = &self.work
             && let Some(end) = work.state().ended
         {
-            let stopped = work.stopped();
+            let (what, stopped, title) = (*what, work.stopped(), work.state().title);
             self.work = None;
             match end {
+                // The cache's word is said under it.
+                _ if what == What::Move => {
+                    self.cache_size = None;
+                    let done = if title == "Copy the shader cache" {
+                        t("The cache is copied and in use. The old folder stays as it was.")
+                    } else {
+                        t("The cache is moved.")
+                    };
+                    if !stopped {
+                        self.cache_note = Some(end.map(|()| done));
+                    }
+                    self.refresh();
+                }
                 Ok(()) => {
                     self.refresh();
                     self.check(ctx);
@@ -340,6 +387,8 @@ impl App {
             if self.work.is_none() && !self.checking {
                 let before = std::mem::replace(&mut self.running, win::running("larp.exe"));
                 if self.running.is_empty() && !before.is_empty() {
+                    // The game has made more of it.
+                    self.cache_size = None;
                     self.refresh();
                     self.check(ctx);
                 }
@@ -409,6 +458,7 @@ impl App {
             if look::tab(ui, self.page == page, &name, &means, new) && self.page != page {
                 self.page = page;
                 self.note = None;
+                self.cache_note = None;
             }
         }
     }
@@ -454,12 +504,7 @@ impl App {
     }
 
     fn note(&self, ui: &mut Ui) {
-        look::announce(&match &self.note {
-            Some(Ok(text)) => ui.label(strong(text)),
-            Some(Err(text)) => ui.label(fault(text)),
-            None => return,
-        });
-        ui.add_space(8.0);
+        tell(ui, self.note.as_ref());
     }
 
     /// What went wrong with the last job, and the note, on the pages that have no other place for them.
@@ -491,6 +536,8 @@ impl App {
         let (what, state) = (*what, work.state());
         let about = t(match state.title {
             "Build" => l("The engine is made from its source code. The processor is busy with it for a while."),
+            "Move the shader cache" => l("Each file is copied to the other disk. Only then is the old cache deleted."),
+            "Copy the shader cache" => l("Each file is copied. The old folder stays as it is."),
             _ => l("This is done once."),
         });
         self.hero(ui, &t(state.title), &about, |app, ui| {
@@ -504,8 +551,8 @@ impl App {
             look::meter(ui, (state.total > 0).then(|| state.done as f32 / state.total as f32));
             look::line(ui, muted(tf("{} so far", &[&span(state.seconds())])), |ui| {
                 if state.total > 0 {
-                    let download = state.title.starts_with("Get ");
-                    let size = |n: u64| if download { format!("{} MB", n >> 20) } else { num(n) };
+                    let bytes = state.title.starts_with("Get ") || what == What::Move;
+                    let size = |n: u64| if bytes { format!("{} MB", n >> 20) } else { num(n) };
                     ui.label(mono(tf("{} of {}", &[&size(state.done), &size(state.total)])));
                 }
                 if let Some(left) = state.left() {
@@ -519,6 +566,7 @@ impl App {
             ui.label(muted(match what {
                 What::Get => t("If you close this, the download starts over next time."),
                 What::Build => t("You can close this. What is done stays done."),
+                What::Move => t("If you close this or stop it, the cache stays where it was."),
             }));
         });
         true
@@ -578,7 +626,8 @@ impl App {
         });
         section(ui, &t("What it keeps"), |ui| {
             for (name, path) in [
-                (l("Saves, the game's settings and caches"), self.dirs.larp()),
+                (l("Saves and the game's settings"), self.dirs.larp()),
+                (l("Shader cache"), self.dirs.cache(&self.own.text)),
                 (l("Logs and the launcher's settings"), self.dirs.revictory()),
                 (l("The engine and backups"), self.dirs.own()),
             ] {
@@ -761,6 +810,8 @@ impl App {
             ui.add_space(8.0);
             self.memory(ui);
         });
+        // Before the long first start, so that it is made where it stays.
+        self.cache_section(ui);
     }
 
     // --- Play -------------------------------------------------------------------------------------------------------
@@ -974,7 +1025,9 @@ impl App {
     }
 
     fn undo_reset(&mut self) {
+        self.refresh();
         if let Some((own, larp)) = self.before_reset.take() {
+            let own = undone(&own, &self.own.text);
             self.write_both(&own, &larp);
         }
     }
@@ -1160,6 +1213,147 @@ impl App {
         });
     }
 
+    // --- The shader cache -------------------------------------------------------------------------------------------
+
+    /// Where the shader cache is and how big it is, and a way to keep it in another folder.
+    fn cache_section(&mut self, ui: &mut Ui) {
+        let dir = self.dirs.cache(&self.own.text);
+        self.measure(&dir, ui.ctx());
+        section(ui, &t("Shader cache"), |ui| {
+            row(ui, soft(t("Folder")), |ui| {
+                ui.add(egui::Label::new(mono(short(&dir))).truncate());
+            });
+            row(ui, soft(t("Size")), |ui| {
+                ui.label(mono(match self.cache_size.as_ref().and_then(|(_, size)| *size) {
+                    Some(bytes) => format!("{} GB", tenth(pc::gb(bytes))),
+                    None => t("measuring…"),
+                }));
+            });
+            row(ui, soft(t("Free disk")), |ui| {
+                ui.label(mono(format!("{} GB", tenth(pc::gb(win::disk_free(&dir))))));
+            });
+            ui.add_space(8.0);
+            ui.label(prose(t("The engine keeps here the shaders and pipelines it makes on the first start, about 2.5 GB. It can be on another disk, or be a cache that another install of the engine made.")));
+            ui.add_space(8.0);
+            ui.label(muted(t(
+                "AMD's driver keeps a cache of its own, DxcCache, in your AppData folder. It stays where it is.",
+            )));
+            ui.add_space(8.0);
+            let enabled = !self.busy();
+            if self.game_runs() {
+                ui.label(muted(t("Close the game first.")));
+                ui.add_space(8.0);
+            }
+            match self.cache_pick.clone() {
+                Some((to, there)) => self.cache_choice(ui, &to, there, enabled),
+                None => {
+                    ui.horizontal_wrapped(|ui| {
+                        if look::button(ui, enabled, t("Change folder…")).clicked() {
+                            self.pick(For::Cache, ui.ctx());
+                        }
+                        let default = self.dirs.default_cache();
+                        if dir != default && look::button(ui, enabled, t("Back to the default folder")).clicked() {
+                            self.look_at(default);
+                        }
+                    });
+                }
+            }
+            ui.add_space(8.0);
+            tell(ui, self.cache_note.as_ref());
+        });
+    }
+
+    /// What to do with the folder that was picked.
+    fn cache_choice(&mut self, ui: &mut Ui, to: &Path, there: There, enabled: bool) {
+        row(ui, soft(t("New folder")), |ui| {
+            ui.add(egui::Label::new(mono(short(to))).truncate());
+        });
+        ui.label(prose(match there {
+            There::Cache => t("A cache is there already. It is used as it is."),
+            There::Empty => t("The folder is empty."),
+        }));
+        let free = pc::gb(win::disk_free(to));
+        if free < cache::LOW_GB {
+            look::line(ui, soft(t("Free disk")), |ui| {
+                look::sign(ui, State::Doubt, &t("may not be enough"));
+                ui.label(prose(tf(
+                    "Only {} GB are free there. The cache takes about 2.5 GB, and more as you play.",
+                    &[&tenth(free)],
+                )));
+            });
+        }
+        // A folder that the player chose may be another install's cache too.
+        let kept = cache::kept(&self.dirs, &self.own.text);
+        if there == There::Empty && kept {
+            ui.label(prose(t("A move copies the cache there. The old folder stays as it is, as another install may use it. Delete it yourself when nothing needs it.")));
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            match there {
+                There::Cache => {
+                    if look::primary(ui, enabled, t("Use the cache that is there")).clicked() {
+                        self.use_folder(to, t("The cache there is in use now."));
+                    }
+                }
+                There::Empty => {
+                    let name = if kept { t("Copy my cache there") } else { t("Move my cache there") };
+                    if look::primary(ui, enabled, name).clicked() {
+                        self.start(What::Move, Some(to.to_owned()), ui.ctx());
+                    }
+                    if look::button(ui, enabled, t("Start empty there")).clicked() {
+                        let old = self.dirs.cache(&self.own.text);
+                        let done = if cache::holds(&old) {
+                            tf(
+                                "The cache starts empty there. The old one stays in {} until you delete it.",
+                                &[&short(&old)],
+                            )
+                        } else {
+                            t("Done.")
+                        };
+                        self.use_folder(to, done);
+                    }
+                }
+            }
+            if look::button(ui, true, t("Cancel")).clicked() {
+                self.cache_pick = None;
+            }
+        });
+    }
+
+    /// Whether the cache may go into the folder that was picked, and what is there.
+    fn look_at(&mut self, to: PathBuf) {
+        self.cache_note = None;
+        self.cache_pick = None;
+        match cache::look(&self.dirs, &self.own.text, &to) {
+            Ok(there) => self.cache_pick = Some((to, there)),
+            Err(e) => self.cache_note = Some(Err(e)),
+        }
+    }
+
+    /// Makes `to` the cache in use as it is, after a last look at it.
+    fn use_folder(&mut self, to: &Path, done: String) {
+        let chosen =
+            cache::look(&self.dirs, &self.own.text, to).and_then(|_| cache::choose(&self.dirs, &mut self.own, to));
+        self.cache_pick = None;
+        self.cache_size = None;
+        self.cache_note = Some(chosen.map(|()| done));
+        self.refresh();
+    }
+
+    /// Counts the cache's bytes in the background, once for each folder.
+    fn measure(&mut self, dir: &Path, ctx: &Context) {
+        if self.cache_size.as_ref().is_some_and(|(measured, _)| measured == dir) {
+            return;
+        }
+        self.cache_size = Some((dir.to_owned(), None));
+        let (tx, ctx, dir) = (self.tx.clone(), ctx.clone(), dir.to_owned());
+        std::thread::spawn(move || {
+            let bytes = cache::size(&dir);
+            let _ = tx.send(Event::Measured(dir, bytes));
+            ctx.request_repaint();
+        });
+    }
+
     // --- Updates ----------------------------------------------------------------------------------------------------
 
     fn updates_page(&mut self, ui: &mut Ui) {
@@ -1229,6 +1423,7 @@ impl App {
         if self.way == What::Build && !self.can_make() {
             self.tools(ui);
         }
+        self.cache_section(ui);
         section(ui, &t("About"), |ui| {
             ui.label(prose(t("The only official download is github.com/luannzin/port-gellhorn/releases. Port Gellhorn never gives you the game. Any site, video or chat that offers it under this name is fake.")));
             ui.add_space(8.0);
@@ -1280,6 +1475,22 @@ impl eframe::App for App {
             });
         });
     }
+}
+
+/// The launcher's settings `before` a reset, with the shader cache where it is `now`: it may have moved since, and the
+/// folder it left may be gone.
+fn undone(before: &str, now: &str) -> String {
+    settings::with(before, "cache_dir", get(now, "cache_dir").unwrap_or(""))
+}
+
+/// What was done, or why it was not, read out to a screen reader too.
+fn tell(ui: &mut Ui, what: Option<&Result<String, String>>) {
+    look::announce(&match what {
+        Some(Ok(text)) => ui.label(strong(text)),
+        Some(Err(text)) => ui.label(fault(text)),
+        None => return,
+    });
+    ui.add_space(8.0);
 }
 
 /// How long that is ago, in whole minutes from the first one on.
@@ -1420,5 +1631,13 @@ mod tests {
         assert_eq!(step(ready, true, false), Step::Engine);
         // An engine of an older launcher is not played with this launcher's settings: the new one comes first.
         assert_eq!(next_step(ready, true, Status::Older), Step::Engine);
+    }
+
+    #[test]
+    fn undoing_a_reset_leaves_the_shader_cache_where_it_is() {
+        let before = "console=series-x\ncache_dir=D:\\old\n";
+        assert_eq!(get(&undone(before, "console=series-s\ncache_dir=E:\\new\n"), "cache_dir"), Some(r"E:\new"));
+        assert_eq!(get(&undone(before, "console=series-s\n"), "cache_dir"), Some(""));
+        assert_eq!(get(&undone(before, ""), "console"), Some("series-x"));
     }
 }

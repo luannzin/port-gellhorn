@@ -44,6 +44,11 @@ Como um jogo começa aqui:
    passo de shaders nem aquecimento antes, como tinha com o ReVIctory.
 4. O larp guarda caches, saves e configurações em `%LOCALAPPDATA%\larp`. No primeiro jogo o launcher copia os saves do
    ReVIctory pra lá. Nada do ReVIctory é movido nem apagado.
+5. O cache de shaders, uns 2,5 GB depois da primeira vez, pode ficar em outra pasta. A seção "Cache de shaders" do
+   launcher, no passo 1ª vez e em Atualizações, move ele pra lá, ou começa vazio lá, ou aponta pra um cache que
+   outra instalação já fez, o que poupa a longa primeira vez. Só as pastas de cache do próprio larp se movem, e um
+   cache numa pasta que você escolheu é copiado, não movido, porque outra instalação pode usar ele. Nós passamos a
+   pasta pro larp como `LARP_CACHE_DIR`. O `%LOCALAPPDATA%\AMD\DxcCache` da própria AMD fica onde está.
 
 Neste PC, com o larp:
 

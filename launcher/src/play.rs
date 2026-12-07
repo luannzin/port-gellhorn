@@ -26,7 +26,7 @@ fn larp(dirs: &Dirs, own: &File, pc: &Pc) -> Command {
         out.env("LARP_GAME_DIR", folder);
     }
     // larp's own places, named so that a test's home is used too. fsr\ and shader-replace\ are found beside larp.exe.
-    out.env("LARP_CACHE_DIR", dirs.larp().join("cache"));
+    out.env("LARP_CACHE_DIR", dirs.cache(&own.text));
     out.env("LARP_DATA_DIR", dirs.larp().join("data"));
     // A log without the colours of a terminal.
     out.env("NO_COLOR", "1");
@@ -139,6 +139,8 @@ mod tests {
     fn the_game_gets_a_short_environment() {
         let (dirs, mut own) = home("run");
         own.set("skip_intro", "1").unwrap();
+        let cache = dirs.local.join(r"other disk\cache");
+        own.set("cache_dir", &cache.to_string_lossy()).unwrap();
         tell(&dirs, "run-ends=3221225477\n");
         unsafe { std::env::set_var("PORT_GELLHORN_SECRET", "not for the game") };
         assert_eq!(run_game(&dirs).unwrap(), 0xC000_0005);
@@ -148,6 +150,8 @@ mod tests {
         assert!(get(&got, "args").unwrap().contains("game_scarlett_master.exe --execute --console series-s"), "{got}");
         assert_eq!(get(&got, "LARP_SKIP_INTRO"), Some("1"));
         assert_eq!(get(&got, "LARP_RESOLUTION"), Some("1920x1080"));
+        // The shader cache where the player put it.
+        assert_eq!(get(&got, "LARP_CACHE_DIR"), cache.to_str());
         // The menu in the game can change these, so they are in its file and not in the environment.
         assert_eq!(get(&got, "LARP_FRAME_RATE"), None);
         let larp = File::ini(dirs.larp_settings());

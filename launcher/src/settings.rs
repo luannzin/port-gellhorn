@@ -24,6 +24,14 @@ impl Dirs {
     pub fn larp(&self) -> PathBuf {
         self.local.join("larp")
     }
+    /// larp's own place for its shader cache.
+    pub fn default_cache(&self) -> PathBuf {
+        self.larp().join("cache")
+    }
+    /// The shader cache in use: the folder `cache_dir` of the launcher's settings (`own`), or larp's own place.
+    pub fn cache(&self, own: &str) -> PathBuf {
+        get(own, "cache_dir").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| self.default_cache())
+    }
     /// What the launcher keeps: the source, the engine, backups.
     pub fn own(&self) -> PathBuf {
         self.local.join("port-gellhorn")
