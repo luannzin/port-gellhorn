@@ -348,3 +348,6 @@ RESEARCH.md and backlog.md as well.
   and #1640 (a quad-mask pipeline variant never holds the frame; `LARP_QUAD_VARIANT_WAIT` off), #1576, #1587 in part
   and #1447 (cuts in larp's threads). House1 3 of 3 (033130, 033411, 033645) and City1 39.9 ms (25.1 fps), 1 frame
   over 100 ms, with all of it. Into release 0.3.3. The arms' diagnostic switches stay in a stash, not in the patch.
+- Release 0.3.3 published 2026-12-07 (tag on 72d457c, built and packed from a fresh clone in `C:\pg-release-033`,
+  attestation and both signatures checked, `what_` 2 passed). A first tag pushed by mistake on 4db6dcb (the commit
+  had failed) was deleted within a minute and its build cancelled before it made a draft.
