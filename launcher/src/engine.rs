@@ -22,9 +22,9 @@ use crate::{net, update, win};
 const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION"), "-win64.zip");
 
 const REPOSITORY: &str = "https://github.com/gamingwithhomie/larp";
-/// Git names a commit after what is in it, so this is also the check of the source. It is on larp's channel for AMD
-/// cards, `amd-test`.
-pub const COMMIT: &str = "ce348092685660b771abfbcd8792b73c7b30a4f8";
+/// Git names a commit after what is in it, so this is also the check of the source. It is larp's release for AMD
+/// cards `v1.2.3-amd.2`.
+pub const COMMIT: &str = "dfb857461bb539e645abc4ef4e2f17bf2c0bb257";
 /// This repository's changes to larp. Empty while there are none, and then nothing is applied.
 const PATCH: &str = include_str!("../../patches/larp-rx7600.patch");
 

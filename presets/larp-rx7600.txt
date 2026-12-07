@@ -58,8 +58,6 @@ LARP_OPT_ASYNC_RESET=1
 LARP_OPT_TEX_POOL=1
 # Ported: a batch of 16 copies or more that is already in order and apart skips the copy planner's sort.
 LARP_COPY_RUNS_ORDERED=1
-# Ported: the write-watch journal indexes its ranges above 32, so asking ahead is not a walk of the whole list.
-LARP_JOURNAL_INDEX=1
 
 # --- The bus and the memory: uploads over PCIe 3.0 x8 and 16 GB of RAM. ---
 

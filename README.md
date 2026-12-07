@@ -41,7 +41,7 @@ that failed too.
 ## What this is and how it runs
 
 From release 0.3.0 the engine is [larp](https://github.com/gamingwithhomie/larp), from its channel for AMD cards:
-branch `amd-test`, commit `ce34809` (its release 1.1.12-amd), GPL-3.0-or-later. Up to release 0.2.0 it was ReVIctory with my patch, and every
+its release 1.2.3-amd.2, commit `dfb8574` (from release 0.4.0; 0.3.x was 1.1.12-amd, `ce34809`), GPL-3.0-or-later. Up to release 0.2.0 it was ReVIctory with my patch, and every
 number from [Status](#status) down is from that engine. larp is another fork of VIctory. Like ReVIctory it loads the
 Xbox Series build's own code and answers what the game asks of the console. Unlike my patch on ReVIctory, it feeds the
 game's graphics memory to the card without page guards or comparing copies, traces real rays, and makes every
@@ -374,7 +374,7 @@ cd port-gellhorn
 .\setup.ps1
 ```
 
-`setup.ps1` clones larp at commit `ce34809` of its channel for AMD cards into `larp\`, applies
+`setup.ps1` clones larp at commit `dfb8574` (its release 1.2.3-amd.2 for AMD cards) into `larp\`, applies
 `patches\larp-rx7600.patch` when it holds anything, and builds. It fetches Microsoft's D3D12 Agility SDK 1.621.0 from
 nuget.org and AMD's FSR 2.4.0 files from ReVIctory's repository at a fixed commit, and puts each in place only with its
 SHA-256 and its maker's signature. The first build takes [to measure].

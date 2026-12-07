@@ -19,7 +19,7 @@ AMD não derruba mais a placa quando o mundo aparece.
 ## O que é e como roda
 
 A partir da versão 0.3.0 o motor é o [larp](https://github.com/gamingwithhomie/larp), do canal dele para placas AMD:
-branch `amd-test`, commit `ce34809` (a versão 1.1.12-amd dele), GPL-3.0-or-later. Até a versão 0.2.0 era o ReVIctory com o meu patch, e todos os
+a versão 1.2.3-amd.2 dele, commit `dfb8574` (desde a versão 0.4.0; a 0.3.x era a 1.1.12-amd, `ce34809`), GPL-3.0-or-later. Até a versão 0.2.0 era o ReVIctory com o meu patch, e todos os
 números de [O que funciona](#o-que-funciona) pra baixo são daquele motor. O larp é outro fork do VIctory. Como o
 ReVIctory, ele carrega o próprio código da versão de Xbox Series e responde o que o jogo pede ao console. Diferente do
 meu patch no ReVIctory, ele leva a memória gráfica do jogo pra placa sem páginas vigiadas nem comparação de cópias, faz
