@@ -30,7 +30,7 @@ ours). The owner wants results, many helpers at once, and no long run campaigns.
 | L3 | Launcher and setup on larp: the variables mapped to `LARP_*`, setup builds larp at the pinned commit with `patches\larp-rx7600.patch`, players' saves and settings kept, NVIDIA files left out, the crash-choice test restated, README draft | helper | done (`larp-base`, 4 commits, 37 tests); merged at 0.3.0 |
 | L4 | Join L1 to L3, one boot each in the city and the house (frame, hitch counts, pictures), the owner's play; it must beat 0.2.0 (24 to 28 fps standing in City1) | lead, owner | CP6 with the release preset: 22.9 fps standing in City1 (43.7 ms, 10 frames over 100 ms), pictures right; under 0.2.0 standing, released anyway at the owner's word (2026-12-06). The owner plays it with `C:\vt-pr\tools\play-larp.ps1` |
 | L5 | Release 0.3.0 on larp (with keyboard and mouse, so 0.2.1 folds into it) | lead | done 2026-12-06 (89fcd34) |
-| L6 | Release 0.3.1: `LARP_CLZERO_PATCH` (41.9 against 43.7 ms in City1), DRED off again | lead | under way |
+| L6 | Release 0.3.1: `LARP_CLZERO_PATCH` (41.9 against 43.7 ms in City1), DRED off again | lead | done 2026-12-07 (a023ce0) |
 | L7 | `LARP_WAIT_SPIN_US` (larp PR #1629) alone, City1 and House1, two boots each against the same evening's baseline (parked on `park/wait-spin`, one boot with it lost the device) | lead | open |
 
 Parked on the ReVIctory engine: `up6`, `smooth1` (the smoothness switches, the sweep without a drain),
