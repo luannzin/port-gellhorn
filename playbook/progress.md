@@ -336,3 +336,5 @@ RESEARCH.md and backlog.md as well.
   reservations right after a reboot: 39.9), the power plan (already Ultra Performance). What is left is the title's
   job graph at this Xeon's speed per core; larp 1.2.0 has no change there. Into release 0.3.2: the mwaitx patch, the
   wait spin, the 0.35/1.5 world detail, the window named Port Gellhorn.
+- Release 0.3.2 published 2026-12-07 (tag on 0245aee, built and packed from a fresh clone in `C:\pg-release-032`,
+  attestation and both signatures checked, `what_` 2 passed). Not tested in it: a save inside a house (House1).
