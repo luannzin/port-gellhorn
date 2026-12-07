@@ -159,7 +159,9 @@ Os problemas conhecidos, todas as medições e o que não deu certo estão no [R
    arquivo só, sem instalação, em português e inglês.
 2. Abra. São quatro passos: ele confere o PC, pede a sua cópia do jogo (`game_scarlett_master.exe`, versão 1.0.2.1),
    baixa o motor pronto e abre o jogo.
-3. A primeira vez é lenta, e isso é normal: espere no menu do jogo até ele seguir.
+3. A primeira vez é lenta, e isso é normal: espere no menu do jogo até ele seguir (uns 23 minutos neste PC). Quer o
+   cache de shaders em outro disco, ou já tem um feito por outra instalação? Escolha a pasta em "Cache de shaders",
+   no passo 1ª vez ou em Atualizações.
 4. Já tem uma versão anterior? O launcher oferece a nova na página Atualizações. Aperta **Reiniciar pra atualizar**.
    Depois ele pede o motor novo, **Baixar o motor novo**. O primeiro jogo depois disso é lento de novo, como da
    primeira vez, e os seus saves do ReVIctory vêm junto como cópias.
