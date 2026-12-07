@@ -36,7 +36,17 @@ the first play (see "Where things are").
   states: Windows cannot store and rebuild a running program.
 - **Logs.** The last 10 logs, and one button that makes a report. The report is a zip on your disk with names and
   folders taken out. It goes nowhere unless you send it. Look into it first.
-- **Updates.** The launcher's version, the engine's, and the way back to the engine before.
+- **Updates.** The launcher's version, the engine's, the way back to the engine before, and the shader cache.
+
+The shader cache is what the first play makes for half an hour: about 2.5 GB in 125,000 files. Its section, on the
+First play step and on Updates, shows the folder, its size and the free space of its disk. "Change folder…" opens
+Windows' folder picker. A folder that holds a cache already, from another install for example, is used as it is, and
+nothing is copied. An empty one takes your cache, moved there, or a new empty one. A move on the same disk renames the
+folders; onto another disk it copies every file, checks each file's size, and only then deletes the old cache. A move
+that fails or that you stop leaves the old cache in use. The launcher refuses a folder in the game's folder or its own,
+a whole disk, a network folder, one it cannot write, one inside the cache, and one with other files in it. It warns when
+the disk has under 5 GB free. AMD's driver keeps a cache of its own, `%LOCALAPPDATA%\AMD\DxcCache`; the launcher never
+touches it.
 
 Everything works with the keyboard alone: Tab and Shift+Tab move, Space or Enter presses, Page Up and Page Down scroll.
 Nothing moves when Windows' animations are off.
@@ -78,7 +88,8 @@ your PC's, and larp loads no mods (`LARP_NO_MODS=1`).
 
 | Folder or file | What |
 |---|---|
-| `%LOCALAPPDATA%\larp` | What the engine keeps: caches (`cache`), saves and settings (`data\7952987A`) |
+| `%LOCALAPPDATA%\larp` | What the engine keeps: saves and settings (`data\7952987A`), and its shader cache (`cache`) unless you chose another folder for it |
+| The shader cache | `%LOCALAPPDATA%\larp\cache`, or the folder `cache_dir` in `gellhorn.txt` names. The launcher gives it to larp as `LARP_CACHE_DIR` |
 | `%LOCALAPPDATA%\larp\data\7952987A\settings.ini` | Settings shared with larp's menu in the game (F10) |
 | `%LOCALAPPDATA%\revictory\gellhorn.txt` | The launcher's own settings |
 | `%LOCALAPPDATA%\revictory\logs` | The game's logs: what larp printed |
@@ -90,8 +101,8 @@ yet. Nothing of ReVIctory's is moved or deleted, and its `settings.ini` and `tem
 to larp. It happens once (`carried-from-revictory.txt` beside them says so), so saves you clear in larp do not come
 back.
 
-To remove it all, delete `port-gellhorn.exe` and these three folders. **Your saves are in them.** Nothing is in the
-registry.
+To remove it all, delete `port-gellhorn.exe` and these three folders, and the shader cache if you put it elsewhere.
+**Your saves are in them.** Nothing is in the registry.
 
 ## Check a download
 

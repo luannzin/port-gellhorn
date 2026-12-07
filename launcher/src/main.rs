@@ -3,6 +3,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod cache;
 mod engine;
 mod i18n;
 mod look;

@@ -120,7 +120,8 @@ const LINES: &[(&str, &str)] = &[
         "You can close this at any time. It goes on where it stopped.",
         "Você pode fechar a qualquer momento. Continua de onde parou.",
     ),
-    ("Saves, the game's settings and caches", "Saves, configurações do jogo e caches"),
+    ("Saves and the game's settings", "Saves e configurações do jogo"),
+    ("Shader cache", "Cache de shaders"),
     ("Logs and the launcher's settings", "Registros e configurações do launcher"),
     ("The engine and backups", "O motor e os backups"),
     ("Start", "Começar"),
@@ -539,6 +540,72 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Open the official page", "Abrir a página oficial"),
     ("Open AMD's drivers", "Abrir os drivers da AMD"),
+    // the shader cache
+    ("Folder", "Pasta"),
+    ("Size", "Tamanho"),
+    ("measuring…", "medindo…"),
+    (
+        "The engine keeps here the shaders and pipelines it makes on the first start, about 2.5 GB. It can be on another disk, or be a cache that another install of the engine made.",
+        "O motor guarda aqui os shaders e pipelines que faz na primeira vez, uns 2,5 GB. Ele pode ficar em outro disco, ou ser um cache que outra instalação do motor fez.",
+    ),
+    (
+        "AMD's driver keeps a cache of its own, DxcCache, in your AppData folder. It stays where it is.",
+        "O driver da AMD guarda um cache próprio, o DxcCache, na sua pasta AppData. Ele fica onde está.",
+    ),
+    ("Change folder…", "Trocar de pasta…"),
+    ("Back to the default folder", "Voltar pra pasta padrão"),
+    ("Pick a folder for the shader cache", "Escolha uma pasta pro cache de shaders"),
+    ("New folder", "Pasta nova"),
+    ("A cache is there already. It is used as it is.", "Já tem um cache lá. Ele é usado como está."),
+    ("The folder is empty.", "A pasta está vazia."),
+    (
+        "Only {} GB are free there. The cache takes about 2.5 GB, and more as you play.",
+        "Só tem {} GB livres lá. O cache ocupa uns 2,5 GB, e mais conforme você joga.",
+    ),
+    ("Use the cache that is there", "Usar o cache que está lá"),
+    ("The cache there is in use now.", "O cache de lá está em uso agora."),
+    ("Move my cache there", "Mover meu cache pra lá"),
+    ("Start empty there", "Começar vazio lá"),
+    (
+        "The cache starts empty there. The old one stays in {} until you delete it.",
+        "O cache começa vazio lá. O antigo fica em {} até você apagar.",
+    ),
+    ("Cancel", "Cancelar"),
+    ("Move the shader cache", "Mover o cache de shaders"),
+    (
+        "Each file is copied to the other disk and checked. Only then is the old cache deleted.",
+        "Cada arquivo é copiado pro outro disco e conferido. Só depois o cache antigo é apagado.",
+    ),
+    (
+        "If you close this or stop it, the cache stays where it was.",
+        "Se você fechar isto ou parar, o cache fica onde estava.",
+    ),
+    ("The cache is moved.", "O cache foi movido."),
+    ("Pick a folder on a disk of this PC, not on a network.", "Escolha uma pasta num disco deste PC, não numa rede."),
+    ("Pick a folder, not a whole disk.", "Escolha uma pasta, não um disco inteiro."),
+    ("This is the folder in use already.", "Esta já é a pasta em uso."),
+    ("This folder is inside the cache in use.", "Esta pasta fica dentro do cache em uso."),
+    (
+        "This folder is inside the game's folder, which is only read.",
+        "Esta pasta fica dentro da pasta do jogo, que só é lida.",
+    ),
+    (
+        "This folder is inside the launcher's own folder, which it replaces and cleans.",
+        "Esta pasta fica dentro da pasta do próprio launcher, que ele troca e limpa.",
+    ),
+    ("This folder cannot be written: {}", "Não dá pra escrever nesta pasta: {}"),
+    (
+        "This folder has other files in it. Pick an empty one, or make a new one.",
+        "Esta pasta tem outros arquivos. Escolha uma vazia, ou crie uma nova.",
+    ),
+    (
+        "The cache is moved and in use. The old folder could not be emptied: {}",
+        "O cache foi movido e está em uso. A pasta antiga não pôde ser esvaziada: {}",
+    ),
+    (
+        "The cache takes {} GB and only {} GB are free there. Nothing was changed.",
+        "O cache ocupa {} GB e só tem {} GB livres lá. Nada foi mudado.",
+    ),
 ];
 
 #[cfg(test)]

@@ -11,7 +11,8 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Security::Cryptography::{CERT_NAME_ATTR_TYPE, CertGetNameStringW};
 use windows_sys::Win32::Security::WinTrust::*;
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::JobObjects::*;
@@ -20,7 +21,10 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
-use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
+use windows_sys::Win32::UI::Shell::{
+    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, ILFree, IsUserAnAdmin, SHBrowseForFolderW,
+    SHGetPathFromIDListW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -83,6 +87,14 @@ pub fn disk_free(path: &Path) -> u64 {
     let mut free = 0;
     unsafe { GetDiskFreeSpaceExW(wide(there).as_ptr(), &mut free, null_mut(), null_mut()) };
     free
+}
+
+/// Whether the drive of `path` is another computer's, shared over the network.
+pub fn remote(path: &Path) -> bool {
+    // (DRIVE_REMOTE, which windows-sys keeps with a feature of its own.)
+    const DRIVE_REMOTE: u32 = 4;
+    let root = path.ancestors().last().unwrap_or(path);
+    unsafe { GetDriveTypeW(wide(root).as_ptr()) == DRIVE_REMOTE }
 }
 
 pub fn elevated() -> bool {
@@ -276,6 +288,29 @@ pub fn pick(title: &str, filter: &str, name: &str, save: bool) -> Option<PathBuf
     (picked != 0).then(|| PathBuf::from(narrow(&file)))
 }
 
+/// Windows' own window to pick a folder, with a button that makes a new one. Like `pick`, on a thread of its own.
+pub fn pick_folder(title: &str) -> Option<PathBuf> {
+    let title = wide(title);
+    let (mut name, mut path) = ([0u16; 260], [0u16; 260]);
+    let mut ask: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    ask.pszDisplayName = name.as_mut_ptr();
+    ask.lpszTitle = title.as_ptr();
+    ask.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    unsafe {
+        // The window with the button for a new folder needs COM on this thread.
+        let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let list = SHBrowseForFolderW(&ask);
+        let good = !list.is_null() && SHGetPathFromIDListW(list, path.as_mut_ptr()) != 0;
+        if !list.is_null() {
+            ILFree(list);
+        }
+        if com {
+            CoUninitialize();
+        }
+        good.then(|| PathBuf::from(narrow(&path)))
+    }
+}
+
 /// The organization in the certificate that signed `file`, when Windows finds the signature good.
 pub fn signer(file: &Path) -> Option<String> {
     let path = wide(file);
@@ -327,6 +362,7 @@ mod tests {
         let m = memory();
         assert!(m.total > m.free && m.free > 0);
         assert!(disk_free(Path::new(r"C:\not\there")) > 0);
+        assert!(!remote(Path::new(r"C:\not\there")));
         assert!(registry_text(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").is_some());
         assert!(registry_text(r"SOFTWARE\Microsoft", "no such value").is_none());
         assert!(age(std::process::id()).unwrap() < 3600);

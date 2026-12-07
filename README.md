@@ -65,6 +65,10 @@ How a play starts here:
    shader step and no warm-up before it, as there was with ReVIctory.
 4. larp keeps its caches, saves and settings in `%LOCALAPPDATA%\larp`. On the first play the launcher copies
    ReVIctory's saves there. Nothing of ReVIctory's is moved or deleted.
+5. The shader cache, about 2.5 GB after the first start, can live in another folder. The launcher's "Shader cache"
+   section, on the First play step and on Updates, moves it there, or starts it empty there, or points to a cache that
+   another install already made, which then saves the half hour. We hand the folder to larp as `LARP_CACHE_DIR`.
+   AMD's own `%LOCALAPPDATA%\AMD\DxcCache` stays where it is.
 
 On this PC, with larp:
 
