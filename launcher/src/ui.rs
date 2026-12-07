@@ -299,7 +299,7 @@ impl App {
                     engine::build(&dirs, &git, &cargo, folder.as_deref(), job)
                 }
                 What::Move => match &folder {
-                    Some(to) => cache::move_to(&dirs, to, job),
+                    Some(to) => cache::move_to(&dirs, to, job, saves::busy),
                     None => Ok(()),
                 },
             },
@@ -353,14 +353,19 @@ impl App {
         if let Some((what, work)) = &self.work
             && let Some(end) = work.state().ended
         {
-            let (what, stopped) = (*what, work.stopped());
+            let (what, stopped, title) = (*what, work.stopped(), work.state().title);
             self.work = None;
             match end {
                 // The cache's word is said under it.
                 _ if what == What::Move => {
                     self.cache_size = None;
+                    let done = if title == "Copy the shader cache" {
+                        t("The cache is copied and in use. The old folder stays as it was.")
+                    } else {
+                        t("The cache is moved.")
+                    };
                     if !stopped {
-                        self.cache_note = Some(end.map(|()| t("The cache is moved.")));
+                        self.cache_note = Some(end.map(|()| done));
                     }
                     self.refresh();
                 }
@@ -531,9 +536,8 @@ impl App {
         let (what, state) = (*what, work.state());
         let about = t(match state.title {
             "Build" => l("The engine is made from its source code. The processor is busy with it for a while."),
-            "Move the shader cache" => {
-                l("Each file is copied to the other disk and checked. Only then is the old cache deleted.")
-            }
+            "Move the shader cache" => l("Each file is copied to the other disk. Only then is the old cache deleted."),
+            "Copy the shader cache" => l("Each file is copied. The old folder stays as it is."),
             _ => l("This is done once."),
         });
         self.hero(ui, &t(state.title), &about, |app, ui| {
@@ -1021,7 +1025,9 @@ impl App {
     }
 
     fn undo_reset(&mut self) {
+        self.refresh();
         if let Some((own, larp)) = self.before_reset.take() {
+            let own = undone(&own, &self.own.text);
             self.write_both(&own, &larp);
         }
     }
@@ -1276,6 +1282,11 @@ impl App {
                 )));
             });
         }
+        // A folder that the player chose may be another install's cache too.
+        let kept = cache::kept(&self.dirs, &self.own.text);
+        if there == There::Empty && kept {
+            ui.label(prose(t("A move copies the cache there. The old folder stays as it is, as another install may use it. Delete it yourself when nothing needs it.")));
+        }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             match there {
@@ -1285,7 +1296,8 @@ impl App {
                     }
                 }
                 There::Empty => {
-                    if look::primary(ui, enabled, t("Move my cache there")).clicked() {
+                    let name = if kept { t("Copy my cache there") } else { t("Move my cache there") };
+                    if look::primary(ui, enabled, name).clicked() {
                         self.start(What::Move, Some(to.to_owned()), ui.ctx());
                     }
                     if look::button(ui, enabled, t("Start empty there")).clicked() {
@@ -1465,6 +1477,12 @@ impl eframe::App for App {
     }
 }
 
+/// The launcher's settings `before` a reset, with the shader cache where it is `now`: it may have moved since, and the
+/// folder it left may be gone.
+fn undone(before: &str, now: &str) -> String {
+    settings::with(before, "cache_dir", get(now, "cache_dir").unwrap_or(""))
+}
+
 /// What was done, or why it was not, read out to a screen reader too.
 fn tell(ui: &mut Ui, what: Option<&Result<String, String>>) {
     look::announce(&match what {
@@ -1613,5 +1631,13 @@ mod tests {
         assert_eq!(step(ready, true, false), Step::Engine);
         // An engine of an older launcher is not played with this launcher's settings: the new one comes first.
         assert_eq!(next_step(ready, true, Status::Older), Step::Engine);
+    }
+
+    #[test]
+    fn undoing_a_reset_leaves_the_shader_cache_where_it_is() {
+        let before = "console=series-x\ncache_dir=D:\\old\n";
+        assert_eq!(get(&undone(before, "console=series-s\ncache_dir=E:\\new\n"), "cache_dir"), Some(r"E:\new"));
+        assert_eq!(get(&undone(before, "console=series-s\n"), "cache_dir"), Some(""));
+        assert_eq!(get(&undone(before, ""), "console"), Some("series-x"));
     }
 }

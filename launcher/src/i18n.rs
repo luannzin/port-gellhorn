@@ -573,8 +573,28 @@ const LINES: &[(&str, &str)] = &[
     ("Cancel", "Cancelar"),
     ("Move the shader cache", "Mover o cache de shaders"),
     (
-        "Each file is copied to the other disk and checked. Only then is the old cache deleted.",
-        "Cada arquivo é copiado pro outro disco e conferido. Só depois o cache antigo é apagado.",
+        "Each file is copied to the other disk. Only then is the old cache deleted.",
+        "Cada arquivo é copiado pro outro disco. Só depois o cache antigo é apagado.",
+    ),
+    ("Copy the shader cache", "Copiar o cache de shaders"),
+    ("Each file is copied. The old folder stays as it is.", "Cada arquivo é copiado. A pasta antiga fica como está."),
+    (
+        "The cache is copied and in use. The old folder stays as it was.",
+        "O cache foi copiado e está em uso. A pasta antiga ficou como estava.",
+    ),
+    (
+        "A move copies the cache there. The old folder stays as it is, as another install may use it. Delete it yourself when nothing needs it.",
+        "Mover copia o cache pra lá. A pasta antiga fica como está, porque outra instalação pode usar ela. Apague você mesmo quando nada precisar dela.",
+    ),
+    ("Copy my cache there", "Copiar meu cache pra lá"),
+    ("There is a cache in that folder already. Nothing was moved.", "Já tem um cache nessa pasta. Nada foi movido."),
+    (
+        "This folder has a cache and other files beside it. Pick the folder with only the cache.",
+        "Esta pasta tem um cache e outros arquivos junto. Escolha a pasta só com o cache.",
+    ),
+    (
+        "This folder is inside the game's saves, which backups copy and delete.",
+        "Esta pasta fica dentro dos saves do jogo, que os backups copiam e apagam.",
     ),
     (
         "If you close this or stop it, the cache stays where it was.",

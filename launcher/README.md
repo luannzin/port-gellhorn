@@ -38,15 +38,17 @@ the first play (see "Where things are").
   folders taken out. It goes nowhere unless you send it. Look into it first.
 - **Updates.** The launcher's version, the engine's, the way back to the engine before, and the shader cache.
 
-The shader cache is what the first play makes for half an hour: about 2.5 GB in 125,000 files. Its section, on the
-First play step and on Updates, shows the folder, its size and the free space of its disk. "Change folder…" opens
-Windows' folder picker. A folder that holds a cache already, from another install for example, is used as it is, and
-nothing is copied. An empty one takes your cache, moved there, or a new empty one. A move on the same disk renames the
-folders; onto another disk it copies every file, checks each file's size, and only then deletes the old cache. A move
-that fails or that you stop leaves the old cache in use. The launcher refuses a folder in the game's folder or its own,
-a whole disk, a network folder, one it cannot write, one inside the cache, and one with other files in it. It warns when
-the disk has under 5 GB free. AMD's driver keeps a cache of its own, `%LOCALAPPDATA%\AMD\DxcCache`; the launcher never
-touches it.
+The shader cache is what the long first play makes: about 2.5 GB in 125,000 files, in larp's folders `shaders`,
+`pipelines`, `images` and `dstorage`. Its section, on the First play step and on Updates, shows the folder, its size
+and the free space of its disk. "Change folder…" opens Windows' folder picker. A folder that holds a cache already, from
+another install for example, is used as it is, and nothing is copied. An empty one takes your cache, or a new empty
+one. Only larp's four folders go along, never other files. From larp's own place a move on the same disk renames
+them; onto another disk it copies every file and only then deletes the old ones. From a folder you chose, a move copies
+and the old folder stays as it is, as another install may use it. A move that fails, that you stop, or that finds the
+game started leaves the old cache in use. The launcher refuses a folder in the game's folder, in larp's saves
+(`%LOCALAPPDATA%\larp\data`) or in its own folder, a whole disk, a network folder, one it cannot write, one inside the
+cache, one with other files in it, and a cache with other files beside it. It warns when the disk has under 5 GB free.
+AMD's driver keeps a cache of its own, `%LOCALAPPDATA%\AMD\DxcCache`; the launcher never touches it.
 
 Everything works with the keyboard alone: Tab and Shift+Tab move, Space or Enter presses, Page Up and Page Down scroll.
 Nothing moves when Windows' animations are off.
