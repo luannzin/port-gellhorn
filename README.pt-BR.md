@@ -9,7 +9,7 @@
 O [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) roda a versão de Xbox Series de Grand Theft Auto VI no Windows,
 com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 9070 XT. Este projeto o faz rodar num PC
 bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
-motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.3.1 desenha **uns 24 quadros por segundo** no mesmo ponto da cidade,
+motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.3.3 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
 parado, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado durante o jogo.
 
 > Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
@@ -50,10 +50,10 @@ Neste PC, com o larp:
 |---|---|
 | Primeira vez, até o menu do jogo com os pipelines prontos | 34 a 35 minutos (2.064 e 2.101 s) |
 | Das outras vezes, até o menu do jogo | 34 a 46 segundos |
-| A cidade, parado (o ponto de todo teste City1) | 23,9 quadros por segundo desenhados (41,9 ms no meio) na versão 0.3.1, 2 quadros acima de 100 ms em 2,5 minutos. 21,1 (47,3 ms) na versão 0.3.0, com os dados de dispositivo removido ligados |
+| A cidade, parado (o ponto de todo teste City1) | 25,1 quadros por segundo desenhados (39,9 ms no meio) na versão 0.3.3, 1 quadro acima de 100 ms em 3 minutos. 25,3 (39,5 ms) na versão 0.3.2, 1 quadro acima de 100 ms em 15 minutos. 23,9 (41,9 ms) na versão 0.3.1. 21,1 (47,3 ms) na versão 0.3.0, com os dados de dispositivo removido ligados |
 | O mesmo, larp puro com FSR no Qualidade | 18,5 quadros por segundo |
 | O mesmo, antes dos cortes de CPU portados, do envio só das páginas mudadas e do detalhe do mundo mantido | 19,5 quadros por segundo (51,3 ms), 54 quadros acima de 100 ms |
-| O interior de uma casa, com a luz certa | 22,3 quadros por segundo (44,9 ms), 15 quadros acima de 100 ms em 90 segundos, com os dados de dispositivo removido ligados. Sem eles, a placa caiu ao entrar nela em 3 de 3 boots |
+| O interior de uma casa, com a luz certa | 22,3 quadros por segundo (44,9 ms), 15 quadros acima de 100 ms em 90 segundos, com os dados de dispositivo removido ligados. Sem eles, a placa caiu ao entrar nela em 3 de 3 boots até a versão 0.3.2; a versão 0.3.3 entrou nela em 6 de 6 |
 | Primeira sala jogável | ainda não medida no larp |
 
 ## O que funciona
@@ -111,8 +111,26 @@ não é cura.
 Xeon, `LARP_CLZERO_PATCH`. O jogo zera memória com a instrução `clzero` da AMD, que processadores Intel não têm, então
 cada um desses laços passava pelo tratador de exceções do larp, umas 30.000 vezes por segundo na cidade. Agora cada
 laço é trocado uma vez por x86-64 comum e nunca mais cai na exceção. Parado na cidade: 23,9 quadros por segundo
-(41,9 ms), contra 22,9 na mesma noite sem ela. Se um save derrubar a placa quando o mundo aparece (o jogo fecha com
-0x887A0006), ponha `LARP_D3D12_DRED=1` no ambiente e tente de novo.
+(41,9 ms), contra 22,9 na mesma noite sem ela. Os saves que derrubavam a placa quando o mundo aparecia (o jogo
+fechava com 0x887A0006) estão corrigidos na versão 0.3.3, abaixo.
+
+**Versão 0.3.2**: uma segunda correção minha pra processadores Intel, `LARP_MWAITX_PATCH`: as esperas do jogo usam
+`monitorx` e `mwaitx` da AMD, umas 24.000 exceções por segundo na cidade, agora trocadas uma vez no lugar. Também o
+detalhe do mundo em 0,35 e a espera curta do pull request #1629 do larp (50 µs, do vanya890). Parado na cidade: 25,3
+quadros por segundo (39,5 ms) em 15 minutos.
+
+**Versão 0.3.3** corrige a queda da placa ao entrar no mundo (o jogo fechava com 0x887A0006,
+`DXGI_ERROR_DEVICE_HUNG`), vista em placas AMD no Windows 10 desde a 0.3.0, mais com um save dentro de uma casa. O
+larp guarda parte dos buffers em memória reservada, ligada à placa pedaço por pedaço. Deixando cada tipo inteiro, um
+de cada vez, com esse save: com a memória das estruturas de ray tracing inteira passou em 6 de 6 boots, contra uns um
+em quatro antes; posições ou geometria inteiras não ajudaram, e nenhum pedaço tinha sido desligado antes da queda.
+Então, em placas AMD, o larp agora deixa essa memória inteira (`LARP_WHOLE`, meu), sem custo na cidade: 40,1 ms
+contra 39,9, e 6,9 GB na placa contra 7,0. Os dados de dispositivo removido continuam desligados. A versão também traz
+cinco mudanças de outros forks do larp pra um PC como este: as threads do DirectStorage limitadas pela RAM (4 com
+16 GB, não 28) e com prioridade menor (pull request #1549, do Zeref), uma variante de pipeline que nunca segura o
+quadro do jogo enquanto é montada (#1277 e #1640, do Bud-Open e do hederbrian) e três cortes nas threads do próprio
+larp (#1576 e parte do #1587, do eyyun, e #1447, do ExzoTikStyle). Parado na cidade: 25,1 quadros por segundo
+(39,9 ms) com tudo isso, 1 quadro acima de 100 ms em 3 minutos.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 

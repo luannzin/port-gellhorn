@@ -338,3 +338,13 @@ RESEARCH.md and backlog.md as well.
   wait spin, the 0.35/1.5 world detail, the window named Port Gellhorn.
 - Release 0.3.2 published 2026-12-07 (tag on 0245aee, built and packed from a fresh clone in `C:\pg-release-032`,
   attestation and both signatures checked, `what_` 2 passed). Not tested in it: a save inside a house (House1).
+- 2026-12-07 night, the hang at world entry (RESEARCH.md section 13): players on AMD under Windows 10 lost the device
+  when the world first shows; House1 lost it in about 70 to 75 % of boots on 0.3.2. TdrDelay and DRED ruled out by the
+  owner. Arms of House1 boots found it: ray tracing structure memory in larp's reserved buffers hangs this driver;
+  with it whole 6 of 6 passed, positions or geometry whole did not help, no chunk went idle before the hang.
+  `LARP_WHOLE` (ours, 849f607 in `gellhorn-port`) makes it whole on AMD by default. City1 cost none (40.1 against
+  39.9 ms, 6.9 against 7.0 GB on the card).
+- On top, five ports for the Xeon and 16 GB: larp PRs #1549 (DirectStorage workers capped by RAM, 4 not 28), #1277
+  and #1640 (a quad-mask pipeline variant never holds the frame; `LARP_QUAD_VARIANT_WAIT` off), #1576, #1587 in part
+  and #1447 (cuts in larp's threads). House1 3 of 3 (033130, 033411, 033645) and City1 39.9 ms (25.1 fps), 1 frame
+  over 100 ms, with all of it. Into release 0.3.3. The arms' diagnostic switches stay in a stash, not in the patch.

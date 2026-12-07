@@ -2218,3 +2218,49 @@ diagnostics stay in the patch, each off unless set: `LARP_SAMPLE` with each thre
 `LARP_WAIT_SPIN_AB` and `LARP_WAIT_SPIN_ALERTABLE`, `LARP_CARD_LEAST_KB` and `LARP_CARD_MOST_MB`,
 `LARP_LARGE_PAGES_MB` (it needs the Windows right "Lock pages in memory"), and `LARP_DSP_ASYNC` (the reverb's
 convolution on a thread of larp's: the audio thread 7 % lighter, the frame the same, not yet heard by a player).
+
+### The hang at world entry (2026-12-07; release 0.3.3)
+
+Players on AMD cards under Windows 10 reported the device lost when the world first shows (0x887A0006,
+`DXGI_ERROR_DEVICE_HUNG`) on 0.3.1 and earlier; here House1 (a save inside a house) lost it in about 70 to 75 % of
+boots on 0.3.2. The owner ruled out the registry's `TdrDelay` and device-removed data (DRED costs about 3.6 ms a frame
+and did not stop it, section above), so the cause had to be found in larp. Each arm is House1 with 0.3.2's preset
+plus one switch, up to 3 boots, stopped at the first loss:
+
+| Arm | Boots passed | What it tells |
+|---|---|---|
+| `LARP_WINE_NO_SPARSE` (no reserved buffers at all) | 4 of 4 | the hang is in reserved (tiled) buffers |
+| every indirect argument clamped to the buffer (diagnostic) | 4 of 4 | read later as a change of timing, not the cause |
+| the same, clamped only where the arguments come from | 0 of 1 | |
+| a wait between the indirect arguments' writes and their use (diagnostic) | 1 of 4 | not a race on those arguments |
+| reserved geometry buffers made whole | 0 of 1 | |
+| the positions' pool made whole | 0 of 1 | |
+| the positions' pool and the structure memory made whole | 3 of 3 | |
+| the structure memory made whole | 3 of 3 | the cause |
+| structure memory kept reserved, its chunks never unmapped | 0 of 1 | no chunk had gone idle before the hang either |
+| 0.3.3: structure memory whole on AMD by default, with the five ports below | 3 of 3 | 033130, 033411, 033645 |
+
+larp keeps three kinds of large buffers in reserved memory and maps 1 MiB or 64 KiB chunks to them on the graphics
+queue as they are used: the ray tracing positions' pool, the title's memory for acceleration structures, and streamed
+geometry. Only the structure memory matters: with it whole the house passed 6 boots of 6, with either of the others
+whole it was lost at once. The boot with chunks never unmapped lost the device without one chunk of structure memory
+ever going idle, so the hang is not a read of an unmapped chunk; acceleration structures built in and read from
+reserved memory hang this driver as such. `LARP_WHOLE` (ours) names the kinds made whole (`positions`, `structures`,
+`geometry`, or `none`); unset, it is `structures` on AMD and none elsewhere, so no preset line is needed.
+
+The cost in City1, the fix alone against 0.3.2 the same night: 40.1 ms against 39.9, the card's dedicated memory at
+most 6.9 GB against 7.0 (`\GPU Process Memory(*)\Dedicated Usage`). With the five ports: 39.9 ms (25.1 fps), 29
+frames over 50 ms, 1 over 100 ms (the worst 303 ms) in 5,053 frames, no device loss.
+
+The ports, taken from other larp forks for this Xeon and its 16 GB, each with its author kept:
+
+- **DirectStorage** (larp PR #1549, Zeref): its workers capped by RAM, 4 on 16 GB or less instead of one per
+  logical processor (28 here), at below-normal priority, with head-of-line fairness in staging.
+- **Pipeline variants** (#1277, Bud-Open, and #1640, hederbrian): a quad-mask variant of a pipeline spends none of the
+  title's wait budget and never holds its frame; the draw uses the whole-quad pipeline until the variant is made, and
+  then the variant stays. `LARP_QUAD_VARIANT_WAIT=1` waits as before.
+- **larp's own threads** (#1576 and part of #1587, eyyun; #1447, ExzoTikStyle): slots freed with a stamped prefix
+  cursor instead of a rescan of the queue, the write watch's clean-guard scan without allocations and a fast path for
+  a single block, and a submission's cross-queue touch built only when another queue asks for it.
+
+Left out: the diagnostic switches of the arms above (kept in a stash of our larp checkout, not in the patch).
