@@ -14,7 +14,7 @@ for 32 GB of RAM at the very least, and it was made on an RX 9070 XT.
 As cloned it can't draw on Windows 10, and the first run that did draw showed a black world at 9
 frames a second. Release 0.2.0 renders about **27 frames a second** in the first room (22 in release 0.1.1),
 24 to 28 in the city standing still and 8 to 16 in the prologue's cutscene. Release 0.3.0 moves the engine to
-[larp](https://github.com/gamingwithhomie/larp), and 0.3.3 renders **about 25 frames a second** in the same city spot standing still, with
+[larp](https://github.com/gamingwithhomie/larp), and 0.4.0 renders **about 25 frames a second** in the same city spot standing still, with
 interiors lit by real ray tracing and no pipeline made while playing, and on AMD cards it no longer loses the
 device as the world first shows. FSR frame generation shows about double
 that, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
@@ -75,28 +75,28 @@ On this PC, with larp:
 
 | | |
 |---|---|
-| First start, to the game's menu with the pipelines made | 34 to 35 minutes (2,064 and 2,101 s) |
-| Later starts, to the game's menu | 34 to 46 seconds |
-| The city standing still (the spot of every City1 run) | 25.1 frames a second rendered (39.9 ms in the middle) in release 0.3.3, 1 frame over 100 ms in 3 minutes. 25.3 (39.5 ms) in release 0.3.2, 1 frame over 100 ms in 15 minutes. 23.9 (41.9 ms) in release 0.3.1, 21.1 (47.3 ms) in release 0.3.0 with the device-removed data on |
+| First start, to the game's menu with the pipelines made | About 23 minutes in release 0.4.0, measured in two parts (15 minutes as released, then the last 17,470 pipelines in 7.6 minutes with 8 driver compiles at once instead of 4); 11 minutes when AMD's driver cache already holds the card's code. 34 to 35 minutes up to 0.3.3 |
+| Later starts, to the game's menu | 34 to 46 seconds; the pipelines themselves load in 10 to 16 seconds |
+| The city standing still (the spot of every City1 run) | 25.5 frames a second rendered (39.2 ms in the middle) in release 0.4.0, 1 frame over 100 ms in 15 minutes. 25.1 (39.9 ms) in release 0.3.3, 1 frame over 100 ms in 3 minutes. 25.3 (39.5 ms) in release 0.3.2, 1 frame over 100 ms in 15 minutes. 23.9 (41.9 ms) in release 0.3.1, 21.1 (47.3 ms) in release 0.3.0 with the device-removed data on |
 | The same, plain larp with FSR on Quality | 18.5 frames a second |
 | The same, before the ported CPU cuts, the upload dedup and the held world detail | 19.5 frames a second (51.3 ms), 54 frames over 100 ms |
-| A house's interior, lit right | 22.3 frames a second (44.9 ms), 15 frames over 100 ms in 90 seconds, with device-removed data on. Without it, the device was lost on entering it in 3 boots of 3 up to release 0.3.2; release 0.3.3 entered it in 6 boots of 6 |
+| A house's interior, lit right | 22.3 frames a second (44.9 ms), 15 frames over 100 ms in 90 seconds, with device-removed data on. Without it, the device was lost on entering it in 3 boots of 3 up to release 0.3.2; release 0.3.3 entered it in 6 boots of 6, release 0.4.0 in 1 of 1 |
 | First playable room | not measured on larp yet |
 
 ## Status
 
-Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.3.3 on
+Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.4.0 on
 larp, as of 2026-12-07. Rows not measured on larp yet give release 0.2.0's engine (ReVIctory 0.5.0) and say so:
 
 | Part | Status | How far |
 |---|---|---|
 | Menus, with the keyboard | Works | Every run below starts through them |
-| The open world, standing still | Works | 25.1 frames a second rendered (39.9 ms in the middle) in release 0.3.3, 1 frame over 100 ms in 3 minutes |
+| The open world, standing still | Works | 25.5 frames a second rendered (39.2 ms in the middle) in release 0.4.0, 1 frame over 100 ms in 15 minutes |
 | Entering the world on AMD cards | Fixed in 0.3.3 | A save inside a house passed 6 boots of 6; up to 0.3.2 the device was lost (0x887A0006) in about 3 boots of 4 |
 | Indirect light | Works | larp traces real rays: interiors lit right. A house's interior about 22 frames a second |
 | FSR frame generation | Works | About double shown, the HUD kept out of the made frames |
-| Pipelines | Works | All made at the game's menu: the first start takes 34 to 35 minutes, later ones 34 to 46 seconds, none made while playing |
-| Launcher, English and Portuguese | [Version 0.3.3](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 37 tests pass. Measured on this PC only |
+| Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0 (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
+| Launcher, English and Portuguese | [Version 0.4.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 43 tests pass. Measured on this PC only |
 | 30 frames a second rendered | Open | The game's own job graph at this Xeon's speed per core holds the frame at about 40 ms ([RESEARCH.md](RESEARCH.md), section 13) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
@@ -154,6 +154,15 @@ forks for a PC like this one: DirectStorage's workers capped by RAM (4 on 16 GB,
 pull request #1549, Zeref), a pipeline variant that never holds the game's frame while it is made (#1277 and #1640,
 Bud-Open and hederbrian), and three cuts in larp's own threads (#1576 and part of #1587 by eyyun, #1447 by
 ExzoTikStyle). Standing in the city: 25.1 frames a second (39.9 ms) with all of it, 1 frame over 100 ms in 3 minutes.
+
+**Release 0.4.0** moves the engine to larp's AMD release 1.2.3-amd.2 (`dfb8574`), with the patch rebased on it, and
+cuts the first start from 34 to 35 minutes to about 23. larp's shader translator speed-up (pull request #2233) is in,
+and while the game is held at its menu the pipelines are made on 12 threads on 16 GB (16 up to 64 GB, 24 above)
+instead of 4, while only as many as before reach AMD's driver at once, so the memory peak stays under 10 GB.
+In the launcher, the shader cache can live in a folder you choose: move it to another disk, or point to a cache
+another install already made. The new engine's shaders differ from 0.3.x's, so the first start comes once more.
+Standing in the city: 25.5 frames a second (39.2 ms), 1 frame over 100 ms in 15 minutes
+([RESEARCH.md](RESEARCH.md), section 13).
 
 ## Launcher
 
@@ -678,12 +687,13 @@ compared at full size yet.
 
 ## Known problems
 
-On release 0.3.3 (larp):
+On release 0.4.0 (larp):
 
 - **About 25 frames a second rendered** standing in the city, not 30; about double shown with frame generation. On
   this PC the game's own job threads hold the frame, not the card (RESEARCH.md, section 13).
-- **The first start takes 34 to 35 minutes** at the game's menu while larp makes every pipeline. Later starts take
-  well under a minute.
+- **The first start takes about 23 minutes** at the game's menu while larp makes every pipeline, and it comes again
+  on 0.4.0 even with 0.3.x's cache: the new engine's shaders are new to it and to AMD's driver. Later starts take
+  well under a minute. A cache made by another install can be chosen in the launcher.
 - **16 GB of RAM is tight.** The game commits about 16 GB; close the browser and anything else that holds memory.
 - **Lost devices.** The one seen here at world entry on AMD cards (0x887A0006) is fixed in 0.3.3. If the game
   still closes with a lost device, the launcher's **Report a problem** makes a zip for an issue; look into it before

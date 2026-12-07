@@ -351,3 +351,9 @@ RESEARCH.md and backlog.md as well.
 - Release 0.3.3 published 2026-12-07 (tag on 72d457c, built and packed from a fresh clone in `C:\pg-release-033`,
   attestation and both signatures checked, `what_` 2 passed). A first tag pushed by mistake on 4db6dcb (the commit
   had failed) was deleted within a minute and its build cancelled before it made a draft.
+- 2026-12-07 afternoon, release 0.4.0 work (RESEARCH.md section 13, "The first start"): our patch rebased on larp's
+  AMD release 1.2.3-amd.2 (branch `gellhorn-123` in `C:\vt-pr\larp-123`, on top of `d33b40c7`), with #2233 and the
+  menu's pipelines made on 12 threads on 16 GB while driver creations stay at 4 (cf0b9278 gives a crashed worker's
+  place back). With the driver cache warm: 22.8 min on 4 threads, 11.2 on 12; cold on the new DXIL, about 23 min in two
+  parts. The launcher's choosable shader cache folder merged (048dd78, 7807f84; 43 tests). City1 on the release build:
+  39.2 ms (25.5 fps), 1 frame over 100 ms in 15 minutes, no device error, pictures right. House1 1 of 1 (140148).

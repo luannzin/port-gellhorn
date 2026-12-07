@@ -9,7 +9,7 @@
 O [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) roda a versão de Xbox Series de Grand Theft Auto VI no Windows,
 com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 9070 XT. Este projeto o faz rodar num PC
 bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
-motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.3.3 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
+motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.4.0 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
 parado, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado durante o jogo, e em placas
 AMD não derruba mais a placa quando o mundo aparece.
 
@@ -54,27 +54,27 @@ Neste PC, com o larp:
 
 | | |
 |---|---|
-| Primeira vez, até o menu do jogo com os pipelines prontos | 34 a 35 minutos (2.064 e 2.101 s) |
-| Das outras vezes, até o menu do jogo | 34 a 46 segundos |
-| A cidade, parado (o ponto de todo teste City1) | 25,1 quadros por segundo desenhados (39,9 ms no meio) na versão 0.3.3, 1 quadro acima de 100 ms em 3 minutos. 25,3 (39,5 ms) na versão 0.3.2, 1 quadro acima de 100 ms em 15 minutos. 23,9 (41,9 ms) na versão 0.3.1. 21,1 (47,3 ms) na versão 0.3.0, com os dados de dispositivo removido ligados |
+| Primeira vez, até o menu do jogo com os pipelines prontos | Uns 23 minutos na versão 0.4.0, medidos em duas partes (15 minutos como lançada, depois os últimos 17.470 pipelines em 7,6 minutos com 8 compilações do driver ao mesmo tempo em vez de 4); 11 minutos quando o cache do driver da AMD já tem o código da placa. 34 a 35 minutos até a 0.3.3 |
+| Das outras vezes, até o menu do jogo | 34 a 46 segundos; os pipelines em si carregam em 10 a 16 segundos |
+| A cidade, parado (o ponto de todo teste City1) | 25,5 quadros por segundo desenhados (39,2 ms no meio) na versão 0.4.0, 1 quadro acima de 100 ms em 15 minutos. 25,1 (39,9 ms) na versão 0.3.3, 1 quadro acima de 100 ms em 3 minutos. 25,3 (39,5 ms) na versão 0.3.2, 1 quadro acima de 100 ms em 15 minutos. 23,9 (41,9 ms) na versão 0.3.1. 21,1 (47,3 ms) na versão 0.3.0, com os dados de dispositivo removido ligados |
 | O mesmo, larp puro com FSR no Qualidade | 18,5 quadros por segundo |
 | O mesmo, antes dos cortes de CPU portados, do envio só das páginas mudadas e do detalhe do mundo mantido | 19,5 quadros por segundo (51,3 ms), 54 quadros acima de 100 ms |
-| O interior de uma casa, com a luz certa | 22,3 quadros por segundo (44,9 ms), 15 quadros acima de 100 ms em 90 segundos, com os dados de dispositivo removido ligados. Sem eles, a placa caiu ao entrar nela em 3 de 3 boots até a versão 0.3.2; a versão 0.3.3 entrou nela em 6 de 6 |
+| O interior de uma casa, com a luz certa | 22,3 quadros por segundo (44,9 ms), 15 quadros acima de 100 ms em 90 segundos, com os dados de dispositivo removido ligados. Sem eles, a placa caiu ao entrar nela em 3 de 3 boots até a versão 0.3.2; a versão 0.3.3 entrou nela em 6 de 6, a 0.4.0 em 1 de 1 |
 | Primeira sala jogável | ainda não medida no larp |
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S, na versão 0.3.3 com o larp, até 2026-12-07. As linhas ainda não medidas
+Medido nesse único PC, perfil do Series S, na versão 0.4.0 com o larp, até 2026-12-07. As linhas ainda não medidas
 no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 
 | Parte | Como está |
 |---|---|
 | Menus, com o teclado | Funciona |
-| A cidade, parado | Funciona: 25,1 quadros por segundo desenhados (39,9 ms no meio) na versão 0.3.3, 1 quadro acima de 100 ms em 3 minutos |
+| A cidade, parado | Funciona: 25,5 quadros por segundo desenhados (39,2 ms no meio) na versão 0.4.0, 1 quadro acima de 100 ms em 15 minutos |
 | Entrar no mundo com placa AMD | Corrigido na 0.3.3: um save dentro de uma casa passou em 6 de 6 boots; até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4 |
 | Luz indireta | Funciona: o larp faz ray tracing de verdade, os interiores ficam com a luz certa |
 | Geração de frames FSR | Funciona: cerca do dobro na tela, sem o HUD nos quadros feitos |
-| Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva 34 a 35 minutos, depois 34 a 46 segundos |
+| Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0 (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
 | 30 frames por segundo de verdade | Ainda não: as threads do próprio jogo, na velocidade por núcleo deste Xeon, seguram o quadro em uns 40 ms |
 | Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo (motor da 0.2.0) |
 | Primeira sala jogável | Funciona: cerca de 27 frames por segundo (motor da 0.2.0); ainda não medida no larp |
@@ -141,6 +141,15 @@ cinco mudanças de outros forks do larp pra um PC como este: as threads do Direc
 quadro do jogo enquanto é montada (#1277 e #1640, do Bud-Open e do hederbrian) e três cortes nas threads do próprio
 larp (#1576 e parte do #1587, do eyyun, e #1447, do ExzoTikStyle). Parado na cidade: 25,1 quadros por segundo
 (39,9 ms) com tudo isso, 1 quadro acima de 100 ms em 3 minutos.
+
+**Versão 0.4.0** passa o motor para a versão 1.2.3-amd.2 do larp para AMD (`dfb8574`), com o patch refeito em cima
+dela, e corta a primeira vez de 34 a 35 minutos para uns 23. Entra a aceleração do tradutor de shaders do larp (pull
+request #2233), e enquanto o jogo espera no menu os pipelines são montados em 12 threads com 16 GB (16 até 64 GB, 24
+acima) em vez de 4, mas só tantos quanto antes chegam ao driver da AMD ao mesmo tempo, então o pico de memória fica
+abaixo de 10 GB. No launcher, o cache de shaders pode ficar numa pasta que você escolhe: mover pra outro disco, ou
+apontar pra um cache que outra instalação já fez. Os shaders do motor novo são diferentes dos da 0.3.x, então a
+primeira vez acontece de novo. Parado na cidade: 25,5 quadros por segundo (39,2 ms), 1 quadro acima de 100 ms em 15
+minutos.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 

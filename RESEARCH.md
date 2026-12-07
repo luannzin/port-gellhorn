@@ -2264,3 +2264,35 @@ The ports, taken from other larp forks for this Xeon and its 16 GB, each with it
   a single block, and a submission's cross-queue touch built only when another queue asks for it.
 
 Left out: the diagnostic switches of the arms above (kept in a stash of our larp checkout, not in the patch).
+
+### The first start, and larp 1.2.3 (2026-12-07; release 0.4.0)
+
+The patch now sits on larp's AMD release 1.2.3-amd.2 (`dfb8574`) instead of 1.1.12-amd (`ce34809`), and adds
+upstream's shader translator speed-up (larp PR #2233, bit-exact; its cache key changes, so 0.3.x's cache is made
+again). The first start was the players' main complaint: 34 to 35 minutes at the menu up to 0.3.3.
+
+Where the time goes, counted per worker in larp's own counts line: with AMD's driver cache (`%LOCALAPPDATA%\AMD\DxcCache`)
+already holding the card's code, 93 % of the workers' time is our translation to DXIL and 7 % the driver. Translation
+needs no driver lock, so while the title is held at the menu it can run on more threads than play does:
+
+| Run | Driver cache | Threads making / driver creations at once | Pipelines at the menu | RAM peak |
+|---|---|---|---|---|
+| 120423 | holds them | 4 / 4 | 22.8 min | |
+| 125219 | holds them | 12 / 12 | 11.2 min | 9.5 GB |
+| 132214 | empty for the new DXIL | 12 / 4 (as released) | stopped at 15 min, most made | |
+| 133644 | the rest of the run above | 8 / 8 | 7.6 min for the last 17,470 | 9.2 GB |
+| 134456 | later start | 12 / 4 | 10 s, all 84,194 from the cache | |
+
+With DXIL the driver has not seen (the first start of every player on a new engine), the driver's compile is the
+larger part: 4 threads at 100 % inside the driver, about 10 s for a large compute pipeline. So the release makes
+pipelines on 12 threads at the menu on 16 GB (16 up to 64 GB, 24 above), and lets as many reach the driver at once
+as play uses (4 on 16 GB, at most 8 on AMD): the RAM peak stays under 10 GB, and the compiler's own crash guard
+keeps its meaning. A worker the driver's compiler crashes under gives its place back. 8 driver creations at once
+were fine here (9.2 GB) but are not the default; `LARP_PRELOAD_THREADS=n` sets both counts for a test.
+
+City1 on the release build (134456, 15 minutes): 39.2 ms in the middle (25.5 fps), 25.2 fps on average, 95 frames
+over 50 ms and 1 over 100 ms (the worst 308 ms) in 23,229 frames, the card busy 89 %, no device error. Against 0.3.3's
+recorded 39.9 ms over 3 minutes and 0.3.2's 39.5 ms over 15, not run by turns the same evening. House1 (140148)
+entered the world and ran 2 minutes without a device error: 37.7 ms in the middle, 10 frames over 100 ms.
+
+Not ported: larp's warm manifest (#2007, on its main branch only).
