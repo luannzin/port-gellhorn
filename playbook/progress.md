@@ -359,3 +359,15 @@ RESEARCH.md and backlog.md as well.
   39.2 ms (25.5 fps), 1 frame over 100 ms in 15 minutes, no device error, pictures right. House1 1 of 1 (140148).
 - Release 0.4.0 published 2026-12-07 (tag on 4bda1fb, built and packed from a fresh clone in `C:\pg-release-040`,
   attestation and both signatures checked, `what_` 2 passed).
+- 2026-12-07 evening, a player's report (launcher 0.3.3, two PCs under one Windows profile): an RTX 2080 Ti lost the
+  card (0x887A0005) ten minutes into play with NVIDIA's shader heap at the driver's 512 MiB (larp's advisor said so)
+  while 81,401 pipelines were made; an RX 6600 XT ended at the title's breakpoint after `dstorage: request failed:
+  zlib … hr=0x8007000d` (bad bytes read; not the device loss 0.3.3 fixed). The log of the 2080 Ti holds steady at 9.3
+  to 10 GB private, so the 24 GB "in use" players with 16 GB saw is commit, not a leak. The plan for 0.4.1 to 0.6.0
+  is in the owner's private notes; the owner chose: 0.4.1 the launcher only, the engine fixes (larp #2378 sparse
+  unmaps after copies, a DirectStorage re-read, RAM) in 0.5.0, and no release that makes players' shader caches
+  start over without need (larp's translation cache key is the BLAKE3 of the translator's sources,
+  `shader_cache.rs`, the package version and the translation switches; 1.2.4 changes the translator in 7 commits).
+- Launcher 0.4.1 (da2baba): NVIDIA's shader heap read by `larp.exe nv-profile` and set from an administrator prompt
+  (`--mb 2048`, 1024 on cards with 10 GB or less; `--remove` undoes it), reports with the last three logs, each with
+  its start and end. 45 tests. The same engine as 0.4.0, so no cache starts over. Not run on an NVIDIA card here.
