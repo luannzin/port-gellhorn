@@ -93,10 +93,38 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     let code = child.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1) as u32;
     let after = saves::back_up(dirs, Kind::Automatic, "").err();
     let failed = before.or(after).unwrap_or_default();
-    for (key, value) in [("last_exit", format!("0x{code:08X}").as_str()), ("last_backup", &failed), ("played", "1")] {
+    own.reload();
+    let change = change_after(code, &pc, &log, &own.text);
+    let exit = format!("0x{code:08X}");
+    let changed = change.map_or("", |(key, _)| key);
+    for (key, value) in change.into_iter().chain([
+        ("last_exit", exit.as_str()),
+        ("last_backup", &failed),
+        ("last_change", changed),
+        ("played", "1"),
+    ]) {
         own.set(key, value).map_err(|e| e.to_string())?;
     }
     Ok(code)
+}
+
+/// What the launcher changes by itself after a run, for the next start: after an AMD card was lost as the world had
+/// only just shown (RESEARCH.md, section 13), what `settings::after_lost_card` says.
+fn change_after(code: u32, pc: &Pc, log: &Path, own: &str) -> Option<(&'static str, &'static str)> {
+    let lost = matches!(code, 0x887A_0005 | 0x887A_0006) && pc.amd();
+    if lost && world_just_shown(&fs::read_to_string(log).unwrap_or_default()) {
+        settings::after_lost_card(own)
+    } else {
+        None
+    }
+}
+
+/// Whether the world had only just shown when the log ends: one of larp's last two counts of draws (a line every five
+/// seconds) is under a thousand, a menu's or a loading screen's. Every lost device of RESEARCH.md, section 13, was so.
+fn world_just_shown(log: &str) -> bool {
+    let draws: Vec<u32> =
+        log.lines().filter_map(|l| l.split_once(" draws/frame")?.0.rsplit(' ').next()?.parse().ok()).collect();
+    draws.iter().rev().take(2).any(|&n| n < 1000)
 }
 
 /// What an exit code of the game means (from ReVIctory's play.ps1 and larp's troubleshooting-and-crashes.md).
@@ -107,7 +135,7 @@ pub fn meaning(code: &str) -> &'static str {
         "0xC00000FD" => l("It ran out of stack, a small part of memory."),
         "0xC0000005" => l("It touched memory that is not its own."),
         "0xC000013A" => l("It was closed from a console."),
-        "0x887A0005" => l("The card's driver lost the card."),
+        "0x887A0005" | "0x887A0006" => l("The card's driver lost the card."),
         "0x00000001" | "0xFFFFFFFF" => l("It was ended from outside, or stopped with an error."),
         _ => l("Nobody here knows this code yet."),
     }
@@ -163,6 +191,31 @@ mod tests {
         let own = File::open(dirs.own_file());
         assert!(own.is("last_exit", "0xC0000005") && own.is("played", "1") && own.is("last_backup", ""));
         assert_ne!(meaning("0xC0000005"), meaning("0x12345678"));
+        fs::remove_dir_all(dirs.local).unwrap();
+    }
+
+    #[test]
+    fn a_card_lost_as_the_world_shows_is_answered_without_the_player() {
+        let (dirs, _) = home("lost");
+        // Menus, the world's first line, and the card lost.
+        tell(&dirs, "run-draws=11,8,1764\nrun-ends=2289696773\n");
+        assert_eq!(run_game(&dirs).unwrap(), 0x887A_0005);
+        // On whatever card this PC has: a test runner has none of AMD's.
+        let amd = crate::pc::look(&dirs).amd();
+        let own = File::open(dirs.own_file());
+        assert_eq!(own.get("last_change"), Some(if amd { "rt_hold" } else { "" }));
+        assert_eq!(own.is("rt_hold", "1"), amd);
+        let log = &logs(&dirs)[0];
+        let radeon = Pc { card: "AMD Radeon RX 7600".into(), ..Pc::default() };
+        let other = Pc { card: "NVIDIA GeForce RTX 3060".into(), ..Pc::default() };
+        assert_eq!(change_after(0x887A_0006, &radeon, log, ""), Some(("rt_hold", "1")));
+        assert_eq!(change_after(0x887A_0005, &radeon, log, "rt_hold=1\n"), Some(("ray_tracing", "off")));
+        assert_eq!(change_after(0x887A_0005, &other, log, ""), None);
+        assert_eq!(change_after(0xC000_0005, &radeon, log, ""), None);
+        // Lost after a while in the world: something else, and nothing changes.
+        assert!(world_just_shown("a, 8 draws/frame;\nb, 1764 draws/frame;\n"));
+        assert!(!world_just_shown("a, 8 draws/frame;\nb, 1764 draws/frame;\nc, 2100 draws/frame;\n"));
+        assert!(!world_just_shown(""));
         fs::remove_dir_all(dirs.local).unwrap();
     }
 }

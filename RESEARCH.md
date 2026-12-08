@@ -2372,3 +2372,17 @@ F11 in the game (ours, `settings.rs`): City1 (071854) with the hook that pressed
 generation went on at 2x, 48.5 to 49.0 pictures a second shown with 21.1 ms between them in the middle, and off again.
 Launched by `run-larp.ps1`, which sets `LARP_FRAME_GENERATION=0`, F11 says that the variable fixes it and changes
 nothing; the launcher never sets that variable.
+
+### The launcher answers a lost card by itself (2026-12-08; release 0.6.1)
+
+0.5.0's and 0.6.0's notes told players with a card still lost at world entry to type `LARP_RT_HOLD_FRAMES=300`, or to
+turn ray tracing off. A player should not have to. So when a run ends with `0x887A0005` or `0x887A0006` on an AMD card
+and the world had only just shown, the launcher changes its own settings for the next start (`play.rs`,
+`change_after`): the first time it sets `LARP_RT_HOLD_FRAMES=300`, ten seconds of held frames where larp's default is
+two; the next time it turns ray tracing off. The Play page says which, and the Video page turns ray tracing on again.
+
+"The world had only just shown" is read from larp's log: one of its last two counts of draws (the host's line every
+five seconds) is under a thousand, a menu's or a loading screen's. All 42 runs of 2026-12-07 and 2026-12-08 that lost
+the device had 0 or 1 lines with a thousand draws or more before the end, so each one would count; a run that played
+for minutes in the world has dozens. A card lost later in the world, or one of another maker's, changes nothing: that
+is not the fault the hold answers.

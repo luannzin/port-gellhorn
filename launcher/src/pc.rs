@@ -85,6 +85,11 @@ impl Pc {
         self.card.contains("RX 7600") && !self.card.contains("XT")
     }
 
+    /// An AMD card, whose device larp can lose as the world shows (RESEARCH.md, section 13).
+    pub fn amd(&self) -> bool {
+        self.card.contains("AMD") || self.card.contains("Radeon")
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         let row = |name, value: String, state, note: String| Row { name, value, state, note };
         let or = |good: bool, state| if good { State::Good } else { state };

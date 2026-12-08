@@ -52,6 +52,10 @@ fn main() {
         let vars: String = std::env::vars().map(|(k, v)| format!("{k}={v}\n")).collect();
         std::fs::write(data.join("fake-run.txt"), format!("args={}\n{vars}", args.join(" "))).unwrap();
         println!("title          7952987A");
+        // larp's line every five seconds, with what it drew.
+        for draws in told("run-draws").unwrap_or_default().split(',').filter(|d| !d.is_empty()) {
+            println!("INFO larp_gpu::host: 30.0 fps, 33.3 ms/frame (0.1 ms on the GPU), {draws} draws/frame; dropped");
+        }
         std::thread::sleep(Duration::from_millis(number("run-ms", 10)));
         std::process::exit(number("run-ends", 0) as u32 as i32);
     }

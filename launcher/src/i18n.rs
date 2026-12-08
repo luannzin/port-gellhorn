@@ -327,6 +327,14 @@ const LINES: &[(&str, &str)] = &[
     ("Nobody here knows this code yet.", "Ninguém aqui conhece este código ainda."),
     ("The last run", "A última vez"),
     ("Hide this", "Esconder isto"),
+    (
+        "It happened as the world showed, so ray tracing now waits there a little longer: the light is wrong for the first ten seconds. There is nothing to do: just play again.",
+        "Aconteceu quando o mundo apareceu, então agora o ray tracing espera um pouco mais ali: a luz fica errada nos primeiros dez segundos. Não precisa fazer nada: é só jogar de novo.",
+    ),
+    (
+        "It happened again as the world showed, so ray tracing is off now: rooms look too bright and pink, but the game goes on. Video turns it back on.",
+        "Aconteceu de novo quando o mundo apareceu, então agora o ray tracing está desligado: os ambientes ficam claros demais e rosados, mas o jogo continua. Em Vídeo dá para ligar de novo.",
+    ),
     // video
     (
         "The game is running. Change these in its own menu (F10), or close it first.",
@@ -669,14 +677,14 @@ const LINES: &[(&str, &str)] = &[
         "Um perfil define o tamanho da imagem e o detalhe das texturas para um tipo de PC: Mínimo para placas de 4 GB ou 8 GB de memória, Baixo para placas de 6 GB. Escolher um define os dois de novo; o F10 muda os dois durante o jogo.",
     ),
     (
-        "Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. Turn it off only if the card is lost as the world shows or runs out of memory. It changes at the next start.",
-        "O ray tracing ilumina os ambientes com luz de verdade que rebate, e o jogo é feito para ele: desligado, a luz sai errada, ambientes claros demais e rosados e o céu roxo escuro, mas a placa fica com cerca de meio gigabyte a mais livre. Desligue só se a placa for perdida quando o mundo aparece ou ficar sem memória. Muda no próximo início.",
+        "Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. If an AMD card is lost as the world shows, the launcher first lets ray tracing wait there longer, and turns it off by itself the next time. It changes at the next start.",
+        "O ray tracing ilumina os ambientes com luz de verdade que rebate, e o jogo é feito para ele: desligado, a luz sai errada, ambientes claros demais e rosados e o céu roxo escuro, mas a placa fica com cerca de meio gigabyte a mais livre. Se uma placa AMD for perdida quando o mundo aparece, o launcher primeiro faz o ray tracing esperar mais ali e, na vez seguinte, desliga sozinho. Muda no próximo início.",
     ),
     ("in the game turns frame generation on and off", "no jogo liga e desliga a geração de quadros"),
     ("By hand", "À mão"),
     (
-        "larp's own variables for the next start, as NAME=value apart by spaces, from its environment-variables.md. They win over the profile. Those that F10 keeps, or that set the picture's size, are left out.",
-        "Variáveis do próprio larp para o próximo início, como NOME=valor separadas por espaços, do environment-variables.md dele. Elas valem mais que o perfil. As que o F10 guarda, ou que mudam o tamanho da imagem, ficam de fora.",
+        "Nothing here is needed to play: it is for those who know larp. Its own variables for the next start, as NAME=value apart by spaces, from its environment-variables.md. They win over the profile. Those that F10 keeps, or that set the picture's size, are left out.",
+        "Nada aqui é preciso para jogar: é para quem conhece o larp. Variáveis do próprio larp para o próximo início, como NOME=valor separadas por espaços, do environment-variables.md dele. Elas valem mais que o perfil. As que o F10 guarda, ou que mudam o tamanho da imagem, ficam de fora.",
     ),
     ("Variables", "Variáveis"),
     ("Save", "Salvar"),

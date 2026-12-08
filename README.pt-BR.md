@@ -65,17 +65,17 @@ Neste PC, com o larp:
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S, na versão 0.6.0 com o larp, até 2026-12-08. As linhas ainda não medidas
+Medido nesse único PC, perfil do Series S, na versão 0.6.1 com o larp, até 2026-12-08. As linhas ainda não medidas
 no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 
 | Parte | Como está |
 |---|---|
 | Menus, com o teclado | Funciona |
 | A cidade, parado | Funciona: 25,5 quadros por segundo desenhados (39,2 ms no meio) nas versões 0.4.0 e 0.5.0, 1 quadro acima de 100 ms em 15 minutos na 0.4.0 |
-| Entrar no mundo com placa AMD | Corrigido na 0.5.0: um save dentro de uma casa passou em 8 de 8 boots com os primeiros quadros de ray tracing segurados. Até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4; da 0.3.3 à 0.4.1 ainda caía de vez em quando |
+| Entrar no mundo com placa AMD | Corrigido na 0.5.0: um save dentro de uma casa passou em 8 de 8 boots com os primeiros quadros de ray tracing segurados. Até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4; da 0.3.3 à 0.4.1 ainda caía de vez em quando. Desde a 0.6.1, se a placa cair ali mesmo assim, o launcher segura o ray tracing por mais tempo no início seguinte, e depois desliga |
 | Luz indireta | Funciona: o larp faz ray tracing de verdade, os interiores ficam com a luz certa. O interior de uma casa a uns 26 quadros por segundo |
 | Geração de frames FSR | Funciona: cerca do dobro na tela, sem o HUD nos quadros feitos. O F11 liga e desliga no jogo (0.6.0) |
-| Ray tracing desligado | Luz errada: o desligar do próprio larp libera uns 450 MB da placa, mas os ambientes ficam estourados e rosados e o céu da cidade roxo escuro. Todo perfil deixa ligado |
+| Ray tracing desligado | Luz errada: o desligar do próprio larp libera uns 450 MB da placa, mas os ambientes ficam estourados e rosados e o céu da cidade roxo escuro. Todo perfil deixa ligado; o launcher só desliga pra uma placa AMD que caiu duas vezes quando o mundo aparece |
 | Perfis para placas de 4 e 6 GB e 8 GB de memória | Não testados: o Mínimo e o Baixo baixam o detalhe das texturas; ninguém rodou num PC assim ainda |
 | Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0, e o cache da 0.4.x serve à 0.5.0 também (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
 | 30 frames por segundo de verdade | Ainda não: as threads do próprio jogo, na velocidade por núcleo deste Xeon, seguram o quadro em uns 40 ms |
@@ -186,8 +186,16 @@ ligado, e a chave existe pra uma placa que cai quando o mundo aparece ou fica se
 testados num PC assim. O tradutor de shaders é o mesmo, então **o cache de shaders da 0.4.x e da 0.5.0 continua
 valendo**.
 
-Se a placa ainda cair ao entrar no mundo, escreva `LARP_RT_HOLD_FRAMES=300` (uns 12 segundos) na página Vídeo do
-launcher, em **À mão**, ou desligue o **Ray tracing** ali, e me conte numa issue.
+**Versão 0.6.1** não deixa nada pro jogador escrever nem mexer. Quando uma placa AMD cai na hora em que o mundo
+aparece (uma das duas últimas contagens de desenhos do larp antes do fim é de um menu ou de uma tela de carregamento),
+o launcher responde sozinho no início seguinte: primeiro segura os quadros com ray tracing por dez segundos ali em vez
+de dois (`LARP_RT_HOLD_FRAMES=300`), e se a placa cair ali de novo, desliga o ray tracing. A página Jogar diz o que
+ele mudou, e a página Vídeo liga o ray tracing de novo. Uma queda depois de um tempo no mundo não muda nada, nem uma
+em placa de outra marca. Só o launcher mudou: o motor é o mesmo, e **o cache de shaders da 0.4.x até a 0.6.0
+continua valendo**.
+
+Se a placa ainda cair ao entrar no mundo, é só jogar de novo: o launcher cuida disso. Se chegar a desligar o ray
+tracing, me conte numa issue.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 

@@ -85,20 +85,20 @@ On this PC, with larp:
 
 ## Status
 
-Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.6.0 on
+Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.6.1 on
 larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engine (ReVIctory 0.5.0) and say so:
 
 | Part | Status | How far |
 |---|---|---|
 | Menus, with the keyboard | Works | Every run below starts through them |
 | The open world, standing still | Works | 25.5 frames a second rendered (39.2 ms in the middle) in releases 0.4.0 and 0.5.0, 1 frame over 100 ms in 15 minutes on 0.4.0 |
-| Entering the world on AMD cards | Fixed in 0.5.0 | A save inside a house passed 8 boots of 8 with the first traced frames held back. Up to 0.3.2 the device was lost (0x887A0006) in about 3 boots of 4; 0.3.3 to 0.4.1 still lost it now and then |
+| Entering the world on AMD cards | Fixed in 0.5.0 | A save inside a house passed 8 boots of 8 with the first traced frames held back. Up to 0.3.2 the device was lost (0x887A0006) in about 3 boots of 4; 0.3.3 to 0.4.1 still lost it now and then. From 0.6.1, if a card is lost there anyway, the launcher holds tracing back longer at the next start, then turns it off |
 | Indirect light | Works | larp traces real rays: interiors lit right. A house's interior about 26 frames a second |
 | FSR frame generation | Works | About double shown, the HUD kept out of the made frames. F11 turns it on and off in the game (0.6.0) |
-| Ray tracing off | Wrong light | larp's own off frees about 450 MB of the card, but rooms come out blown out and pink and the city's sky dark purple. Every profile keeps it on |
+| Ray tracing off | Wrong light | larp's own off frees about 450 MB of the card, but rooms come out blown out and pink and the city's sky dark purple. Every profile keeps it on; the launcher turns it off only for an AMD card lost twice as the world shows |
 | Profiles for 4 and 6 GB cards, 8 GB of memory | Not tried | Minimum and Low lower texture detail; nobody has run them on such a PC yet |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0, and 0.4.x's cache serves 0.5.0 too (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
-| Launcher, English and Portuguese | [Version 0.6.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 46 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
+| Launcher, English and Portuguese | [Version 0.6.1](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 47 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
 | 30 frames a second rendered | Open | The game's own job graph at this Xeon's speed per core holds the frame at about 40 ms ([RESEARCH.md](RESEARCH.md), section 13) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
@@ -195,6 +195,13 @@ empty scene to trace lost the device at world entry, and the game's own ray trac
 Series S already ([RESEARCH.md](RESEARCH.md), section 13). So every profile keeps ray tracing on, and the switch is
 there for a card that is lost as the world shows or runs out of memory. Minimum and Low have not been tried on such a
 PC. The shader translator is the same, so **the shader cache of 0.4.x and 0.5.0 is kept**.
+
+**Release 0.6.1** leaves the player nothing to type or turn. When an AMD card is lost as the world shows (one of larp's
+last two counts of draws before the end is a menu's or a loading screen's), the launcher answers by itself at the next
+start: first it holds back the frames that trace for ten seconds there instead of two (`LARP_RT_HOLD_FRAMES=300`), and
+if the card is lost there again, it turns ray tracing off. The Play page says what it changed, and the Video page
+turns ray tracing back on. A card lost after a while in the world changes nothing, nor does one of another maker's.
+Only the launcher changed: the engine is the same, and so is **the shader cache of 0.4.x to 0.6.0**.
 
 ## Launcher
 
@@ -728,20 +735,20 @@ compared at full size yet.
 
 ## Known problems
 
-On release 0.6.0 (larp):
+On release 0.6.1 (larp):
 
 - **About 25 frames a second rendered** standing in the city, not 30; about double shown with frame generation. On
   this PC the game's own job threads hold the frame, not the card (RESEARCH.md, section 13).
 - **The first start takes about 23 minutes** at the game's menu while larp makes every pipeline. It came again on
-  0.4.0 even with 0.3.x's cache, as the new engine's shaders were new to it and to AMD's driver; 0.5.0 and 0.6.0 keep
+  0.4.0 even with 0.3.x's cache, as the new engine's shaders were new to it and to AMD's driver; 0.5.0 to 0.6.1 keep
   0.4.x's cache. Later starts take well under a minute. A cache made by another install can be chosen in the launcher.
 - **About two seconds of wrong light** as the world first shows on AMD cards, and again after a stretch with no ray
   tracing: the dispatches that trace are held back then, as with ray tracing off, and that keeps the device. If the
-  device is still lost at world entry, type
-  `LARP_RT_HOLD_FRAMES=300` (about 12 seconds) in the launcher's Video page, **By hand**, or turn **Ray tracing** off
-  there, and tell me in an issue. A Windows environment variable does not reach the game.
+  card is still lost as the world shows, there is nothing to do but play again: the launcher holds them back for ten
+  seconds at the next start, and turns ray tracing off after a second time. Tell me in an issue if it gets that far.
 - **Ray tracing off lights the game wrong**: rooms blown out and pink, the city's sky dark purple. It frees about
-  450 MB of the card and no frame on this PC. It is for a card lost at world entry or out of memory, not a lower setting.
+  450 MB of the card and no frame on this PC. The launcher turns it off only for a card lost twice as the world shows;
+  the Video page turns it on again.
 - **The Minimum and Low profiles are untried.** They lower texture detail for 4 and 6 GB cards and 8 GB of memory;
   nobody has run them on such a PC. With 8 GB of memory the page file must hold 32 GB or more.
 - **16 GB of RAM is tight.** The game commits about 16 GB here, more while pipelines are made. Players with 16 GB

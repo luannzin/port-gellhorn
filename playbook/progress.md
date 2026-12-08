@@ -415,3 +415,8 @@ RESEARCH.md and backlog.md as well.
 - Release 0.6.0 published 2026-12-08 10:49 UTC (tag on 8c9cf32, patch = gellhorn-060 580a0cd5; built and packed in
   `C:\pg-release-060`, setup 7 min, attestation and both signatures checked, `what_` 2 passed, the published
   `update.txt` and `update.sig` the signed ones).
+- 0.6.1, launcher only (owner: players must type nothing): after a run ends with 0x887A0005 or 0x887A0006 on an AMD
+  card and one of larp's last two draw counts is under 1000, `play::change_after` sets `rt_hold=1`
+  (`LARP_RT_HOLD_FRAMES=300`) for the next start, the time after `ray_tracing=off`; `last_change` names it on the Play
+  page. The 42 lost-device runs of 12-07 and 12-08 had 0 or 1 in-world draw lines each. "By hand" says nothing there
+  is needed to play. 47 tests. Patch unchanged, so no new engine download and the cache is kept.

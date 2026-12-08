@@ -984,6 +984,15 @@ impl App {
             }
             let Some(code) = code else { return };
             ui.label(prose(tf("The last run ended with {}. {}", &[&code, &t(play::meaning(&code))])));
+            // What the launcher changed by itself (`settings::after_lost_card`).
+            let change = match self.own.get("last_change") {
+                Some("rt_hold") => l("It happened as the world showed, so ray tracing now waits there a little longer: the light is wrong for the first ten seconds. There is nothing to do: just play again."),
+                Some("ray_tracing") => l("It happened again as the world showed, so ray tracing is off now: rooms look too bright and pink, but the game goes on. Video turns it back on."),
+                _ => "",
+            };
+            if !change.is_empty() {
+                ui.label(prose(t(change)));
+            }
             ui.horizontal_wrapped(|ui| {
                 self.report_button(ui);
                 if look::quiet(ui, true, t("Hide this")).clicked() {
@@ -1026,7 +1035,7 @@ impl App {
                 self.shared_row(ui, l("Texture detail"), "texture_detail", &texture);
                 self.own_row(ui, l("Ray tracing"), "ray_tracing", "on", &[("on", l("On")), ("off", l("Off"))]);
                 ui.label(muted(t("A profile sets the picture's size and texture detail for a kind of PC: Minimum for 4 GB cards or 8 GB of memory, Low for 6 GB cards. Choosing one sets both again; F10 changes them while you play.")));
-                ui.label(muted(t("Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. Turn it off only if the card is lost as the world shows or runs out of memory. It changes at the next start.")));
+                ui.label(muted(t("Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. If an AMD card is lost as the world shows, the launcher first lets ray tracing wait there longer, and turns it off by itself the next time. It changes at the next start.")));
             });
             section(ui, &t("Picture"), |ui| {
                 self.own_row(ui, l("Screen"), "full_screen", "0", &[("1", l("Full screen")), ("0", l("Window"))]);
@@ -1054,12 +1063,12 @@ impl App {
                 look::key(ui, "F11", &t("in the game turns frame generation on and off"));
             });
             section(ui, &t("By hand"), |ui| {
-                ui.label(muted(t("larp's own variables for the next start, as NAME=value apart by spaces, from its environment-variables.md. They win over the profile. Those that F10 keeps, or that set the picture's size, are left out.")));
+                ui.label(muted(t("Nothing here is needed to play: it is for those who know larp. Its own variables for the next start, as NAME=value apart by spaces, from its environment-variables.md. They win over the profile. Those that F10 keeps, or that set the picture's size, are left out.")));
                 ui.horizontal_wrapped(|ui| {
                     ui.set_row_height(48.0);
                     let label = ui.label(soft(t("Variables")));
                     let field = egui::TextEdit::singleline(&mut self.extra).desired_width(420.0).char_limit(600);
-                    let field = field.hint_text("LARP_RT_HOLD_FRAMES=300").min_size(egui::vec2(0.0, 48.0));
+                    let field = field.hint_text("LARP_KEPT_MIPS_MB=256").min_size(egui::vec2(0.0, 48.0));
                     look::follow(ui.add(field.align(egui::Align2::LEFT_CENTER))).labelled_by(label.id);
                     let saved = self.own.get("extra").unwrap_or_default();
                     if look::button(ui, self.extra.trim() != saved, t("Save")).clicked() {

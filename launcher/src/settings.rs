@@ -278,6 +278,19 @@ pub fn ray_tracing(own: &str) -> bool {
     get(own, "ray_tracing") != Some("off")
 }
 
+/// What the launcher changes by itself after an AMD card was lost as the world showed (`play::run_game`), so that the
+/// player has nothing to do: first the frames that trace there are held back longer (`rt_hold`), the next time ray
+/// tracing is off. The key it sets and its value, or None when ray tracing is off already.
+pub fn after_lost_card(own: &str) -> Option<(&'static str, &'static str)> {
+    if !ray_tracing(own) {
+        None
+    } else if get(own, "rt_hold") != Some("1") {
+        Some(("rt_hold", "1"))
+    } else {
+        Some(("ray_tracing", "off"))
+    }
+}
+
 /// The player's own variables (`extra`: `NAME=value` apart by spaces), set last, so that they win over the preset.
 /// Only `LARP_` names with a value, and none of those that F10 keeps in settings.ini or that set the output's size (a
 /// known crash). The launcher's folders are set after these (`play::larp`).
@@ -382,6 +395,10 @@ pub fn variables(own: &str, profile: &Profile) -> BTreeMap<String, String> {
     }
     if !ray_tracing(own) {
         put("LARP_RAY_TRACING", "off");
+    }
+    // Ten seconds where larp's own hold on AMD is two (`after_lost_card`).
+    if get(own, "rt_hold") == Some("1") {
+        put("LARP_RT_HOLD_FRAMES", "300");
     }
     for (name, value) in extra(own) {
         put(name, value);
@@ -529,6 +546,12 @@ pub mod tests {
         let min = &PROFILES[0];
         assert!(!variables("", min).contains_key("LARP_RAY_TRACING"));
         assert_eq!(variables("ray_tracing=off\n", CARD)["LARP_RAY_TRACING"], "off");
+        // After a card lost as the world showed: a longer hold, then off, then nothing more to change.
+        assert_eq!(after_lost_card(""), Some(("rt_hold", "1")));
+        assert_eq!(after_lost_card("rt_hold=1\n"), Some(("ray_tracing", "off")));
+        assert_eq!(after_lost_card("rt_hold=1\nray_tracing=off\n"), None);
+        assert_eq!(variables("rt_hold=1\n", min)["LARP_RT_HOLD_FRAMES"], "300");
+        assert!(!variables("", min).contains_key("LARP_RT_HOLD_FRAMES"));
         // The card's own lines only with its profile.
         assert_eq!(variables("", CARD)["LARP_KEPT_MIPS_MB"], "512");
         assert!(!variables("", min).contains_key("LARP_KEPT_MIPS_MB"));
@@ -588,7 +611,7 @@ pub mod tests {
             eprintln!("skipped: no checkout of larp");
             return;
         };
-        let own = "full_screen=1\nskip_intro=1\nfsr_version=4\nray_tracing=off\n";
+        let own = "full_screen=1\nskip_intro=1\nfsr_version=4\nray_tracing=off\nrt_hold=1\n";
         let mut words: Vec<String> = variables(own, CARD).into_keys().map(|n| format!("\"{n}\"")).collect();
         words.extend(SHARED.iter().flat_map(|(name, key)| [format!("\"{name}\""), format!("\"{key}\"")]));
         words.push("\"texture_detail\"".to_owned());
