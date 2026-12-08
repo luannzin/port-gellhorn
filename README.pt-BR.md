@@ -160,7 +160,7 @@ uma casa mostram. Ela voltava de vez em quando desde a 0.3.3: testadas de novo, 
 primeiros quadros com ray tracing tenham, mesmo uma cena vazia, a placa trava uns dois terços de segundo depois
 enquanto o mundo ainda carrega, e sem ray tracing nesses quadros ela nunca trava. Então, em placas AMD, o larp agora
 segura os primeiros 60 quadros com ray tracing (uns dois segundos), e de novo depois de 30 quadros sem nenhum
-(`LARP_RT_HOLD_FRAMES`, meu). Nesses dois segundos falta a luz indireta; depois a imagem é a mesma.
+(`LARP_RT_HOLD_FRAMES`, meu). Nesses dois segundos a luz fica errada, como com o ray tracing desligado; depois a imagem é a mesma.
 `LARP_RAY_TRACING=off` desliga o ray tracing de vez, como numa placa sem ele. A versão também traz dez mudanças
 feitas para o larp por outras pessoas: desligar memória reservada só depois das cópias (#2378), escopos de barreira
 (#2389), corridas nas leituras de volta (#1774), a contagem de uma realocação (#2537), o vigia do título parado

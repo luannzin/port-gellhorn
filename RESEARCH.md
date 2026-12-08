@@ -2334,7 +2334,8 @@ loading. With no tracing then, the device was never lost.
 So larp holds back the dispatches that trace (they are dropped, as on a card below tier 1.1, and the title's
 structure calls still build) for the first 60 frames that would trace, on AMD cards, and again after a stretch of 30
 frames without any (`LARP_RT_HOLD_FRAMES=n` sets the count, 0 turns it off; ours, `rt.rs`). For about two seconds the
-picture lacks indirect light; after that it is the same, checked by eye on the house. `LARP_RAY_TRACING=off` turns host
+light is wrong, as with ray tracing off (the 0.6.0 subsection below); after that it is the same, checked by eye on the
+house. `LARP_RAY_TRACING=off` turns host
 ray tracing off altogether, for a card or driver where the hold is not enough.
 
 House1 with the hold: 26.0 to 26.7 fps in the middle (37.4 to 38.5 ms), 23.6 to 25.4 on average, against 22.3 fps with

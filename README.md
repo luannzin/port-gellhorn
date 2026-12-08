@@ -172,7 +172,7 @@ house can tell. It had come back now and then since 0.3.3: tried again, 0.3.3 lo
 trace hold, even an empty scene, the device hangs about two thirds of a second later while the world is still
 loading, and with no tracing in those frames it never does. So on AMD cards larp now holds back the first 60 frames
 that trace (about two seconds), and again after a stretch of 30 frames without any (`LARP_RT_HOLD_FRAMES`, mine).
-For those two seconds indirect light is missing; after them the picture is the same. `LARP_RAY_TRACING=off` turns
+For those two seconds the light is wrong, as with ray tracing off; after them the picture is the same. `LARP_RAY_TRACING=off` turns
 host ray tracing off altogether, as on a card without it. The release also brings ten changes made for larp by
 others: sparse unmaps ordered after the copy queue's writes (#2378), barrier scopes (#2389), readback races
 (#1774), a reallocation's bookkeeping (#2537), the title watchdog stopped before unload (#2248), dropped mip reads
