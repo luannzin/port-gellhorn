@@ -412,3 +412,6 @@ RESEARCH.md and backlog.md as well.
   064910), empty TLAS + no build lost City1 at world entry (070228), the title's RT keys are already low on Series S
   (070657); so every profile keeps it on. Found: Windows variables never reach larp (`work::clean`), so 0.5.0's advice
   to set `LARP_RT_HOLD_FRAMES` there did nothing; the "By hand" box is the way.
+- Release 0.6.0 published 2026-12-08 10:49 UTC (tag on 8c9cf32, patch = gellhorn-060 580a0cd5; built and packed in
+  `C:\pg-release-060`, setup 7 min, attestation and both signatures checked, `what_` 2 passed, the published
+  `update.txt` and `update.sig` the signed ones).
