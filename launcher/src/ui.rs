@@ -90,6 +90,8 @@ enum For {
     Import,
     Export(Backup),
     Cache,
+    /// Another settings.ini to take the game's settings from.
+    Settings,
 }
 
 enum Event {
@@ -289,6 +291,7 @@ impl App {
                 (t("Save the backup as a zip"), format!("{zip}|*.zip"), format!("gellhorn-{}.zip", b.stamp), true)
             }
             For::Cache => (t("Pick a folder for the shader cache"), String::new(), String::new(), false),
+            For::Settings => (t("Pick a settings file"), format!("{}|*.ini;*.txt", t("Settings")), String::new(), false),
         };
         let filter = if filter.contains('|') { filter } else { format!("{filter}|{filter}") };
         std::thread::spawn(move || {
@@ -363,6 +366,7 @@ impl App {
                     self.say(saves::export(&backup, &path).map(|()| t("The zip is made.")));
                 }
                 Event::Picked(For::Cache, path) => self.look_at(path),
+                Event::Picked(For::Settings, path) => self.import_settings(&path),
                 Event::Measured(path, bytes) => {
                     if let Some((dir, size)) = &mut self.cache_size
                         && *dir == path
@@ -413,6 +417,11 @@ impl App {
                     self.refresh();
                 }
             }
+        }
+        // A settings file dropped on the window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        for path in dropped.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini"))) {
+            self.import_settings(path);
         }
         // The memory and the running game, now and then.
         if self.looked.elapsed() > Duration::from_secs(2) {
@@ -1030,10 +1039,21 @@ impl App {
                     let profile = settings::profile(&self.own.text, &self.pc);
                     self.change_larp(|text| settings::with_profile(text, profile));
                 }
-                let texture = [("full", l("Full")), ("1 level down", l("1 level down")), ("2 levels down", l("2 levels down"))];
+                let texture = [
+                    ("full", l("Full")),
+                    ("1 level down", l("1 level down")),
+                    ("2 levels down", l("2 levels down")),
+                    ("3 levels down", l("3 levels down")),
+                ];
                 self.shared_row(ui, l("Texture detail"), "texture_detail", &texture);
                 self.own_row(ui, l("Ray tracing"), "ray_tracing", "on", &[("on", l("On")), ("off", l("Off"))]);
+                row(ui, soft(t("Settings file")), |ui| {
+                    if look::button(ui, true, t("Import settings…")).clicked() {
+                        self.pick(For::Settings, &ui.ctx().clone());
+                    }
+                });
                 ui.label(muted(t("A profile sets the picture's size, texture detail and the world's detail for a kind of PC, from Potato, the least the game can show, up to Ultra. Choosing one sets them all again; F10 changes them while you play.")));
+                ui.label(muted(t("Import settings takes the game's settings from another larp settings.ini, a friend's or one of yours, or from one dropped on this window. The size of the picture on the screen and larp's own folders stay the launcher's. Undo puts the ones before back.")));
                 ui.label(muted(t("Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. If an AMD card is lost as the world shows, the launcher first lets ray tracing wait there longer, and turns it off by itself the next time. It changes at the next start.")));
             });
             section(ui, &t("Picture"), |ui| {
@@ -1137,6 +1157,43 @@ impl App {
         let larp = settings::with_shared(&self.larp.text, true, settings::console(&own), profile);
         self.write_both(&own, &larp);
         self.extra.clear();
+    }
+
+    /// Takes the game's settings from another settings.ini into larp's; Undo puts the one before back.
+    fn import_settings(&mut self, path: &Path) {
+        if !win::running("larp.exe").is_empty() {
+            self.note = Some(Err(t("Close the game first.")));
+            return;
+        }
+        let read = match std::fs::metadata(path) {
+            Ok(m) if m.len() > settings::IMPORT_MOST => Err(t("That file is too big for a settings file.")),
+            Ok(_) => std::fs::read(path).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let file = match read.and_then(|bytes| String::from_utf8(bytes).map_err(|_| t("That file is not text."))) {
+            Ok(file) => file,
+            Err(e) => {
+                self.note = Some(Err(e));
+                return;
+            }
+        };
+        self.refresh();
+        let profile = settings::profile(&self.own.text, &self.pc);
+        let (text, taken, left) =
+            settings::import(&self.larp.text, &file, settings::console(&self.own.text), profile);
+        if taken.is_empty() {
+            self.note = Some(Err(t("Nothing in that file is a setting of the game's.")));
+            return;
+        }
+        self.before_reset = Some((self.own.text.clone(), self.larp.text.clone()));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut said = tf("{} settings taken from {}.", &[&taken.len().to_string(), &name]);
+        if !left.is_empty() {
+            said.push(' ');
+            said.push_str(&tf("Left out: {}.", &[&left.join(", ")]));
+        }
+        let done = settings::write(&self.dirs.larp_settings(), &text);
+        self.say(done.map(|()| said).map_err(|e| e.to_string()));
     }
 
     fn undo_reset(&mut self) {

@@ -2386,3 +2386,44 @@ five seconds) is under a thousand, a menu's or a loading screen's. All 42 runs o
 the device had 0 or 1 lines with a thousand draws or more before the end, so each one would count; a run that played
 for minutes in the world has dozens. A card lost later in the world, or one of another maker's, changes nothing: that
 is not the fault the hold answers.
+
+### From Potato to Ultra (2026-12-08, evening; release 0.7.0)
+
+The owner asked for the best settings for this PC, and for the other end too: the "potato" settings players use to
+run Red Dead Redemption 2 on weak PCs, where the game is made as ugly as it takes. Those players go below the menu's
+lowest values by editing the settings file: the shortest draw distance, no grass, the lowest textures and a render a
+fraction of the screen's size. larp's settings.ini is the same kind of file, so the question was where its lowest
+values stop, and whether the frame follows them. The frame here is the processor's (the 40 ms wall above), so what
+counts is how many objects the title prepares and draws, not the picture's size.
+
+larp stopped some keys above where the title goes. The engine now offers lower values (`larp-game/src/settings.rs`):
+`lod_scale` 0, 0.1 and 0.2 (0 is 50 m of detail; the title's own is 1, 1000 m), `grass_lod` 0 and 0.1,
+`small_cull_threshold` 3, 6 and 8, `manual_mip_bias` 2, 3, 4 and 6, water reflections of 64x32 and 128x64, a
+**potato** picture size (a quarter of the screen each way, 480x272 for 1920x1080) and texture detail **3 levels down**.
+None of these touch the shader translator, so the cache is kept.
+
+City1, 180 s in the world, muted on the second screen, each against the same evening's baseline:
+
+| Run | Settings | Frame (middle) | Over 50 ms | Draws | Card busy |
+|---|---|---|---|---|---|
+| 134611 | 0.6.2's RX 7600 profile: `lod_scale` 0.35, `small_cull_threshold` 1.5, FSR performance, textures 1 down | 43.3 ms, 23.1 fps | 359 | 6,585 | |
+| 133932 | `lod_scale` 0.25, `small_cull_threshold` 2, `grass_lod` 0.5 | 40.3 ms, 24.8 fps | 184 | 6,125 | 88 % |
+| 173707 | 0.7.0's RX 7600 profile: Minimum's world (`lod_scale` 0.25, `small_cull_threshold` 4, `grass_lod` 0.25, decoration shift 2, particles and decals low, no motion blur or particle shadows, lens flares at an eighth), the rest the title's; FSR performance, textures 1 down | 37.9 ms, 26.4 fps | 12 | 6,288 | 90 % |
+| 172522 | Minimum: also `small_cull_threshold` 4, `grass_lod` 0.25, decoration shift 2, particles, decals and global illumination low, no motion blur or particle shadows; FSR ultra performance, textures 2 down | 37.1 ms, 27.0 fps | 64 | 5,558 | 81 % |
+| 173147 | Potato: `lod_scale` 0, `small_cull_threshold` 8, no grass, mip bias 4, the rest of the title's quality keys at low; potato size, textures 3 down | 33.4 ms, 29.9 fps (the 30 limit) | 11 | 3,602 | 77 % |
+| 174233 | Ultra, made for 16 GB cards: `lod_scale` 1.5, `small_cull_threshold` 0.5, `grass_lod` 1.5, water 1024x512, four SSRO samples, full-size decoration, two vehicles in high detail; FSR ultra quality, full textures | 50.7 ms, 19.7 fps | 2,168 | 9,422 | 91 % |
+
+The frame follows the world's detail, not the picture's, as the wall said it would. Minimum and 0.7.0's RX 7600
+profile share the world's keys and differ in the card's work alone (the picture's size, textures, water, global
+illumination): 0.8 ms apart. The count of draws is not the whole of it, as particles, decals and grass are made by the
+title's jobs too. Frames over 50 ms fell from 359 to 12. Potato reaches the game's own limit of 30 frames a second in
+the city, and looks the part: no trees past 50 m, wires in blocks from the small picture, flat textures up close.
+Minimum and the RX 7600's profile still look like the game, trees and wires in place. No run lost the device or
+stopped. Low (6 GB cards) takes the same world as the RX 7600's, with its smaller water and textures. Ultra runs on
+this 8 GB card too, at 6,655 MB of a 6,890 MB budget: it is for a bigger card and processor, and was booted here only
+to see that its values start and hold.
+
+What players cut in RDR2 that this game has no key for: the number of people and cars. The title's settings file has a
+`<population>` section with only its version in it; the debug tunables named "Ped Population" belong to wildlife and
+relationships; the scripts set their density every frame, so holding a value as the LOD hold does would not stick. A
+hook into the title's population update would, and nobody has found that function yet.

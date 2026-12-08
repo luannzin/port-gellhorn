@@ -433,3 +433,15 @@ RESEARCH.md and backlog.md as well.
 - Release 0.6.2 published 2026-12-08 11:53 UTC (tag on 5d8e15b; built and packed in `C:\pg-release-062`, attestation
   and both signatures checked, `what_` 2 passed, the published `update.txt` and `update.sig` the signed ones).
   `C:\pg-shots` and `C:\Games\GTA VI` (an empty stand-in for the pictures) can go.
+- 0.7.0, engine branch `gellhorn-070` on gellhorn-060 (b05bab50 lower values for `lod_scale`, `grass_lod`,
+  `small_cull_threshold`, `manual_mip_bias` and water reflections; 6c429000 `upscaler_mode` potato, 0.25; 053a0a9d
+  texture detail 3 levels down): the owner asked for this PC's best settings, an RDR2-style "potato" end, and a way to
+  import settings. Launcher: seven profiles (potato, minimum, low, rx7600, standard, high, ultra) as columns of
+  `settings::TABLE`, each written whole into settings.ini; a key with no line gets the profile's value at a start, so an
+  update fills the world keys by itself. `settings::import` and the Video page's Import settings (a picked or dropped
+  .ini, 256 KB at most, never `resolution` or larp's folders, Series S guard, Undo). City1 boots against the evening's
+  baseline 134611 (23.1 fps, 359 over 50 ms): 133932 lod 0.25/cull 2/grass 0.5 24.8; 172522 Minimum 27.0 (64);
+  173707 the new RX 7600 column 26.4 (12); 173147 Potato 29.9, the 30 limit (11); 174233 Ultra 19.7, 6,655 of 6,890
+  MB. Disk C: ran full during the runs (crashed 135245); old release folders deleted with the owner's yes. Population
+  density: no key, no tunable (the "Ped Population" group is wildlife), the scripts set it every frame; a hook into the
+  title's population update would be needed (helper's scan tools in `C:\vt-pr\pop-scan`). 50 tests.

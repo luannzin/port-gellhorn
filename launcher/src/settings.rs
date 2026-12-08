@@ -375,25 +375,27 @@ pub const PROFILES: [Profile; 7] = [
 /// manual_mip_bias -1.5, water reflection 512x256, ssro_sample_count 2, motion blur and particle shadows on,
 /// decoration_resolution_shift 1, lens flares at a quarter of the screen, no vehicle in high detail, particles medium,
 /// decals high, global illumination and lighting medium, people's textures ultra. Each value is one that larp offers for
-/// its key (`the_preset_is_what_larp_reads`). Draft values; the RX 7600's column is retuned after test boots.
+/// its key (`the_preset_is_what_larp_reads`). Measured in the city on the RX 7600 and the Xeon (RESEARCH.md, section 13,
+/// "From Potato to Ultra"): Potato 29.9 fps, Minimum 27.0, the RX 7600's 26.4, 0.6.2's profile 23.1. The frame follows
+/// how many objects are drawn, so Low and the RX 7600's cut the world's detail as Minimum does.
 #[rustfmt::skip]
 pub const TABLE: &[(&str, [&str; 7])] = &[
     // The key, then potato, minimum, low, rx7600, standard, high, ultra.
     ("upscaler_mode", ["potato", "ultra performance", "performance", "performance", "performance", "quality", "ultra quality"]),
-    ("texture_detail", ["2 levels down", "2 levels down", "1 level down", "1 level down", "full", "full", "full"]),
-    ("lod_scale",                           ["0",      "0.25",    "0.35",    "0.35",    "0.5",     "default", "1.5"]),
-    ("small_cull_threshold",                ["8",      "4",       "2",       "1.5",     "default", "default", "0.5"]),
-    ("grass_lod",                           ["0",      "0.25",    "0.5",     "default", "default", "1",       "1.5"]),
+    ("texture_detail", ["3 levels down", "2 levels down", "1 level down", "1 level down", "full", "full", "full"]),
+    ("lod_scale",                           ["0",      "0.25",    "0.25",    "0.25",    "0.5",     "default", "1.5"]),
+    ("small_cull_threshold",                ["8",      "4",       "4",       "4",       "default", "default", "0.5"]),
+    ("grass_lod",                           ["0",      "0.25",    "0.25",    "0.25",    "default", "1",       "1.5"]),
     ("manual_mip_bias",                     ["4",      "0",       "-0.5",    "default", "default", "default", "default"]),
     ("water_reflection_res_x",              ["128",    "256",     "256",     "default", "default", "1024",    "1024"]),
     ("water_reflection_res_y",              ["64",     "128",     "128",     "default", "default", "512",     "512"]),
-    ("motion_blur",                         ["off",    "off",     "default", "default", "default", "default", "default"]),
+    ("motion_blur",                         ["off",    "off",     "off",     "off",     "default", "default", "default"]),
     ("ssro_sample_count",                   ["1",      "1",       "default", "default", "default", "default", "4"]),
-    ("lens_flares_screen_res_div_exponent", ["4",      "3",       "default", "default", "default", "default", "default"]),
-    ("shadow_particle_shadows",             ["off",    "off",     "default", "default", "default", "default", "default"]),
-    ("decoration_resolution_shift",         ["3",      "2",       "default", "default", "default", "default", "0"]),
-    ("particle_quality",                    ["low",    "low",     "default", "default", "default", "default", "default"]),
-    ("decal_quality",                       ["low",    "low",     "default", "default", "default", "default", "default"]),
+    ("lens_flares_screen_res_div_exponent", ["4",      "3",       "3",       "3",       "default", "default", "default"]),
+    ("shadow_particle_shadows",             ["off",    "off",     "off",     "off",     "default", "default", "default"]),
+    ("decoration_resolution_shift",         ["3",      "2",       "2",       "2",       "default", "default", "0"]),
+    ("particle_quality",                    ["low",    "low",     "low",     "low",     "default", "default", "default"]),
+    ("decal_quality",                       ["low",    "low",     "low",     "low",     "default", "default", "default"]),
     ("global_illumination_quality",         ["low",    "low",     "default", "default", "default", "default", "default"]),
     ("ped_max_texture_quality",             ["low",    "medium",  "default", "default", "default", "default", "default"]),
     ("ped_prop_max_texture_quality",        ["low",    "medium",  "default", "default", "default", "default", "default"]),
@@ -512,6 +514,33 @@ fn safe(text: &str, console: &str, profile: &Profile) -> String {
     } else {
         text.to_owned()
     }
+}
+
+/// Keys an imported file does not set: the output's size, which the console and screen rows own (another one stops
+/// Series S at its first frame), and larp's own keys that `larp run` reads (the shader cache's folder is the launcher's;
+/// every pipeline kept needs 64 GB of memory).
+const NOT_IMPORTED: [&str; 3] = ["resolution", "pipeline_cache_dir", "keep_graphics_pipelines"];
+
+/// The most bytes an imported settings file may have: larp's own is about 30 KiB.
+pub const IMPORT_MOST: u64 = 256 << 10;
+
+/// larp's settings.ini `text` with what another settings file (`file`, from F10 or another player) sets: each entry
+/// with a key of larp's options and a value, every other line of `text` kept, then `safe`. Also the keys taken and the
+/// keys left out, each once.
+pub fn import<'a>(text: &str, file: &'a str, console: &str, profile: &Profile) -> (String, Vec<&'a str>, Vec<&'a str>) {
+    let (mut out, mut taken, mut left) = (text.to_owned(), Vec::new(), Vec::new());
+    for (key, value) in file.trim_start_matches('\u{FEFF}').lines().filter_map(ini_entry) {
+        let ours = LARP_KEYS.contains(&key) && !NOT_IMPORTED.contains(&key) && !value.is_empty();
+        let list = if ours { &mut taken } else { &mut left };
+        if !list.contains(&key) {
+            list.push(key);
+        }
+        if ours {
+            out = ini_with(&out, key, value);
+        }
+    }
+    left.retain(|key| !taken.contains(key));
+    (safe(&out, console, profile), taken, left)
 }
 
 /// A render scale of 1: `native`, or a number of 1 and more.
@@ -717,7 +746,7 @@ pub mod tests {
         let old = "[picture]\nupscaler = fsr\n\n[untested]\nlod_scale = default\ngrass_lod = 2\n";
         let played = with_shared(old, false, "series-s", CARD);
         assert!(played.contains("\nlod_scale = default\n") && ini_get(&played, "grass_lod") == Some("2"), "{played}");
-        assert_eq!(ini_get(&played, "small_cull_threshold"), Some("1.5"), "the profile's");
+        assert_eq!(ini_get(&played, "small_cull_threshold"), Some("4"), "the profile's");
         for (key, _) in TABLE {
             assert!(ini_has(&played, key), "{key}");
         }
@@ -727,7 +756,28 @@ pub mod tests {
         assert!(played.find("texture_detail").unwrap() < untested);
         assert_eq!(with_shared(&played, false, "series-s", CARD), played);
         let recommended = with_shared(&played, true, "series-s", CARD);
-        assert_eq!((ini_get(&recommended, "lod_scale"), ini_get(&recommended, "grass_lod")), (Some("0.35"), None));
+        let read = |key| ini_get(&recommended, key);
+        assert_eq!((read("lod_scale"), read("grass_lod"), read("manual_mip_bias")), (Some("0.25"), Some("0.25"), None));
+    }
+
+    /// Another player's settings.ini: larp's options with a value go in, every other line of ours stays; the output's
+    /// size, larp's own keys, unknown keys and empty values stay out; Series S never gets a render scale of 1.
+    #[test]
+    fn an_import_takes_larps_options_and_nothing_dangerous() {
+        let ours = "; mine\n[picture]\nupscaler = fsr\nframe_rate = 30\n\n[untested]\nlod_scale = 0.35\n";
+        let theirs = "\u{FEFF}[picture]\nresolution = 2560x1440\nupscaler_mode = native ; theirs\nframe_rate = 60\n\
+                      gamma = \n[layer]\npipeline_cache_dir = D:\\x\n[untested]\nlod_scale = 0.25\nlod_scale = 0.5\n\
+                      grass_lod = 0\nsomething = 1\n";
+        let (text, taken, left) = import(ours, theirs, "series-s", CARD);
+        assert_eq!(taken, ["upscaler_mode", "frame_rate", "lod_scale", "grass_lod"]);
+        assert_eq!(left, ["resolution", "gamma", "pipeline_cache_dir", "something"]);
+        assert!(text.starts_with("; mine\n[picture]\nupscaler = fsr\n"), "{text}");
+        let read = |key| ini_get(&text, key);
+        assert_eq!((read("frame_rate"), read("lod_scale"), read("grass_lod")), (Some("60"), Some("0.5"), Some("0")));
+        assert_eq!(read("upscaler_mode"), Some("performance"), "no render scale of 1 on Series S");
+        assert_eq!((read("resolution"), read("pipeline_cache_dir"), read("something")), (None, None, None));
+        // On Series X the native size stays, as the player chose.
+        assert_eq!(ini_get(&import(ours, theirs, "series-x", CARD).0, "upscaler_mode"), Some("native"));
     }
 
     #[test]
