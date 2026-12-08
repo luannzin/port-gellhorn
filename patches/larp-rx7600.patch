@@ -213,10 +213,36 @@ index ca7492a6..693ed0a4 100644
 +    }
  }
 diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
-index ebc492ba..2d9efbab 100644
+index ebc492ba..e9611635 100644
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
-@@ -85,7 +85,12 @@ pub fn run(
+@@ -23,6 +23,7 @@ pub fn run(
+     let cfg = larp_core::Config::load()?;
+     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
+     let prepared = larp_loader::prepare(&original)?;
++    let original_hash = prepared.original_hash.clone();
+     let hash = prepared.original_hash.to_hex();
+     let build = larp_game::identify(&hash);
+     match build {
+@@ -48,13 +49,14 @@ pub fn run(
+     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
+     // DirectStorage's decoded results, beside the translations.
+     larp_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+-    let image = larp_loader::load(&prepared, &images)?;
++    // Keep an owner in this scope until the watchdog guard has joined its worker.
++    let image = Arc::new(larp_loader::load(&prepared, &images)?);
+     // The title's watchdog is fed while a draw or dispatch waits for its
+     // pipeline (`larp_gpu::pipeline`, "wait for every pipeline").
+-    if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
++    if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &original_hash) {
+         larp_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
+     }
+-    quiet_title_watchdog(image.base(), &prepared.original_hash);
++
+     // The program is mapped from the copy `load` wrote: the file's bytes
+     // and their patched copy are not read again, and were held for the
+     // whole run (two blocks of 114.7 MB each for the title, in
+@@ -85,7 +87,12 @@ pub fn run(
      larp_hle::modules::files::mount_at('G', title_dir);
      let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
      larp_hle::modules::files::mount_at('T', &temp);
@@ -230,7 +256,15 @@ index ebc492ba..2d9efbab 100644
      // The command line's console, else the one chosen in the settings menu
      // (kept beside the settings file), else Series X.
      let chosen = larp_hle::settings::chosen_console(&larp_hle::runtime::title().settings_file());
-@@ -223,6 +228,8 @@ pub fn run(
+@@ -135,6 +142,7 @@ pub fn run(
+         println!("not executing (pass --execute to start the title)");
+         return Ok(());
+     }
++
+     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
+     // and PC Keyboard key-cap prompts:
+     //   LARP_PROMPTS=auto (default), chosen once at start:
+@@ -223,6 +231,8 @@ pub fn run(
      larp_hle::runtime::use_console_timers();
      // Every thread's stack when the title stops for good (the stall observer).
      larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
@@ -239,7 +273,7 @@ index ebc492ba..2d9efbab 100644
      #[cfg(feature = "diagnostics")]
      diagnostics();
      // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
-@@ -230,6 +237,7 @@ pub fn run(
+@@ -230,6 +240,7 @@ pub fn run(
      bvh_builder(&image, &hash)?;
      crate::hooks::constant_uploads(&hash, image.base());
      crate::hooks::audio_mix_unlock(&hash, image.base());
@@ -247,6 +281,124 @@ index ebc492ba..2d9efbab 100644
      crate::hooks::capacities(&hash, image.base());
      crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
      crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
+@@ -281,11 +292,16 @@ pub fn run(
+     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
+         late.load(file, show).map_err(|e| format!("{e:#}"))
+     }));
++    // Start only after setup succeeds, immediately before title code can run.
++    // The guard joins its worker before the mapped image is released.
++    let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
+     // SAFETY: imports are bound; from here on we run title code.
+-    let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
++    let main =
++        unsafe { image.clone().spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+     let code = main
+         .join()
+         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
++    drop(_title_watchdog);
+     println!("title exited with {code}");
+     Ok(())
+ }
+@@ -790,23 +806,86 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
+ /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
+ /// set again every half second, as the title may clear it while it starts.
+ /// Off by default: with it a real hang stays a hang instead of ending.
+-fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
++struct QuietTitleWatchdog {
++    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
++    worker: Option<std::thread::JoinHandle<()>>,
++}
++
++impl Drop for QuietTitleWatchdog {
++    fn drop(&mut self) {
++        self.stop.store(true, std::sync::atomic::Ordering::Release);
++        if let Some(worker) = self.worker.take() {
++            // Wake the worker immediately; joining guarantees it can no longer
++            // touch the mapped image when run returns and drops it.
++            worker.thread().unpark();
++            let _ = worker.join();
++        }
++    }
++}
++
++fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWatchdog> {
+     if !std::env::var("LARP_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
+-        return;
++        return None;
+     }
+     let Some(flag) = larp_loader::watchdog_quit_flag(base, hash) else {
+-        eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
+-        return;
++        eprintln!(
++            "LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone"
++        );
++        return None;
+     };
+     eprintln!("LARP_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
+-    let started = std::thread::Builder::new().name("larp-watchdog-off".to_owned()).spawn(move || loop {
+-        // SAFETY: a byte of the image's writable data (the flag the
+-        // watchdog reads), found by `watchdog_quit_flag`.
+-        let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
+-        byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
+-        std::thread::sleep(std::time::Duration::from_millis(500));
+-    });
+-    if let Err(error) = started {
+-        eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
++    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
++    let worker_stop = std::sync::Arc::clone(&stop);
++    let worker = std::thread::Builder::new()
++        .name("larp-watchdog-off".to_owned())
++        .spawn(move || {
++            // SAFETY: the guard joins this worker before the mapped image is
++            // dropped, so this writable byte remains valid for the worker's life.
++            let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
++            while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
++                byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
++                std::thread::park_timeout(std::time::Duration::from_millis(500));
++            }
++        });
++    match worker {
++        Ok(worker) => Some(QuietTitleWatchdog {
++            stop,
++            worker: Some(worker),
++        }),
++        Err(error) => {
++            eprintln!(
++                "LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}"
++            );
++            None
++        }
++    }
++}
++
++#[cfg(test)]
++mod quiet_title_watchdog_tests {
++    use super::QuietTitleWatchdog;
++    use std::sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    };
++
++    #[test]
++    fn dropping_the_guard_stops_and_joins_its_worker() {
++        let stop = Arc::new(AtomicBool::new(false));
++        let finished = Arc::new(AtomicBool::new(false));
++        let worker_stop = Arc::clone(&stop);
++        let worker_finished = Arc::clone(&finished);
++        let worker = std::thread::spawn(move || {
++            while !worker_stop.load(Ordering::Acquire) {
++                std::thread::park();
++            }
++            worker_finished.store(true, Ordering::Release);
++        });
++
++        drop(QuietTitleWatchdog {
++            stop,
++            worker: Some(worker),
++        });
++        assert!(finished.load(Ordering::Acquire));
+     }
+ }
 diff --git a/crates/larp-game/src/hooks.rs b/crates/larp-game/src/hooks.rs
 index ad2bc54a..a6c076ef 100644
 --- a/crates/larp-game/src/hooks.rs
@@ -569,6 +721,82 @@ index 3026c294..f60fcaf6 100644
      let pooled = match kept {
          Some(p) => p,
          None => {
+diff --git a/crates/larp-gpu/src/barriers.rs b/crates/larp-gpu/src/barriers.rs
+index c38cda71..ce90254e 100644
+--- a/crates/larp-gpu/src/barriers.rs
++++ b/crates/larp-gpu/src/barriers.rs
+@@ -225,7 +225,7 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
+     // (ALL names every stage: no other bit goes with it. NONE goes with no
+     // access.)
+     let with_copy = |sync: u32| if sync & SYNC_ALL != 0 || sync == SYNC_NONE { sync } else { sync | SYNC_COPY };
+-    match layout {
++    let (layout, access, sync) = match layout {
+         LAYOUT_DISPLAYED => (LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL),
+         LAYOUT_UNORDERED_ACCESS if depth_unordered => {
+             if access == ACCESS_NO_ACCESS {
+@@ -243,7 +243,17 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
+             }
+         }
+         _ => (layout, access, sync),
+-    }
++    };
++    // The enhanced-barrier spec requires NONE to pair with NO_ACCESS and
++    // ALL to stand alone. Widen malformed title scopes conservatively.
++    let sync = if sync & SYNC_ALL != 0 {
++        SYNC_ALL
++    } else if sync == SYNC_NONE && access != ACCESS_NO_ACCESS {
++        SYNC_ALL
++    } else {
++        sync
++    };
++    (layout, access, sync)
+ }
+ 
+ /// The layout a title texture's host texture is made in for the layout the
+@@ -1604,3 +1614,43 @@ pub(crate) mod stats {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn sync_none_is_kept_only_with_no_access() {
++        let cases = [
++            (LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, false),
++            (LAYOUT_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS, true),
++            (LAYOUT_COPY_DEST, ACCESS_COPY_DEST, false),
++            (LAYOUT_RENDER_TARGET, ACCESS_COMMON, false),
++        ];
++        for (layout, access, depth_unordered) in cases {
++            let (_, actual_access, sync) = side(layout, access, SYNC_NONE, depth_unordered);
++            assert_ne!(actual_access, ACCESS_NO_ACCESS);
++            assert_eq!(sync, SYNC_ALL);
++        }
++
++        assert_eq!(
++            side(LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE, false),
++            (LAYOUT_GENERIC_READ, ACCESS_NO_ACCESS, SYNC_NONE),
++        );
++        assert_eq!(
++            side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false),
++            (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE),
++        );
++    }
++
++    #[test]
++    fn sync_all_is_never_combined_with_other_scopes() {
++        let (_, _, sync) = side(
++            LAYOUT_SHADER_RESOURCE,
++            ACCESS_SHADER_RESOURCE,
++            SYNC_ALL | SYNC_COPY,
++            false,
++        );
++        assert_eq!(sync, SYNC_ALL);
++    }
++}
 diff --git a/crates/larp-gpu/src/bufobj.rs b/crates/larp-gpu/src/bufobj.rs
 index 00cdb13d..5033a114 100644
 --- a/crates/larp-gpu/src/bufobj.rs
@@ -629,11 +857,413 @@ index fb796f57..2f0412cc 100644
      }
 +    made.is_ok()
  }
+diff --git a/crates/larp-gpu/src/copyback/readbacks.rs b/crates/larp-gpu/src/copyback/readbacks.rs
+index 0ca109f7..4b276b23 100644
+--- a/crates/larp-gpu/src/copyback/readbacks.rs
++++ b/crates/larp-gpu/src/copyback/readbacks.rs
+@@ -28,7 +28,7 @@
+ //! ahead of the next submission ([`closing`]).
+ 
+ use std::collections::{BTreeMap, VecDeque};
+-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, Ordering::Relaxed};
+ use std::sync::{Arc, Mutex, RwLock};
+ #[cfg(feature = "diagnostics")]
+ use std::sync::Weak;
+@@ -134,6 +134,70 @@ impl Readback {
+         }
+         Some(buffer)
+     }
++
++    /// Marks the start of a landing write to title memory (even -> odd `seq`).
++    fn begin_land(&self) {
++        self.seq.fetch_add(1, Ordering::AcqRel);
++        std::sync::atomic::fence(Ordering::Release);
++    }
++
++    /// Publishes `hash` and ends a landing write (odd -> even `seq`) under
++    /// `self.hash` so readers cannot compare a pre-landing byte snapshot
++    /// against a post-landing hash.
++    fn finish_land(&self, hash: Option<[u8; 32]>) {
++        let mut slot = self.hash.lock().unwrap_or_else(|e| e.into_inner());
++        *slot = hash;
++        self.seq.fetch_add(1, Ordering::Release);
++    }
++
++    /// Publishes an uploaded hash and advances `seq` by 2 under `self.hash`.
++    fn finish_upload(&self, hash: [u8; 32]) {
++        let mut slot = self.hash.lock().unwrap_or_else(|e| e.into_inner());
++        *slot = Some(hash);
++        self.seq.fetch_add(2, Ordering::Release);
++    }
++
++    /// Evaluates `sample()` under the `seq` seqlock and compares it against
++    /// `self.hash` only if `seq` remained unchanged and even across both the
++    /// sample read and the `self.hash` lookup.
++    fn compare_seqlocked(&self, sample: impl FnOnce() -> Option<[u8; 32]>) -> Compared {
++        let seq = self.seq.load(Ordering::Acquire);
++        if seq % 2 != 0 {
++            return Compared::NotJudged;
++        }
++        let Some(now) = sample() else {
++            return Compared::NotJudged;
++        };
++        std::sync::atomic::fence(Ordering::Acquire);
++        let slot = self.hash.lock().unwrap_or_else(|e| e.into_inner());
++        if self.seq.load(Ordering::Acquire) != seq {
++            return Compared::NotJudged;
++        }
++        match *slot {
++            Some(want) if want == now => Compared::Equal(now, seq),
++            Some(_) => Compared::Different { now, seq, had_hash: true },
++            None => Compared::Different { now, seq, had_hash: false },
++        }
++    }
++}
++
++/// Outcome of [`Readback::compare_seqlocked`].
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Compared {
++    /// A landing or upload ran concurrently, or title memory was unreadable.
++    NotJudged,
++    /// Sample matched `self.hash` at the observed even `seq`.
++    Equal([u8; 32], u64),
++    /// Sample differed from `self.hash` (or `self.hash` was `None`) at an
++    /// uncontested even `seq`.
++    Different {
++        #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++        now: [u8; 32],
++        #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++        seq: u64,
++        #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++        had_hash: bool,
++    },
+ }
+ 
+ /// By start; they do not overlap.
+@@ -265,7 +329,7 @@ pub(crate) fn created(start: usize, len: usize, coherent: bool) {
+         }
+     }
+     map.insert(start, rb);
+-    ANY.store(true, Relaxed);
++    ANY.store(true, Ordering::Release);
+     drop(map);
+     add(MADE + usize::from(coherent), 1);
+     add(MADE_BYTES + usize::from(coherent), len as u64);
+@@ -279,7 +343,7 @@ pub(crate) fn created(start: usize, len: usize, coherent: bool) {
+ 
+ /// The readback object that starts at `start`.
+ pub(crate) fn at(start: usize) -> Option<Arc<Readback>> {
+-    if !ANY.load(Relaxed) {
++    if !ANY.load(Ordering::Acquire) {
+         return None;
+     }
+     objects().get(&start).cloned()
+@@ -294,7 +358,7 @@ pub(crate) fn of(start: usize, len: usize) -> Option<Arc<Readback>> {
+ /// its name goes and copies still in the air are not written. Whether one
+ /// was there.
+ pub(crate) fn released(start: usize) -> bool {
+-    if !ANY.load(Relaxed) {
++    if !ANY.load(Ordering::Acquire) {
+         return false;
+     }
+     let mut map = objects_mut();
+@@ -360,7 +424,7 @@ pub(crate) struct Back {
+ /// the compares asked for at reads of objects this submission does not
+ /// write.
+ pub(super) fn copies(host: &Host, runs: &[&HostList], number: u64) -> Vec<Copy> {
+-    if !ANY.load(Relaxed) {
++    if !ANY.load(Ordering::Acquire) {
+         return Vec::new();
+     }
+     let mut writes: Vec<(Arc<Readback>, Arc<Shadow>, Vec<_>)> = Vec::new();
+@@ -515,7 +579,7 @@ pub(crate) fn land(backs: Vec<Back>) {
+             once!("a readback object's read-back buffer could not be mapped: not written");
+             continue;
+         }
+-        rb.seq.fetch_add(1, Relaxed);
++        rb.begin_land();
+         for &(from, to) in &c.ranges {
+             let at = rb.start + from;
+             let len = to - from;
+@@ -528,8 +592,7 @@ pub(crate) fn land(backs: Vec<Back>) {
+         unsafe { c.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
+         // The whole object as the layer leaves it: what a lock's close and
+         // the check compare title memory with.
+-        *rb.hash.lock().unwrap_or_else(|e| e.into_inner()) = title_hash(rb);
+-        rb.seq.fetch_add(1, Relaxed);
++        rb.finish_land(title_hash(rb));
+         rb.landed_sent.store(back.frame + 1, Relaxed);
+         #[cfg(feature = "diagnostics")]
+         rb.landings.fetch_add(1, Relaxed);
+@@ -541,8 +604,7 @@ pub(crate) fn land(backs: Vec<Back>) {
+ /// `bytes`, the object's title memory, went up to its card copy
+ /// (`crate::shadow`'s uploads): what the layer left on the card.
+ pub(crate) fn sent_up(rb: &Readback, bytes: &[u8]) {
+-    *rb.hash.lock().unwrap_or_else(|e| e.into_inner()) = Some(*blake3::hash(bytes).as_bytes());
+-    rb.seq.fetch_add(2, Relaxed);
++    rb.finish_upload(*blake3::hash(bytes).as_bytes());
+ }
+ 
+ // ----- The title's locks -----
+@@ -599,15 +661,16 @@ pub(crate) fn locked(rb: &Readback, read: bool) {
+ /// write, which goes up whole to the card ahead of the next submission.
+ pub(crate) fn closing(rb: &Readback) {
+     add(CLOSES, 1);
+-    let seq = rb.seq.load(Relaxed);
+-    let now = if seq % 2 == 0 { title_hash(rb) } else { None };
+-    let Some(now) = now.filter(|_| rb.seq.load(Relaxed) == seq) else {
+-        add(CLOSE_NOT_JUDGED, 1);
+-        return;
+-    };
+-    if *rb.hash.lock().unwrap_or_else(|e| e.into_inner()) == Some(now) {
+-        add(CLOSE_UNCHANGED, 1);
+-        return;
++    match rb.compare_seqlocked(|| title_hash(rb)) {
++        Compared::NotJudged => {
++            add(CLOSE_NOT_JUDGED, 1);
++            return;
++        }
++        Compared::Equal(_, _) => {
++            add(CLOSE_UNCHANGED, 1);
++            return;
++        }
++        Compared::Different { .. } => {}
+     }
+     add(CPU_WRITES, 1);
+     add(CPU_WRITE_BYTES, rb.len as u64);
+@@ -633,11 +696,13 @@ fn check(rb: &Readback, nothing_in_air: bool, frame: u64) {
+         return;
+     }
+     add(C_READS, 1);
+-    let seq = rb.seq.load(Relaxed);
+-    let have = if seq % 2 == 0 { title_hash(rb) } else { None };
+-    let Some(have) = have.filter(|_| rb.seq.load(Relaxed) == seq) else {
+-        add(C_NOT_HASHED, 1);
+-        return;
++    let (have, seq, equal) = match rb.compare_seqlocked(|| title_hash(rb)) {
++        Compared::NotJudged => {
++            add(C_NOT_HASHED, 1);
++            return;
++        }
++        Compared::Equal(have, seq) => (have, seq, Some(true)),
++        Compared::Different { now, seq, had_hash } => (now, seq, had_hash.then_some(false)),
+     };
+     const VERIFY_EVERY: u64 = 8;
+     let last = rb.verified.load(Relaxed);
+@@ -646,10 +711,10 @@ fn check(rb: &Readback, nothing_in_air: bool, frame: u64) {
+         *rb.verify.lock().unwrap_or_else(|e| e.into_inner()) = Some((have, seq, rb.sent.load(Relaxed)));
+         VERIFY_WAITING.store(true, Relaxed);
+     }
+-    match *rb.hash.lock().unwrap_or_else(|e| e.into_inner()) {
++    match equal {
+         None => add(C_NOT_HASHED, 1),
+-        Some(want) if want == have => add(C_EQUAL, 1),
+-        Some(_) => {
++        Some(true) => add(C_EQUAL, 1),
++        Some(false) => {
+             add(C_DIFFERENT, 1);
+             if !rb.said.swap(true, Relaxed) {
+                 tracing::debug!(
+@@ -668,7 +733,7 @@ fn check(rb: &Readback, nothing_in_air: bool, frame: u64) {
+ #[cfg(feature = "diagnostics")]
+ fn verify(copy: &Copy, (hash, seq, sent): ([u8; 32], u64, u64)) {
+     let rb = &copy.rb;
+-    if !*rb.lock_alive() || rb.seq.load(Relaxed) != seq || rb.sent.load(Relaxed) != sent {
++    if !*rb.lock_alive() || rb.seq.load(Ordering::Acquire) != seq || rb.sent.load(Relaxed) != sent {
+         add(VERIFY_SKIPPED, 1);
+         return;
+     }
+diff --git a/crates/larp-gpu/src/copyback/readbacks/tests.rs b/crates/larp-gpu/src/copyback/readbacks/tests.rs
+index 0c5b405c..7c9140ab 100644
+--- a/crates/larp-gpu/src/copyback/readbacks/tests.rs
++++ b/crates/larp-gpu/src/copyback/readbacks/tests.rs
+@@ -384,3 +384,160 @@ fn readback_write_ranges_on_hardware() {
+     );
+     assert!(errors.is_empty(), "{}", errors.join("\n"));
+ }
++
++fn test_readback(buf: &[u8]) -> Arc<Readback> {
++    let rb = Arc::new(Readback {
++        start: buf.as_ptr() as usize,
++        len: buf.len(),
++        #[cfg(feature = "diagnostics")]
++        coherent: true,
++        alive: Mutex::new(true),
++        #[cfg(feature = "diagnostics")]
++        copy: Mutex::new(Weak::new()),
++        buffers: Mutex::default(),
++        in_air: Mutex::default(),
++        landed_sent: AtomicU64::new(0),
++        sent: AtomicU64::new(0),
++        seq: AtomicU64::new(0),
++        hash: Mutex::new(Some(*blake3::hash(buf).as_bytes())),
++        #[cfg(feature = "diagnostics")]
++        landings: AtomicU64::new(0),
++        #[cfg(feature = "diagnostics")]
++        reads: [const { AtomicU64::new(0) }; FOUND],
++        #[cfg(feature = "diagnostics")]
++        cpu_writes: AtomicU64::new(0),
++        #[cfg(feature = "diagnostics")]
++        verify: Mutex::new(None),
++        #[cfg(feature = "diagnostics")]
++        verified: AtomicU64::new(0),
++        #[cfg(feature = "diagnostics")]
++        checked: AtomicU64::new(0),
++        #[cfg(feature = "diagnostics")]
++        said: AtomicBool::new(false),
++    });
++    rb
++}
++
++#[test]
++fn seqlock_detects_cpu_write_and_rejects_mid_check_landing() {
++    let mut buf = vec![0x11u8; 4096];
++    let rb = test_readback(&buf);
++
++    // Matching contents -> Equal.
++    let hash_initial = *blake3::hash(&buf).as_bytes();
++    assert_eq!(
++        rb.compare_seqlocked(|| Some(*blake3::hash(&buf).as_bytes())),
++        Compared::Equal(hash_initial, 0)
++    );
++
++    // While a landing is in progress (odd seq) -> NotJudged.
++    rb.begin_land();
++    assert_eq!(
++        rb.compare_seqlocked(|| Some(*blake3::hash(&buf).as_bytes())),
++        Compared::NotJudged
++    );
++    buf.fill(0x22);
++    let hash_22 = *blake3::hash(&buf).as_bytes();
++    rb.finish_land(Some(hash_22));
++    assert_eq!(
++        rb.compare_seqlocked(|| Some(*blake3::hash(&buf).as_bytes())),
++        Compared::Equal(hash_22, 2)
++    );
++
++    // A concurrent landing completing between `sample()` and `rb.hash.lock()`
++    // must be reported as NotJudged rather than a false CPU write.
++    let mut next_buf = vec![0x33u8; 4096];
++    let hash_33 = *blake3::hash(&next_buf).as_bytes();
++    let res = rb.compare_seqlocked(|| {
++        let sampled = *blake3::hash(&buf).as_bytes();
++        rb.begin_land();
++        rb.finish_land(Some(hash_33));
++        Some(sampled)
++    });
++    assert_eq!(res, Compared::NotJudged);
++
++    // Genuine CPU write after landing -> Different.
++    next_buf[0] ^= 0xFF;
++    let hash_cpu = *blake3::hash(&next_buf).as_bytes();
++    assert_eq!(
++        rb.compare_seqlocked(|| Some(hash_cpu)),
++        Compared::Different { now: hash_cpu, seq: 4, had_hash: true }
++    );
++}
++
++#[test]
++fn seqlock_concurrent_land_and_upload_never_produce_false_different() {
++    use std::sync::atomic::{AtomicBool, AtomicUsize};
++
++    const LEN: usize = 256;
++    let storage: Arc<Vec<std::sync::atomic::AtomicU8>> =
++        Arc::new((0..LEN).map(|_| std::sync::atomic::AtomicU8::new(0)).collect());
++    let init = vec![0u8; LEN];
++    let rb = test_readback(&init);
++    let done = Arc::new(AtomicBool::new(false));
++    let equal_count = Arc::new(AtomicUsize::new(0));
++    let not_judged_count = Arc::new(AtomicUsize::new(0));
++    let false_diff_count = Arc::new(AtomicUsize::new(0));
++
++    let readers: Vec<_> = (0..2)
++        .map(|_| {
++            let storage = storage.clone();
++            let rb = rb.clone();
++            let done = done.clone();
++            let equal_count = equal_count.clone();
++            let not_judged_count = not_judged_count.clone();
++            let false_diff_count = false_diff_count.clone();
++            std::thread::spawn(move || {
++                let mut local = [0u8; LEN];
++                while !done.load(Ordering::Acquire) {
++                    let outcome = rb.compare_seqlocked(|| {
++                        for (dst, src) in local.iter_mut().zip(storage.iter()) {
++                            *dst = src.load(Relaxed);
++                        }
++                        Some(*blake3::hash(&local).as_bytes())
++                    });
++                    match outcome {
++                        Compared::Equal(_, _) => {
++                            equal_count.fetch_add(1, Relaxed);
++                        }
++                        Compared::NotJudged => {
++                            not_judged_count.fetch_add(1, Relaxed);
++                        }
++                        Compared::Different { .. } => {
++                            false_diff_count.fetch_add(1, Relaxed);
++                        }
++                    }
++                }
++            })
++        })
++        .collect();
++
++    let mut scratch = [0u8; LEN];
++    for step in 1u32..=20_000 {
++        let byte = (step & 0xFF) as u8;
++        scratch.fill(byte);
++        let hash = *blake3::hash(&scratch).as_bytes();
++        rb.begin_land();
++        for dst in storage.iter() {
++            dst.store(byte, Relaxed);
++        }
++        rb.finish_land(Some(hash));
++        if step % 16 == 0 {
++            rb.finish_upload(hash);
++        }
++    }
++
++    done.store(true, Ordering::Release);
++    for r in readers {
++        r.join().unwrap();
++    }
++
++    assert_eq!(
++        false_diff_count.load(Relaxed),
++        0,
++        "concurrent landings/uploads must never cause false CPU-write detections (equal={}, not_judged={})",
++        equal_count.load(Relaxed),
++        not_judged_count.load(Relaxed)
++    );
++    assert!(equal_count.load(Relaxed) > 0);
++}
 diff --git a/crates/larp-gpu/src/copystat.rs b/crates/larp-gpu/src/copystat.rs
-index 3fd5a5c3..554e8d35 100644
+index 3fd5a5c3..daf6875c 100644
 --- a/crates/larp-gpu/src/copystat.rs
 +++ b/crates/larp-gpu/src/copystat.rs
-@@ -479,191 +479,6 @@ fn system_memory() -> (u64, u64) {
+@@ -436,12 +436,17 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
+     }
+ 
+     unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
++        // The old block's entry goes while `at` is still ours: once the
++        // inner realloc moves the block, another thread may be given `at`
++        // and record its own block there.
++        big(at, layout.size(), false);
+         // SAFETY: the caller's contract, passed on.
+         let moved = unsafe { std::alloc::System.realloc(at, layout, size) };
+-        if !moved.is_null() {
++        if moved.is_null() {
++            big(at, layout.size(), true);
++        } else {
+             own(layout.size(), false);
+             own(size, true);
+-            big(at, layout.size(), false);
+             big(moved, size, true);
+         }
+         moved
+@@ -479,191 +484,6 @@ fn system_memory() -> (u64, u64) {
      (m.ullAvailPhys, m.ullAvailPageFile)
  }
  
@@ -825,7 +1455,7 @@ index 3fd5a5c3..554e8d35 100644
  /// Logs where the memory is: the process and the PC, then what this crate
  /// holds by kind (alive now), then the host buffers made since the start.
  fn log_memory() {
-@@ -692,7 +507,7 @@ fn log_memory() {
+@@ -692,7 +512,7 @@ fn log_memory() {
      static WALKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
      if LINES.fetch_add(1, Relaxed) % 6 == 5 && !WALKING.swap(true, Relaxed) {
          let walk = std::thread::Builder::new().name("larp-memory-map".into()).spawn(|| {
@@ -834,6 +1464,11 @@ index 3fd5a5c3..554e8d35 100644
              WALKING.store(false, Relaxed);
          });
          if walk.is_err() {
+@@ -1577,3 +1397,4 @@ fn log_threads(frames: f64) {
+         100.0 * fence[6] as f64 / fence[4].max(1) as f64,
+     );
+ }
++
 diff --git a/crates/larp-gpu/src/descriptor.rs b/crates/larp-gpu/src/descriptor.rs
 index 545b1eea..5edfa2ba 100644
 --- a/crates/larp-gpu/src/descriptor.rs
@@ -2162,6 +2797,22 @@ index 10a8132e..dd80483b 100644
      let (module, core) = load_core()?;
      let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
      let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index b3495435..b9a971f6 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -821,7 +821,10 @@ pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES)
+     let mut made: Option<ID3D12Resource> = None;
+     // SAFETY: plain creation of a texture.
+     match unsafe { host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut made) } {
+-        Ok(()) => made.inspect(|t| crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, t)),
++        Ok(()) => made.inspect(|t| {
++            crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, t);
++            crate::residency::set_resource(&host.device, t, crate::residency::Priority::Critical);
++        }),
+         Err(e) => {
+             static SAID: AtomicBool = AtomicBool::new(false);
+             if !SAID.swap(true, Relaxed) {
 diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
 index 787cff5a..74e3a473 100644
 --- a/crates/larp-gpu/src/draw.rs
@@ -5969,8 +6620,24 @@ index da3a9c08..b34cf31d 100644
  /// How the copies of the sends since the last line lie in the card buffer
  /// ([`lie`]): sends, their copies; of the copies, sorted by where they go
  /// in their send and each held against the furthest byte those before it
+diff --git a/crates/larp-gpu/src/heaps.rs b/crates/larp-gpu/src/heaps.rs
+index b29efb8b..a5a14442 100644
+--- a/crates/larp-gpu/src/heaps.rs
++++ b/crates/larp-gpu/src/heaps.rs
+@@ -196,6 +196,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
+     };
+     crate::made::at("heap of placed buffers", HEAP);
+     crate::hostmem::heap_of_pieces(kind.place(), HEAP);
++    crate::residency::set_heap(
++        device,
++        &heap,
++        if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
++    );
+     crate::host::name(&heap, || "a heap of placed buffers".into());
+     let mut free = BTreeMap::new();
+     if HEAP > len {
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index bee38bd0..08545cd3 100644
+index bee38bd0..f30eabfa 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -297,6 +297,34 @@ struct GenSpans {
@@ -6135,7 +6802,145 @@ index bee38bd0..08545cd3 100644
  /// The report's line of the copy queue, per frame: copies and
  /// megabytes by [`CopyClass`], lists and fence signals, and the host
  /// submissions put behind it ([`Host::behind_copies`]) with those it had
-@@ -1134,8 +1268,8 @@ pub(crate) fn retire<T: 'static>(object: T) {
+@@ -705,6 +839,20 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
+     ok.then_some(m.ullAvailPhys)
+ }
+ 
++/// Installed physical RAM, cached because it cannot change during a run.
++fn total_physical_ram() -> Option<u64> {
++    static TOTAL: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
++    *TOTAL.get_or_init(|| {
++        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
++        // SAFETY: plain data the call fills in.
++        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
++        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
++        // SAFETY: a sized structure.
++        let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
++        ok.then_some(m.ullTotalPhys)
++    })
++}
++
+ /// Effective idle timeout (in milliseconds) for system-RAM caches (loose
+ /// shadows), scaled down
+ /// when free physical RAM is low. Never returns less than 2,000 ms.
+@@ -725,27 +873,45 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+     }
+ }
+ 
+-/// The least free physical RAM, in MiB, for making new host copies
+-/// (`LARP_HOST_RAM_FLOOR_MB`, default 768; `0` turns the gate off).
++/// The least free physical RAM, in MiB, for making new card-side shadow copies.
++/// The default reserves one eighth of installed RAM, clamped to 768–4,096 MiB;
++/// `LARP_HOST_RAM_FLOOR_MB` overrides it and `0` turns the gate off.
+ /// Ported from Kelvaroq's 0091 host RAM floor: a run there died
+ /// `E_OUTOFMEMORY` with commit still showing 1,682 MB free but only
+-/// 147 MB of RAM resident — commit charge is not the resource that ran
+-/// out.
++/// 147 MB of RAM resident — commit charge is not the resource that ran out.
+ fn host_ram_floor_mb() -> u64 {
+     static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+-    *FLOOR.get_or_init(|| host_ram_floor_from(std::env::var("LARP_HOST_RAM_FLOOR_MB").ok().as_deref()))
++    *FLOOR.get_or_init(|| {
++        let configured = std::env::var("LARP_HOST_RAM_FLOOR_MB").ok();
++        let total = configured
++            .as_deref()
++            .and_then(|v| v.trim().parse::<u64>().ok())
++            .is_none()
++            .then(total_physical_ram)
++            .flatten();
++        host_ram_floor_from(configured.as_deref(), total)
++    })
+ }
+ 
+-/// `LARP_HOST_RAM_FLOOR_MB`'s value: the megabyte count it parses to
+-/// (default 768, junk reads as the default).
+-fn host_ram_floor_from(value: Option<&str>) -> u64 {
++/// `LARP_HOST_RAM_FLOOR_MB`'s value: a numeric override, or an adaptive default
++/// derived from installed physical RAM when absent or invalid.
++fn host_ram_floor_from(value: Option<&str>, total_phys: Option<u64>) -> u64 {
+     value
+         .and_then(|v| v.trim().parse::<u64>().ok())
+-        .unwrap_or(768)
++        .unwrap_or_else(|| host_ram_floor_default(total_phys))
+         .min(1 << 26)
+ }
+ 
+-/// Whether new host copies may be made with `avail` bytes of free
++/// Keep at least one eighth of physical RAM available, with the historical
++/// 768 MiB minimum and a 4 GiB ceiling so large hosts do not get over-reserved.
++fn host_ram_floor_default(total_phys: Option<u64>) -> u64 {
++    const MIN_MB: u64 = 768;
++    const MAX_MB: u64 = 4_096;
++    total_phys
++        .map(|bytes| (bytes / (8 * (1 << 20))).clamp(MIN_MB, MAX_MB))
++        .unwrap_or(MIN_MB)
++}
++/// Whether new card-side shadow copies may be made with `avail` bytes of free
+ /// physical RAM: always when the floor is off or RAM could not be asked
+ /// (an unanswerable host counts as room, as in Kelvaroq's gate).
+ fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
+@@ -765,16 +931,54 @@ mod host_ram_floor_tests {
+     use super::*;
+ 
+     #[test]
+-    fn the_ram_floor_is_a_megabyte_count_with_a_sane_default() {
+-        assert_eq!(host_ram_floor_from(None), 768);
+-        assert_eq!(host_ram_floor_from(Some("512")), 512);
+-        assert_eq!(host_ram_floor_from(Some(" 0 ")), 0);
+-        assert_eq!(host_ram_floor_from(Some("soon")), 768);
++    fn the_ram_floor_scales_with_installed_memory_and_can_be_overridden() {
++        assert_eq!(host_ram_floor_from(None, None), 768);
++        assert_eq!(host_ram_floor_from(None, Some(4 << 30)), 768);
++        assert_eq!(host_ram_floor_from(None, Some(8 << 30)), 1_024);
++        assert_eq!(host_ram_floor_from(None, Some(16 << 30)), 2_048);
++        assert_eq!(host_ram_floor_from(None, Some(32 << 30)), 4_096);
++        assert_eq!(host_ram_floor_from(None, Some(64 << 30)), 4_096);
++        assert_eq!(host_ram_floor_from(Some("512"), Some(32 << 30)), 512);
++        assert_eq!(host_ram_floor_from(Some(" 0 "), Some(32 << 30)), 0);
++        assert_eq!(host_ram_floor_from(Some("soon"), Some(16 << 30)), 2_048);
+     }
+ 
++    #[test]
++    fn adaptive_floor_ab_reserves_more_ram_for_optional_shadow_copies() {
++        let additional_shadow_bytes = |mut available: u64, floor_mb: u64| {
++            let floor = floor_mb << 20;
++            let copy = 64 << 20;
++            let mut allocated = 0;
++            while available >= floor + copy {
++                available -= copy;
++                allocated += copy;
++            }
++            allocated
++        };
++
++        // Same 64 MiB optional-copy stream, starting with 25% of physical RAM free.
++        // The old fixed 768 MiB floor could consume 3.25 GiB on a 16 GiB host and
++        // 7.25 GiB on a 32 GiB host; the adaptive 1/8 reserve cuts those to 2/4 GiB.
++        let old_16 = additional_shadow_bytes(4 << 30, 768);
++        let new_16 = additional_shadow_bytes(
++            4 << 30,
++            host_ram_floor_default(Some(16 << 30)),
++        );
++        let old_32 = additional_shadow_bytes(8 << 30, 768);
++        let new_32 = additional_shadow_bytes(
++            8 << 30,
++            host_ram_floor_default(Some(32 << 30)),
++        );
++        assert_eq!(old_16 >> 20, 3_328);
++        assert_eq!(new_16 >> 20, 2_048);
++        assert_eq!(old_32 >> 20, 7_424);
++        assert_eq!(new_32 >> 20, 4_096);
++        assert!(new_16 < old_16);
++        assert!(new_32 < old_32);
++    }
+     #[test]
+     fn the_measured_death_state_is_not_room() {
+-        // 147 MiB resident free with a 768 MiB floor: no new host copies.
++        // 147 MiB resident free with a 768 MiB floor: no new card-side shadow copies.
+         assert!(!host_ram_ok_for(Some(147 << 20), 768));
+         assert!(host_ram_ok_for(Some(768 << 20), 768));
+         assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
+@@ -1134,8 +1338,8 @@ pub(crate) fn retire<T: 'static>(object: T) {
  }
  
  /// Bounded background reaper for release-only GPU objects (upload buffers,
@@ -6146,7 +6951,7 @@ index bee38bd0..08545cd3 100644
  type ReleaseEntry = (u64, usize, Box<dyn std::any::Any + Send>);
  static RETIRED_RELEASE: Mutex<Vec<ReleaseEntry>> = Mutex::new(Vec::new());
  /// Approximate upload bytes currently queued in `larp-reaper`; batches that
-@@ -1145,37 +1279,64 @@ const REAPER_BYTE_BUDGET: usize = 64 * 1024 * 1024;
+@@ -1145,37 +1349,64 @@ const REAPER_BYTE_BUDGET: usize = 64 * 1024 * 1024;
  
  pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
      let started = STARTED.load(Ordering::Acquire);
@@ -6231,7 +7036,7 @@ index bee38bd0..08545cd3 100644
                      }
                  }
              })
-@@ -1185,6 +1346,31 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
+@@ -1185,6 +1416,31 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
      .as_ref()
  }
  
@@ -6263,7 +7068,7 @@ index bee38bd0..08545cd3 100644
  /// Drops what waited for submissions up to `finished`.
  /// `RETIRED` (which may hold completion actions like `rt::Remake`) is always
  /// dropped synchronously before returning; `RETIRED_RELEASE` (release-only COM
-@@ -1228,14 +1414,14 @@ fn bury(finished: u64) {
+@@ -1228,14 +1484,14 @@ fn bury(finished: u64) {
          let prev = REAPER_BYTES.fetch_add(batch_bytes, Ordering::Relaxed);
          if prev.saturating_add(batch_bytes) <= REAPER_BYTE_BUDGET {
              if let Err(
@@ -6284,7 +7089,7 @@ index bee38bd0..08545cd3 100644
              }
              return;
          }
-@@ -1247,28 +1433,11 @@ fn bury(finished: u64) {
+@@ -1247,28 +1503,11 @@ fn bury(finished: u64) {
  /// Immediately offloads an already-settled release-only object to `larp-reaper`
  /// when `LARP_OPT_RELEASE_HELD` is active and within budget; else drops inline.
  pub(crate) fn reap_now<T: Send + 'static>(bytes: usize, object: T) {
@@ -6317,7 +7122,7 @@ index bee38bd0..08545cd3 100644
  }
  
  /// Objects [`retire`] dropped at once (no submission was running) and
-@@ -1879,11 +2048,84 @@ pub fn on_frame_thread(start: fn()) {
+@@ -1879,11 +2118,84 @@ pub fn on_frame_thread(start: fn()) {
  /// threads (pipeline compiles, writers, watchers, the window) do not call
  /// it.
  pub(crate) fn frame_thread() {
@@ -6402,7 +7207,7 @@ index bee38bd0..08545cd3 100644
  /// Ends the run on a host GPU failure: what failed, the removal reason and
  /// the debug layer's first error, if any (`LARP_D3D12_DEBUG=1` names
  /// the command, on a D3D12 that has the layer).
-@@ -3179,6 +3421,14 @@ impl Drop for Scratch {
+@@ -3179,6 +3491,14 @@ impl Drop for Scratch {
      }
  }
  
@@ -6417,7 +7222,7 @@ index bee38bd0..08545cd3 100644
  const SCRATCH_CHUNK: u64 = 4 << 20;
  /// A list's first chunk: most
  /// lists put a few constants or a rectangle's corners there, and every
-@@ -3831,6 +4081,12 @@ struct Deferred {
+@@ -3831,6 +4151,12 @@ struct Deferred {
      /// Host copies whose card buffer is the layer's that the list's commands
      /// read or write, each once, by pointer ([`HostList::hold_copy`]).
      copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
@@ -6430,7 +7235,7 @@ index bee38bd0..08545cd3 100644
      /// What else the list's commands need alive until it has run: a DLSS
      /// feature it evaluated (`crate::dlss`).
      held: Vec<Box<dyn std::any::Any + Send>>,
-@@ -3909,6 +4165,7 @@ impl Deferred {
+@@ -3909,6 +4235,7 @@ impl Deferred {
              kept,
              kept_ids,
              copies_held,
@@ -6438,7 +7243,7 @@ index bee38bd0..08545cd3 100644
              held,
              refreshed,
              textures,
-@@ -3931,11 +4188,49 @@ impl Deferred {
+@@ -3931,11 +4258,49 @@ impl Deferred {
          ALIVE[6].fetch_sub(uploads.len() as u64, Ordering::Relaxed);
          ALIVE[7].fetch_sub(*upload_bytes, Ordering::Relaxed);
          copies.reuse();
@@ -6490,7 +7295,7 @@ index bee38bd0..08545cd3 100644
          held.reuse();
          refreshed.reuse();
          textures.reuse();
-@@ -5264,6 +5559,136 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
+@@ -5264,6 +5629,136 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
      }
  }
  
@@ -6627,7 +7432,7 @@ index bee38bd0..08545cd3 100644
  /// Before a submission sent ahead is checked against the flights: which of
  /// its steps the card can do in queue order instead ([`copy_late`],
  /// [`refresh_late`]); and, with [`fill_late`], counts its fills that meet
-@@ -5919,6 +6344,10 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
+@@ -5919,6 +6414,10 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
  /// width), they are settled and memory is asked again. If it is met: per
  /// host queue (`crate::queues`) the fence value it waits behind (0: none).
  pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
@@ -6638,7 +7443,7 @@ index bee38bd0..08545cd3 100644
      let (address, bytes) = wait.place();
      {
          let line = line();
-@@ -5961,7 +6390,7 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
+@@ -5961,7 +6460,7 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
                  _ => unsure = true,
              }
          }
@@ -6647,7 +7452,7 @@ index bee38bd0..08545cd3 100644
              return None;
          }
      }
-@@ -6012,7 +6441,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
+@@ -6012,7 +6511,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
  /// the air ([`LATE_MOST`]) leaves landed lists out. It never ends; the
  /// process ends it.
  fn lander() {
@@ -6658,7 +7463,7 @@ index bee38bd0..08545cd3 100644
      loop {
          let landed = {
              let mut line = line();
-@@ -7010,71 +7441,106 @@ impl Host {
+@@ -7010,71 +7511,106 @@ impl Host {
          };
          let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
          if total > 0 {
@@ -6824,7 +7629,7 @@ index bee38bd0..08545cd3 100644
              }
          }
          if owned.is_empty() {
-@@ -7265,13 +7731,116 @@ impl Host {
+@@ -7265,13 +7801,116 @@ impl Host {
          self.copy_send_refs(number, &refs);
      }
  
@@ -6942,7 +7747,7 @@ index bee38bd0..08545cd3 100644
          if runs.is_empty() {
              return;
          }
-@@ -7319,9 +7888,79 @@ impl Host {
+@@ -7319,9 +7958,79 @@ impl Host {
                  }
              }
          };
@@ -7023,7 +7828,7 @@ index bee38bd0..08545cd3 100644
                  fail(format_args!("no list for the copy queue"));
              };
              if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
-@@ -7342,14 +7981,20 @@ impl Host {
+@@ -7342,14 +8051,20 @@ impl Host {
                  // enhanced barrier orders overlapping runs on a COPY queue.
                  let sent = unsafe {
                      crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -7050,7 +7855,7 @@ index bee38bd0..08545cd3 100644
                          Ok(())
                      })
                  };
-@@ -7363,14 +8008,19 @@ impl Host {
+@@ -7363,14 +8078,19 @@ impl Host {
                      }
                  }
                  COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -7072,7 +7877,7 @@ index bee38bd0..08545cd3 100644
                  fail(format_args!("no list for the copy queue"));
              };
              let mut local = [0u64; 2 * COPY_CLASSES];
-@@ -7378,9 +8028,15 @@ impl Host {
+@@ -7378,9 +8098,15 @@ impl Host {
              // caller keeps them until this one has).
              let sent = unsafe {
                  crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -7091,7 +7896,7 @@ index bee38bd0..08545cd3 100644
                      Ok(())
                  })
              };
-@@ -7394,7 +8050,9 @@ impl Host {
+@@ -7394,7 +8120,9 @@ impl Host {
                  }
              }
              COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -7102,7 +7907,7 @@ index bee38bd0..08545cd3 100644
          }
      }
  
-@@ -7408,13 +8066,13 @@ impl Host {
+@@ -7408,13 +8136,13 @@ impl Host {
      /// under the lock of [`Host::copy_waited`], so that whatever any thread
      /// sends to the queue after it returns is behind the copies.
      fn behind_copies(&self, queue: usize) {
@@ -7120,7 +7925,7 @@ index bee38bd0..08545cd3 100644
              COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
          }
          let value = self.copy_sent.load(Ordering::Acquire);
-@@ -7428,8 +8086,8 @@ impl Host {
+@@ -7428,8 +8156,8 @@ impl Host {
          if unsafe { self.copy_fence.GetCompletedValue() } >= value {
              return;
          }
@@ -7131,7 +7936,7 @@ index bee38bd0..08545cd3 100644
          if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
              fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
          }
-@@ -7687,7 +8345,7 @@ impl Host {
+@@ -7687,7 +8415,7 @@ impl Host {
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                                  };
                                  let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -7140,7 +7945,7 @@ index bee38bd0..08545cd3 100644
                                      Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                                  };
-@@ -7815,7 +8473,7 @@ impl Host {
+@@ -7815,7 +8543,7 @@ impl Host {
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                          };
                          let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -7149,7 +7954,28 @@ index bee38bd0..08545cd3 100644
                              Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                          };
-@@ -9355,6 +10013,19 @@ impl Host {
+@@ -9317,13 +10045,15 @@ impl Host {
+     /// Tile mappings of reserved buffers (`crate::sparse`) go to the
+     /// graphics queue ahead of the submission's lists: `send` puts them on
+     /// the queue it is given. With `unmaps` (mappings taken out) the queue
+-    /// goes behind every compute flight in the air first
+-    /// ([`Host::graphics_send`]): a list that holds nothing of the tiles
+-    /// may still run there. New mappings need no wait: nothing sent before
+-    /// them reaches their tiles. Either way the send is marked, so that every
+-    /// compute submission from here on goes behind it ([`Host::sends_signal`]).
++    /// goes behind every copy-queue write sent so far and every compute
++    /// flight ([`Host::behind_copies`], [`Host::graphics_send`]): a list
++    /// that holds nothing of the tiles may still read or write them there.
++    /// New mappings need no wait: nothing sent before them reaches their
++    /// tiles. Either way the send is marked, so that every compute submission
++    /// from here on goes behind it ([`Host::sends_signal`]).
+     pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
+         if unmaps {
++            self.behind_copies(crate::queues::GRAPHICS);
+             self.graphics_send(crate::queues::SEND_TILES, |_| false);
+         } else {
+             self.sends_made.store(true, Ordering::Relaxed);
+@@ -9355,6 +10085,19 @@ impl Host {
      /// queue's wait for the copy queue ([`Host::behind_copies`]) is for a
      /// signal the copy queue got before or gets behind this.
      fn copies_behind_tiles(&self) {
@@ -7169,7 +7995,7 @@ index bee38bd0..08545cd3 100644
          let value = self.tiles_sent.load(Ordering::Relaxed);
          if value <= self.tiles_waited.load(Ordering::Relaxed) {
              return;
-@@ -9706,6 +10377,10 @@ impl Host {
+@@ -9706,6 +10449,10 @@ impl Host {
          crate::submitzones::to(crate::submitzones::Place::Plan);
          let was_working = working(true);
          submitting(1, runs.len());
@@ -7180,7 +8006,7 @@ index bee38bd0..08545cd3 100644
          // Flights in the air ([`late`]): a submission that is waited for
          // settles them first, one sent ahead only if preparing it reads
          // what they write.
-@@ -9996,9 +10671,12 @@ impl Host {
+@@ -9996,9 +10743,12 @@ impl Host {
              self.settle(&mut submitted, WHY_MOST);
              settled += settling.elapsed();
          }
@@ -7194,7 +8020,7 @@ index bee38bd0..08545cd3 100644
              crate::submitzones::to(crate::submitzones::Place::PiecesSend);
              self.pieces_send(this_submission);
          }
-@@ -10042,7 +10720,7 @@ impl Host {
+@@ -10042,7 +10792,7 @@ impl Host {
          // Taken buffers' and buffer objects' bytes
          // (`crate::shadow::owned_sends`): up ahead of everything.
          crate::submitzones::to(crate::submitzones::Place::SmallSend);
@@ -7203,7 +8029,7 @@ index bee38bd0..08545cd3 100644
              self.small_and_heap_send(this_submission);
          } else {
              if crate::shadow::owned_sends_waiting() {
-@@ -11504,6 +12182,169 @@ impl HostList {
+@@ -11504,6 +12254,169 @@ impl HostList {
          }
      }
  
@@ -7373,7 +8199,7 @@ index bee38bd0..08545cd3 100644
      /// Brings exactly `[address, address + len)` of a buffer's host copy up
      /// to date when the list is submitted, copied whole (`Step::Exact`),
      /// once per range until a title copy intervenes; keeps the copy alive
-@@ -11647,7 +12488,7 @@ impl HostList {
+@@ -11647,7 +12560,7 @@ impl HostList {
      /// `len` bytes of upload memory (256-byte aligned) until the list is
      /// reset: the host GPU address and the CPU pointer.
      pub(crate) fn scratch(&self, len: u64) -> Option<(u64, *mut u8)> {
@@ -7382,7 +8208,7 @@ index bee38bd0..08545cd3 100644
      }
  
      /// As [`Self::scratch`], for a view of the bytes: the buffer they are
-@@ -11663,15 +12504,51 @@ impl HostList {
+@@ -11663,15 +12576,51 @@ impl HostList {
      /// takes a count of its own (`InterfaceRef::to_owned`).
      #[allow(clippy::type_complexity)]
      pub(crate) fn scratch_view(&self, len: u64) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
@@ -7437,7 +8263,7 @@ index bee38bd0..08545cd3 100644
          // SAFETY: a buffer the list holds until its reset or release, which
          // a recording call that borrows the list does not see happen
          // ([`Self::scratch_view`]).
-@@ -11680,36 +12557,51 @@ impl HostList {
+@@ -11680,36 +12629,51 @@ impl HostList {
          };
          let host = host()?;
          let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -7512,7 +8338,7 @@ index bee38bd0..08545cd3 100644
      }
  
      /// The bytes of scratch chunks the list holds now (after a reset:
-@@ -11977,6 +12869,14 @@ impl HostList {
+@@ -11977,6 +12941,14 @@ impl HostList {
          first
      }
  
@@ -7527,7 +8353,7 @@ index bee38bd0..08545cd3 100644
      /// Diagnostics (the repeat check): whether the list holds `shadow`.
      #[cfg(feature = "diagnostics")]
      pub(crate) fn holds_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
-@@ -12000,6 +12900,22 @@ impl HostList {
+@@ -12000,6 +12972,22 @@ impl HostList {
          self.deferred().kept_ids.contains(&(object.as_raw() as usize))
      }
  
@@ -7550,7 +8376,23 @@ index bee38bd0..08545cd3 100644
      /// Whether this is the list's first sight of `id` since its reset: the
      /// address of a thing alive that the list then holds as one
      /// ([`HostList::hold`]), among the objects' own ([`HostList::keep`]).
-@@ -13273,7 +14189,9 @@ impl Meter {
+@@ -13000,6 +13988,7 @@ impl Host {
+         match made {
+             Ok(()) => buffer.inspect(|b| {
+                 crate::hostmem::committed(pool, &heap, b);
++                crate::residency::set_resource(&self.device, b, crate::residency::Priority::Low);
+                 note_buffer("read-back", b, size);
+             }),
+             Err(e) => {
+@@ -13072,6 +14061,7 @@ impl Host {
+             Ok(()) => Some((
+                 buffer.inspect(|b| {
+                     crate::hostmem::committed(pool, &heap, b);
++                    crate::residency::set_resource(&self.device, b, crate::residency::Priority::Low);
+                     note_buffer("upload", b, size);
+                 })?,
+                 data.cast(),
+@@ -13273,7 +14263,9 @@ impl Meter {
      /// the frames reach the screen, which the frame line's average does
      /// not say. The title moves its world by the time its frame before took,
      /// so what shows as uneven motion is the change from
@@ -7561,7 +8403,7 @@ index bee38bd0..08545cd3 100644
      fn intervals_line(&mut self) {
          let mut times = std::mem::take(&mut self.intervals);
          if times.len() >= 2 {
-@@ -13283,9 +14201,12 @@ impl Meter {
+@@ -13283,9 +14275,12 @@ impl Meter {
              let at = |sorted: &[u32], share: f64| {
                  f64::from(sorted[((sorted.len() - 1) as f64 * share).round() as usize]) / 1e3
              };
@@ -7575,7 +8417,7 @@ index bee38bd0..08545cd3 100644
                  times.len(),
                  at(&times, 0.0),
                  at(&times, 0.5),
-@@ -13295,6 +14216,8 @@ impl Meter {
+@@ -13295,6 +14290,8 @@ impl Meter {
                  at(&steps, 0.5),
                  at(&steps, 0.95),
                  at(&steps, 1.0),
@@ -7584,7 +8426,7 @@ index bee38bd0..08545cd3 100644
              );
          }
          times.clear();
-@@ -13472,6 +14395,14 @@ impl Meter {
+@@ -13472,6 +14469,14 @@ impl Meter {
              crate::draw::HEAP_BUFFER_MICROS.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
          let [picked_views, picked_copies] =
              [0, 1].map(|i| crate::draw::HEAP_PASS_VIEWS[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -7599,7 +8441,7 @@ index bee38bd0..08545cd3 100644
          // Copies between depth textures and their colour twins, each way.
          let [twin_to_depth, twin_to_colour] =
              [2, 3].map(|i| crate::resource::TWINS[i].swap(0, Ordering::Relaxed) as f64 / frames);
-@@ -13578,7 +14509,7 @@ impl Meter {
+@@ -13578,7 +14583,7 @@ impl Meter {
              }
              tracing::debug!(
                  "heap buffer views picked by index per frame: {picked:.1} passes, {picked_ms:.1} ms, {picked_views:.0} \
@@ -7608,7 +8450,7 @@ index bee38bd0..08545cd3 100644
                   placed, {objects} of objects; buffer views left null as the host would refuse them, so far: {refused}",
                  placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                  objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed),
-@@ -13629,16 +14560,9 @@ impl Meter {
+@@ -13629,16 +14634,9 @@ impl Meter {
                  }
              }
          }
@@ -7628,6 +8470,50 @@ index bee38bd0..08545cd3 100644
          let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
          text.push(0);
          // Setting the text waits for the window's thread (a title thread,
+@@ -14827,6 +15825,7 @@ impl Host {
+             Ok(()) => Some((
+                 buffer.inspect(|b| {
+                     crate::hostmem::committed(pool, &heap, b);
++                    crate::residency::set_resource(&self.device, b, crate::residency::Priority::Low);
+                     note_buffer("shared", b, size);
+                 })?,
+                 data.cast(),
+@@ -14967,6 +15966,11 @@ impl Host {
+             Ok(()) => Some((
+                 buffer.inspect(|b| {
+                     crate::hostmem::committed(pool, &reported_heap, b);
++                    if let Some(heap) = &placed_heap {
++                        crate::residency::set_heap(&self.device, heap, crate::residency::Priority::Elevated);
++                    } else {
++                        crate::residency::set_resource(&self.device, b, crate::residency::Priority::Elevated);
++                    }
+                     note_buffer("mapped in the card's memory", b, size);
+                 })?,
+                 data.cast(),
+@@ -15019,6 +16023,7 @@ impl Host {
+         match made {
+             Ok(()) => buffer.inspect(|b| {
+                 crate::hostmem::committed(pool, &heap, b);
++                crate::residency::set_resource(&self.device, b, crate::residency::Priority::Elevated);
+                 note_buffer("unordered access", b, size);
+             }),
+             Err(e) => {
+@@ -15071,6 +16076,7 @@ impl Host {
+                 ).map(|()| {
+                     if let Some(buffer) = &buffer {
+                         crate::hostmem::committed(Pool::Copies, &heap, buffer);
++                        crate::residency::set_resource(&self.device, buffer, crate::residency::Priority::Elevated);
+                         note_buffer("unordered access", buffer, size);
+                     }
+                 })
+@@ -15118,6 +16124,7 @@ impl Host {
+             }
+         };
+         crate::hostmem::heap(pool, &heap);
++        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+         let buffer = self.uav_buffer_from(&heap, lead, size)?;
+         note_buffer("unordered access, over a heap of its own", &buffer, size);
+         Some((buffer, heap))
 diff --git a/crates/larp-gpu/src/hostmem.rs b/crates/larp-gpu/src/hostmem.rs
 index f9c2b06c..977290e9 100644
 --- a/crates/larp-gpu/src/hostmem.rs
@@ -7901,6 +8787,26 @@ index f9c2b06c..977290e9 100644
 +        translation_bytes >> 20
 +    )
  }
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index 3d61fe0a..6f688d25 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -31,6 +31,7 @@ mod sparse;
+ pub mod cardmem;
+ mod hostmem;
+ mod poolheap;
++mod ownedslab;
+ pub mod heapfeed;
+ /// What ends the host's render passes, counted.
+ #[cfg(feature = "diagnostics")]
+@@ -98,6 +99,7 @@ pub mod queue;
+ mod queues;
+ pub mod reflex;
+ pub mod regions;
++mod residency;
+ pub mod resource;
+ pub mod root;
+ pub mod rootsize;
 diff --git a/crates/larp-gpu/src/mips.rs b/crates/larp-gpu/src/mips.rs
 index 44f20379..05f718be 100644
 --- a/crates/larp-gpu/src/mips.rs
@@ -7923,6 +8829,352 @@ index 44f20379..05f718be 100644
      /// The mapping's start: the footprints' offsets are from there.
      base: *const u8,
      copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+diff --git a/crates/larp-gpu/src/mvfg.rs b/crates/larp-gpu/src/mvfg.rs
+index bbf71ffd..c88aafdc 100644
+--- a/crates/larp-gpu/src/mvfg.rs
++++ b/crates/larp-gpu/src/mvfg.rs
+@@ -290,6 +290,7 @@ fn make_resource(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES, what:
+         .map_err(|e| format!("{what} could not be made ({e})"))?;
+     let made = made.ok_or_else(|| format!("{what} could not be made"))?;
+     crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, &made);
++    crate::residency::set_resource(&host.device, &made, crate::residency::Priority::Critical);
+     Ok(made)
+ }
+ 
+diff --git a/crates/larp-gpu/src/ownedslab.rs b/crates/larp-gpu/src/ownedslab.rs
+new file mode 100644
+index 00000000..250a09fb
+--- /dev/null
++++ b/crates/larp-gpu/src/ownedslab.rs
+@@ -0,0 +1,328 @@
++//! Host copies of memory the GPU owns outside the title's alias pool
++//! (`crate::shadow`'s owned copies), placed in heaps shared by many.
++//!
++//! Each such copy was a committed buffer of its own. Making one is a call
++//! into the kernel, 1 to 3 ms on an RTX 5060, on the title's render thread
++//! that binds the view asking for it. A frame reset made about 210 of them
++//! in one frame (190 to 370 ms of the reset's stall), and the world's entry
++//! 2,320 (640 ms). Placing a buffer in a heap made already takes
++//! microseconds.
++//!
++//! A copy is placed at the next free offset of the heap made last, and a
++//! range is never placed twice: a heap is zeroed when it is made, so a copy
++//! starts with zeroed bytes, as a committed buffer did. When a copy does not
++//! fit, a new heap is made and the last one is let go here: each placed copy
++//! holds its heap (`crate::poolheap::hold`), so a heap goes with the last
++//! copy in it, after the card is done with that copy. A copy larger than
++//! [`LARGEST`] is committed as before, and so is one whose heap or placement
++//! the host refuses.
++//!
++//! **What heaps keep.** A copy that lives on keeps its whole heap, with the
++//! ranges of copies gone before it. So the bytes of the copies alive
++//! (`Counts::live`) and of the heaps they keep (`Counts::kept`) are
++//! counted, and a heap is made only while the heaps kept, with it, stay
++//! within twice the copies alive and [`SLACK`] ([`may_grow`]). Past that a
++//! copy is committed on its own until copies are let go. So the heaps
++//! kept never pass twice the most bytes of copies alive at once, the slack
++//! and the heap being filled; a committed buffer each kept the bytes alive.
++
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Arc, Mutex};
++
++use windows::Win32::Graphics::Direct3D12::{
++    D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_PROPERTIES,
++    D3D12_HEAP_TYPE_DEFAULT, ID3D12Heap,
++};
++
++/// The bytes of a heap.
++const HEAP: u64 = 16 << 20;
++/// The largest copy placed: one heap holds 16 of them at least.
++const LARGEST: u64 = 1 << 20;
++/// A buffer's placement alignment.
++const ALIGN: u64 = 1 << 16;
++/// What the heaps kept may hold past twice the copies alive.
++const SLACK: u64 = 64 << 20;
++
++/// The bytes of copies placed and alive, and of the heaps that hold them
++/// (with the one placed in now).
++#[derive(Default)]
++struct Counts {
++    live: AtomicU64,
++    kept: AtomicU64,
++}
++
++static COUNTS: Counts = Counts {
++    live: AtomicU64::new(0),
++    kept: AtomicU64::new(0),
++};
++
++/// A heap's share of `Counts::kept`, given back when the last copy in it
++/// and the heap's turn as the one placed in are over.
++struct Book {
++    counts: &'static Counts,
++}
++
++impl Drop for Book {
++    fn drop(&mut self) {
++        self.counts.kept.fetch_sub(HEAP, Relaxed);
++    }
++}
++
++/// A copy's place: kept with the copy, it counts the copy's bytes as alive
++/// and its heap as kept until the copy is let go.
++pub(crate) struct Placed {
++    book: Arc<Book>,
++    bytes: u64,
++}
++
++impl Drop for Placed {
++    fn drop(&mut self) {
++        self.book.counts.live.fetch_sub(self.bytes, Relaxed);
++    }
++}
++
++/// Where in a heap whose next free offset is `next` a buffer of `size`
++/// bytes goes (the offset, and the next free one after it); `None` if it
++/// does not fit.
++fn fit(next: u64, size: u64) -> Option<(u64, u64)> {
++    let at = next.checked_next_multiple_of(ALIGN)?;
++    let end = at.checked_add(size.checked_next_multiple_of(ALIGN)?)?;
++    (end <= HEAP).then_some((at, end))
++}
++
++/// Whether one more heap may be made for a copy of `size` bytes, with
++/// `live` bytes of copies alive and `kept` bytes of heaps kept.
++fn may_grow(live: u64, kept: u64, size: u64) -> bool {
++    kept.saturating_add(HEAP)
++        <= live
++            .saturating_add(size)
++            .saturating_mul(2)
++            .saturating_add(SLACK)
++}
++
++/// The heap placed in now, and its next free offset.
++struct Now<H> {
++    heap: H,
++    next: u64,
++    book: Arc<Book>,
++}
++
++/// The heaps copies are placed in, of `H` (a host heap; a stand-in in the
++/// tests).
++struct Slabs<H> {
++    counts: &'static Counts,
++    now: Option<Now<H>>,
++}
++
++impl<H: Clone> Slabs<H> {
++    /// A heap and an offset in it, never placed before, for a buffer of
++    /// `size` bytes, made by `make` if the last does not hold it; `None`
++    /// for a copy to commit on its own.
++    fn place(&mut self, size: u64, make: impl FnOnce() -> Option<H>) -> Option<(H, u64, Placed)> {
++        if size == 0 || size > LARGEST {
++            return None;
++        }
++        let bytes = size.next_multiple_of(ALIGN);
++        let counts = self.counts;
++        if let Some(n) = self.now.as_mut()
++            && let Some((at, end)) = fit(n.next, bytes)
++        {
++            n.next = end;
++            counts.live.fetch_add(bytes, Relaxed);
++            let placed = Placed {
++                book: n.book.clone(),
++                bytes,
++            };
++            return Some((n.heap.clone(), at, placed));
++        }
++        // The last heap is let go here: the copies in it hold it.
++        self.now = None;
++        if !may_grow(counts.live.load(Relaxed), counts.kept.load(Relaxed), bytes) {
++            return None;
++        }
++        let heap = make()?;
++        counts.kept.fetch_add(HEAP, Relaxed);
++        let book = Arc::new(Book { counts });
++        let (at, end) = fit(0, bytes)?;
++        counts.live.fetch_add(bytes, Relaxed);
++        let placed = Placed {
++            book: book.clone(),
++            bytes,
++        };
++        self.now = Some(Now {
++            heap: heap.clone(),
++            next: end,
++            book,
++        });
++        Some((heap, at, placed))
++    }
++}
++
++static SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
++    counts: &COUNTS,
++    now: None,
++});
++
++/// A heap and an offset in it, never placed before, for a buffer of
++/// `size` bytes, and the place to keep with the copy; `None` for a copy to
++/// commit on its own.
++pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
++    SLABS
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .place(size, make)
++}
++
++fn make() -> Option<ID3D12Heap> {
++    let host = crate::host::host()?;
++    let desc = D3D12_HEAP_DESC {
++        SizeInBytes: HEAP,
++        Properties: D3D12_HEAP_PROPERTIES {
++            Type: D3D12_HEAP_TYPE_DEFAULT,
++            ..Default::default()
++        },
++        Alignment: 0,
++        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
++    };
++    let mut heap: Option<ID3D12Heap> = None;
++    // SAFETY: plain creation.
++    let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
++    let Some(heap) = made.as_ref().ok().and(heap) else {
++        static SAID: std::sync::Once = std::sync::Once::new();
++        SAID.call_once(|| {
++            tracing::warn!(error = ?made.err(), "host copies: no heap to place them in: each is made on its own (said once)")
++        });
++        return None;
++    };
++    crate::hostmem::heap(crate::hostmem::Pool::Copies, &heap);
++    crate::host::name(&heap, || "host copies of memory the GPU owns".to_owned());
++    tracing::debug!(
++        live_mb = COUNTS.live.load(Relaxed) >> 20,
++        kept_mb = (COUNTS.kept.load(Relaxed) + HEAP) >> 20,
++        "host copies: a heap made for copies of memory the GPU owns"
++    );
++    Some(heap)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn counts() -> &'static Counts {
++        Box::leak(Box::default())
++    }
++
++    #[test]
++    fn copies_are_placed_one_after_another_on_64_kib() {
++        assert_eq!(fit(0, 1), Some((0, ALIGN)));
++        assert_eq!(fit(ALIGN, 3 * ALIGN), Some((ALIGN, 4 * ALIGN)));
++        assert_eq!(fit(ALIGN + 1, ALIGN), Some((2 * ALIGN, 3 * ALIGN)));
++    }
++
++    #[test]
++    fn a_copy_that_does_not_fit_asks_for_a_new_heap() {
++        assert_eq!(fit(HEAP - ALIGN, ALIGN), Some((HEAP - ALIGN, HEAP)));
++        assert_eq!(fit(HEAP - ALIGN, ALIGN + 1), None);
++        assert_eq!(fit(HEAP, 1), None);
++        assert_eq!(fit(u64::MAX - 1, ALIGN), None);
++    }
++
++    #[test]
++    fn the_largest_copy_fits_a_fresh_heap_many_times() {
++        const { assert!(LARGEST <= HEAP / 16) };
++        assert_eq!(fit(0, LARGEST), Some((0, LARGEST)));
++    }
++
++    #[test]
++    fn copies_and_heaps_are_counted_until_let_go() {
++        let c = counts();
++        let mut slabs = Slabs::<u32> {
++            counts: c,
++            now: None,
++        };
++        let a = slabs.place(1, || Some(1)).unwrap();
++        let b = slabs.place(ALIGN + 1, || unreachable!()).unwrap();
++        assert_eq!((a.0, a.1, b.0, b.1), (1, 0, 1, ALIGN));
++        assert_eq!(
++            (c.live.load(Relaxed), c.kept.load(Relaxed)),
++            (3 * ALIGN, HEAP)
++        );
++        assert!(slabs.place(LARGEST + 1, || unreachable!()).is_none());
++        drop((a, b));
++        assert_eq!(c.live.load(Relaxed), 0);
++        // The heap placed in now is still kept.
++        assert_eq!(c.kept.load(Relaxed), HEAP);
++        slabs.now = None;
++        assert_eq!(c.kept.load(Relaxed), 0);
++    }
++
++    /// Places 200,000 copies of 64 KiB, the `n`th let go `life(n)` copies
++    /// later (never for `None`), and checks after each that the heaps kept
++    /// stay within twice the most copies alive so far, the slack and the
++    /// heap being filled. Returns the copies placed, those left to commit,
++    /// and the bytes of copies alive and of heaps kept at the end.
++    fn churn(life: impl Fn(u32) -> Option<u32>) -> (u32, u32, u64, u64) {
++        let c = counts();
++        let mut slabs = Slabs::<u32> {
++            counts: c,
++            now: None,
++        };
++        let mut alive: std::collections::BTreeMap<u32, Vec<Placed>> = Default::default();
++        let mut forever = Vec::new();
++        let (mut placed, mut committed, mut most) = (0, 0, 0);
++        for n in 0..200_000u32 {
++            alive.remove(&n);
++            match slabs.place(ALIGN, || Some(n)) {
++                Some((_, _, p)) => {
++                    placed += 1;
++                    match life(n) {
++                        Some(l) => alive.entry(n + l.max(1)).or_default().push(p),
++                        None => forever.push(p),
++                    }
++                }
++                None => committed += 1,
++            }
++            let (live, kept) = (c.live.load(Relaxed), c.kept.load(Relaxed));
++            most = most.max(live);
++            assert!(
++                kept <= 2 * most + SLACK + HEAP,
++                "kept {kept} most alive {most} at {n}"
++            );
++        }
++        (
++            placed,
++            committed,
++            c.live.load(Relaxed),
++            c.kept.load(Relaxed),
++        )
++    }
++
++    /// Copies let go after a few hundred others, as a frame's are: all are
++    /// placed.
++    #[test]
++    fn short_lived_copies_are_all_placed() {
++        let (placed, committed, _, kept) = churn(|n| Some(200 + n % 300));
++        assert_eq!((placed, committed), (200_000, 0));
++        // The copies of about two heaps alive at the end.
++        assert!(kept <= 3 * HEAP, "kept {kept}");
++    }
++
++    /// Lifetimes from one copy to about 100,000, spread: the heaps kept stay
++    /// within the bound, and every copy is placed or committed.
++    #[test]
++    fn staggered_lifetimes_stay_within_the_bound() {
++        let (placed, committed, _, _) = churn(|n| Some(n.wrapping_mul(2_654_435_761) % 100_000));
++        assert_eq!(placed + committed, 200_000);
++    }
++
++    /// One copy in seven kept for good pins every heap: past the bound the
++    /// rest are committed on their own, and the heaps kept stay within it.
++    #[test]
++    fn copies_kept_for_good_fall_back_to_their_own_buffers() {
++        let (placed, committed, _, _) = churn(|n| (n % 7 != 0).then_some(300));
++        assert!(
++            placed > 0 && committed > 0,
++            "placed {placed} committed {committed}"
++        );
++    }
++}
 diff --git a/crates/larp-gpu/src/perf_flags.rs b/crates/larp-gpu/src/perf_flags.rs
 index 8712b007..4cdb4f66 100644
 --- a/crates/larp-gpu/src/perf_flags.rs
@@ -8860,11 +10112,487 @@ index d7332488..9d7e841d 100644
      if crate::slfg::reflex_ready() {
          unsafe extern "C" fn unused_mode(_: *mut c_void, _: *mut SleepMode) -> i32 {
              -1
+diff --git a/crates/larp-gpu/src/residency.rs b/crates/larp-gpu/src/residency.rs
+new file mode 100644
+index 00000000..1ad9591a
+--- /dev/null
++++ b/crates/larp-gpu/src/residency.rs
+@@ -0,0 +1,331 @@
++//! WDDM video-memory residency priorities (`ID3D12Device1::SetResidencyPriority`).
++//!
++//! By default every D3D12 heap and committed resource receives
++//! `D3D12_RESIDENCY_PRIORITY_NORMAL`. On 6–12 GiB GPUs under memory pressure,
++//! WDDM's video memory manager (`VidMm`) treats render targets, depth-stencil
++//! buffers, frame-generation surfaces, and GPU work heaps the same as cold
++//! streamed textures or system-memory staging buffers, causing eviction stalls
++//! when hot frame resources are paged out across PCIe.
++//!
++//! This module assigns a four-tier priority hierarchy strictly within D3D12's
++//! guaranteed non-privileged range (`LOW`..=`HIGH`; `MAXIMUM` is avoided per
++//! Microsoft's D3D12 guidance because it is not guaranteed on all systems):
++//!
++//! - [`Priority::Critical`] (`D3D12_RESIDENCY_PRIORITY_HIGH`, `0xA001_0000`):
++//!   committed render targets, depth-stencil textures and depth twins, frame
++//!   generation and sharpening surfaces, and card-local buffer heaps (`heaps::Kind::Card`).
++//! - [`Priority::Elevated`] (`0x9000_0000`, midpoint between `NORMAL` and `HIGH`):
++//!   committed unordered-access textures, shader-writable card buffers, and
++//!   CPU-visible VRAM (`GPU_UPLOAD` / NVAPI CVV) allocations.
++//! - *(Untouched WDDM default `NORMAL`, `0x7800_0000`)*: read-only streamed and
++//!   sampled textures, so WDDM trims cold streamed textures before hot targets.
++//! - [`Priority::Low`] (`D3D12_RESIDENCY_PRIORITY_LOW`, `0x5000_0000`):
++//!   system-memory upload, read-back, and shared staging heaps/buffers.
++//!
++//! Note: D3D12 requires `SetResidencyPriority` to be called on committed
++//! resources or on the owning `ID3D12Heap` (never on placed resources).
++//!
++//! Enabled by default; set `LARP_RESIDENCY_PRIORITY=0` (or `off`/`false`/`no`)
++//! to disable for A/B testing.
++
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++
++use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
++use windows::Win32::Graphics::Direct3D12::{
++    D3D12_RESIDENCY_PRIORITY, D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESIDENCY_PRIORITY_LOW,
++    ID3D12Device, ID3D12Device1, ID3D12Heap, ID3D12Pageable, ID3D12Resource,
++};
++use windows::core::Interface;
++
++/// Midpoint between `D3D12_RESIDENCY_PRIORITY_NORMAL` (`0x7800_0000`) and
++/// `D3D12_RESIDENCY_PRIORITY_HIGH` (`0xA001_0000`).
++const PRIORITY_ELEVATED: D3D12_RESIDENCY_PRIORITY = D3D12_RESIDENCY_PRIORITY(0x9000_0000_u32 as i32);
++
++/// Residency tier for a committed resource or `ID3D12Heap`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Priority {
++    /// Render targets, depth-stencil buffers, frame-gen/sharpening surfaces,
++    /// and card-local buffer heaps (`D3D12_RESIDENCY_PRIORITY_HIGH`).
++    Critical,
++    /// Shader-writable UAV textures, card UAV buffers, and CPU-visible VRAM
++    /// buffers (strictly above WDDM `NORMAL`, below `Critical`).
++    Elevated,
++    /// System-memory upload, read-back, and shared staging allocations
++    /// (`D3D12_RESIDENCY_PRIORITY_LOW`).
++    Low,
++}
++
++impl Priority {
++    #[inline]
++    pub(crate) const fn raw(self) -> D3D12_RESIDENCY_PRIORITY {
++        match self {
++            Self::Critical => D3D12_RESIDENCY_PRIORITY_HIGH,
++            Self::Elevated => PRIORITY_ELEVATED,
++            Self::Low => D3D12_RESIDENCY_PRIORITY_LOW,
++        }
++    }
++
++    #[inline]
++    const fn bucket(self) -> usize {
++        match self {
++            Self::Critical => 0,
++            Self::Elevated => 1,
++            Self::Low => 2,
++        }
++    }
++}
++
++/// Applied residency priority calls by tier (`[Critical, Elevated, Low]`) plus failures.
++static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
++
++/// Cleared once if the runtime reports `ID3D12Device1` / `SetResidencyPriority` unsupported.
++static SUPPORTED: AtomicBool = AtomicBool::new(true);
++
++fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
++    value
++        .and_then(|v| v.to_str())
++        .map(str::trim)
++        .is_none_or(|v| {
++            v != "0"
++                && !v.eq_ignore_ascii_case("off")
++                && !v.eq_ignore_ascii_case("false")
++                && !v.eq_ignore_ascii_case("no")
++        })
++}
++
++/// Whether WDDM residency priority tagging is active (`LARP_RESIDENCY_PRIORITY`, default on).
++#[inline]
++pub(crate) fn enabled() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = flag_on(std::env::var_os("LARP_RESIDENCY_PRIORITY").as_deref());
++        tracing::info!(on, "residency: WDDM tiered residency priorities (LARP_RESIDENCY_PRIORITY)");
++        on
++    })
++}
++
++/// Classifies a committed texture's `D3D12_RESOURCE_FLAGS` bitmask into a
++/// residency tier, or `None` to leave read-only/streamed textures at WDDM's
++/// default `NORMAL` priority.
++///
++/// Bit definitions match `D3D12_RESOURCE_FLAGS`:
++/// `0x1` = `ALLOW_RENDER_TARGET`, `0x2` = `ALLOW_DEPTH_STENCIL`,
++/// `0x4` = `ALLOW_UNORDERED_ACCESS`.
++#[inline]
++pub(crate) const fn for_texture_flags(flags: u32) -> Option<Priority> {
++    const ALLOW_RENDER_TARGET: u32 = 1;
++    const ALLOW_DEPTH_STENCIL: u32 = 2;
++    const ALLOW_UNORDERED_ACCESS: u32 = 4;
++    if flags & (ALLOW_RENDER_TARGET | ALLOW_DEPTH_STENCIL) != 0 {
++        Some(Priority::Critical)
++    } else if flags & ALLOW_UNORDERED_ACCESS != 0 {
++        Some(Priority::Elevated)
++    } else {
++        None
++    }
++}
++
++/// Sets the WDDM residency priority of a **committed** `ID3D12Resource`.
++///
++/// Must not be called on placed resources (call [`set_heap`] on their owning
++/// `ID3D12Heap` instead).
++pub(crate) fn set_resource(device: &ID3D12Device, resource: &ID3D12Resource, priority: Priority) {
++    if !enabled() || !SUPPORTED.load(Ordering::Relaxed) {
++        return;
++    }
++    if let Ok(pageable) = resource.cast::<ID3D12Pageable>() {
++        set_pageable(device, &pageable, priority);
++    }
++}
++
++/// Sets the WDDM residency priority of an `ID3D12Heap` (covering all resources
++/// placed inside it).
++pub(crate) fn set_heap(device: &ID3D12Device, heap: &ID3D12Heap, priority: Priority) {
++    if !enabled() || !SUPPORTED.load(Ordering::Relaxed) {
++        return;
++    }
++    if let Ok(pageable) = heap.cast::<ID3D12Pageable>() {
++        set_pageable(device, &pageable, priority);
++    }
++}
++
++fn set_pageable(device: &ID3D12Device, pageable: &ID3D12Pageable, priority: Priority) {
++    let Ok(device1) = device.cast::<ID3D12Device1>() else {
++        if SUPPORTED.swap(false, Ordering::Relaxed) {
++            tracing::info!("residency: ID3D12Device1 unavailable; leaving default residency priorities");
++        }
++        return;
++    };
++    let objects = [Some(pageable.clone())];
++    let priorities = [priority.raw()];
++    // SAFETY: `objects` and `priorities` are valid 1-element arrays backed by a live pageable.
++    let result = unsafe { device1.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) };
++    match result {
++        Ok(()) => {
++            COUNTS[priority.bucket()].fetch_add(1, Ordering::Relaxed);
++        }
++        Err(e) if e.code() == E_NOTIMPL || e.code() == E_NOINTERFACE => {
++            if SUPPORTED.swap(false, Ordering::Relaxed) {
++                tracing::info!(error = %e, "residency: SetResidencyPriority unsupported; leaving default priorities");
++            }
++        }
++        Err(e) => {
++            COUNTS[3].fetch_add(1, Ordering::Relaxed);
++            static SAID: AtomicBool = AtomicBool::new(false);
++            if !SAID.swap(true, Ordering::Relaxed) {
++                tracing::debug!(error = %e, ?priority, "residency: SetResidencyPriority failed (said once)");
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++pub(crate) fn counts() -> [u64; 4] {
++    [
++        COUNTS[0].load(Ordering::Relaxed),
++        COUNTS[1].load(Ordering::Relaxed),
++        COUNTS[2].load(Ordering::Relaxed),
++        COUNTS[3].load(Ordering::Relaxed),
++    ]
++}
++
++#[cfg(test)]
++mod tests {
++    use std::ffi::OsStr;
++
++    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
++    use windows::Win32::Graphics::Direct3D12::{
++        D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
++        D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESIDENCY_PRIORITY_HIGH,
++        D3D12_RESIDENCY_PRIORITY_LOW, D3D12_RESIDENCY_PRIORITY_MAXIMUM, D3D12_RESIDENCY_PRIORITY_MINIMUM,
++        D3D12_RESIDENCY_PRIORITY_NORMAL, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
++        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON,
++        D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12CreateDevice, ID3D12Device,
++        ID3D12Heap, ID3D12Resource,
++    };
++    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
++
++    use super::{Priority, counts, flag_on, for_texture_flags, set_heap, set_resource};
++
++    #[test]
++    fn env_flag_defaults_on_and_respects_disable_values() {
++        assert!(flag_on(None));
++        assert!(flag_on(Some(OsStr::new(""))));
++        assert!(flag_on(Some(OsStr::new("1"))));
++        assert!(flag_on(Some(OsStr::new("on"))));
++        assert!(flag_on(Some(OsStr::new("true"))));
++        for off in ["0", "off", "OFF", "false", "FALSE", "no", "NO", " 0 ", "off\r\n", "\tfalse "] {
++            assert!(!flag_on(Some(OsStr::new(off))), "{off:?} should disable residency priorities");
++        }
++    }
++
++    #[test]
++    fn priority_ordering_stays_within_d3d12_guaranteed_range() {
++        let min = D3D12_RESIDENCY_PRIORITY_MINIMUM.0 as u32;
++        let low = Priority::Low.raw().0 as u32;
++        let normal = D3D12_RESIDENCY_PRIORITY_NORMAL.0 as u32;
++        let elevated = Priority::Elevated.raw().0 as u32;
++        let critical = Priority::Critical.raw().0 as u32;
++        let max = D3D12_RESIDENCY_PRIORITY_MAXIMUM.0 as u32;
++
++        assert_eq!(low, D3D12_RESIDENCY_PRIORITY_LOW.0 as u32);
++        assert_eq!(critical, D3D12_RESIDENCY_PRIORITY_HIGH.0 as u32);
++        assert!(min < low);
++        assert!(low < normal);
++        assert!(normal < elevated);
++        assert!(elevated < critical);
++        assert!(critical < max);
++    }
++
++    #[test]
++    fn texture_flags_classify_targets_uavs_and_read_only_textures() {
++        // Plain read-only / streamed texture -> untouched WDDM NORMAL.
++        assert_eq!(for_texture_flags(0), None);
++        // Deny-shader-resource (0x8) without RT/DS/UAV -> untouched NORMAL.
++        assert_eq!(for_texture_flags(0x8), None);
++        // Render target, depth-stencil, or combined with UAV -> Critical.
++        assert_eq!(for_texture_flags(0x1), Some(Priority::Critical));
++        assert_eq!(for_texture_flags(0x2), Some(Priority::Critical));
++        assert_eq!(for_texture_flags(0x1 | 0x4), Some(Priority::Critical));
++        assert_eq!(for_texture_flags(0x2 | 0x4), Some(Priority::Critical));
++        // Compute UAV-only texture -> Elevated.
++        assert_eq!(for_texture_flags(0x4), Some(Priority::Elevated));
++    }
++
++    #[test]
++    #[ignore = "requires a D3D12 device"]
++    fn set_residency_priority_succeeds_for_all_tiers_on_hardware() {
++        let mut device: Option<ID3D12Device> = None;
++        // SAFETY: plain device creation on the default adapter.
++        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }
++            .expect("D3D12CreateDevice failed");
++        let device = device.expect("D3D12 device missing");
++
++        let before = counts();
++
++        // 1. Committed DEFAULT UAV buffer -> Elevated.
++        let default_heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
++        let uav_desc = D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++            Width: 65536,
++            Height: 1,
++            DepthOrArraySize: 1,
++            MipLevels: 1,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
++            ..Default::default()
++        };
++        let mut uav_buf: Option<ID3D12Resource> = None;
++        // SAFETY: plain committed buffer creation.
++        unsafe {
++            device.CreateCommittedResource(
++                &default_heap,
++                D3D12_HEAP_FLAG_NONE,
++                &uav_desc,
++                D3D12_RESOURCE_STATE_COMMON,
++                None,
++                &mut uav_buf,
++            )
++        }
++        .expect("CreateCommittedResource (default) failed");
++        set_resource(&device, uav_buf.as_ref().unwrap(), Priority::Elevated);
++
++        // 2. Committed UPLOAD buffer -> Low.
++        let upload_heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
++        let upload_desc = D3D12_RESOURCE_DESC { Flags: Default::default(), ..uav_desc };
++        let mut upload_buf: Option<ID3D12Resource> = None;
++        // SAFETY: plain committed upload buffer creation.
++        unsafe {
++            device.CreateCommittedResource(
++                &upload_heap,
++                D3D12_HEAP_FLAG_NONE,
++                &upload_desc,
++                D3D12_RESOURCE_STATE_GENERIC_READ,
++                None,
++                &mut upload_buf,
++            )
++        }
++        .expect("CreateCommittedResource (upload) failed");
++        set_resource(&device, upload_buf.as_ref().unwrap(), Priority::Low);
++
++        // 3. Card ID3D12Heap -> Critical.
++        let heap_desc = D3D12_HEAP_DESC {
++            SizeInBytes: 65536,
++            Properties: default_heap,
++            Alignment: 0,
++            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
++        };
++        let mut card_heap: Option<ID3D12Heap> = None;
++        // SAFETY: plain heap creation.
++        unsafe { device.CreateHeap(&heap_desc, &mut card_heap) }.expect("CreateHeap failed");
++        set_heap(&device, card_heap.as_ref().unwrap(), Priority::Critical);
++
++        let after = counts();
++        assert_eq!(after[0] - before[0], 1, "Critical heap priority should succeed");
++        assert_eq!(after[1] - before[1], 1, "Elevated resource priority should succeed");
++        assert_eq!(after[2] - before[2], 1, "Low resource priority should succeed");
++        assert_eq!(after[3] - before[3], 0, "no SetResidencyPriority errors expected");
++    }
++}
+diff --git a/crates/larp-gpu/src/resource.rs b/crates/larp-gpu/src/resource.rs
+index 6de34880..691b58ce 100644
+--- a/crates/larp-gpu/src/resource.rs
++++ b/crates/larp-gpu/src/resource.rs
+@@ -508,6 +508,7 @@ fn twin_texture(
+         return None;
+     };
+     crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
++    crate::residency::set_resource(&host.device, &texture, crate::residency::Priority::Critical);
+     crate::host::name(&texture, || {
+         format!("depth twin {}x{} f{}", d.width, d.height, d.format)
+     });
+@@ -568,6 +569,7 @@ fn twin_texture(
+         }
+         texture.map(|texture| {
+             crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
++            crate::residency::set_resource(&host.device, &texture, crate::residency::Priority::Critical);
+             crate::host::name(&texture, || {
+                 format!("depth plane twin {}x{} f{}", d.width, d.height, d.format)
+             });
+@@ -2354,6 +2356,9 @@ fn host_texture(
+             // (One placed in the alias pool's heap is counted with the heap.)
+             if !pooled.get() {
+                 crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t);
++                if let Some(priority) = crate::residency::for_texture_flags(d.flags) {
++                    crate::residency::set_resource(&host.device, &t, priority);
++                }
+             }
+             name(&t, !casts.is_empty());
+             crate::host::note_texture(what, &t);
+diff --git a/crates/larp-gpu/src/rt.rs b/crates/larp-gpu/src/rt.rs
+index 9a19f773..4fcaddf4 100644
+--- a/crates/larp-gpu/src/rt.rs
++++ b/crates/larp-gpu/src/rt.rs
+@@ -196,9 +196,9 @@ static READY: OnceLock<Option<Ready>> = OnceLock::new();
+ 
+ /// [`Ready`], made at the first ask (from a builder hook, the prebuild's or the structure
+ /// memory's detour: no lock of the layer is held there, and making it runs a list of ours);
+-/// `None` without the builder's hooks or below ray-tracing tier 1.1.
++/// `None` without the builder's hooks, below ray-tracing tier 1.1 or with [`wanted`] off.
+ fn ready() -> Option<&'static Ready> {
+-    if !crate::bvh::hooked() {
++    if !crate::bvh::hooked() || !wanted() {
+         return None;
+     }
+     READY
+@@ -215,6 +215,63 @@ fn ready() -> Option<&'static Ready> {
+         .as_ref()
+ }
+ 
++/// `LARP_RAY_TRACING=off` (or `0`), read once: host ray tracing is off as on a card below tier
++/// 1.1 (the title's structure calls make nothing, the dispatches of programs that trace are
++/// dropped).
++fn wanted() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let v = std::env::var("LARP_RAY_TRACING").unwrap_or_default().trim().to_ascii_lowercase();
++        let off = v == "0" || v == "off";
++        if off {
++            tracing::info!("host ray tracing: off (LARP_RAY_TRACING)");
++        }
++        !off
++    })
++}
++
++/// Whether the dispatches that trace are held back now (dropped, as before [`Ready`]): for
++/// `LARP_RT_HOLD_FRAMES` frames (60 on an AMD card, else 0) from the first one that traces, and
++/// again from the first after [`HOLD_GAP`] frames with none (a loading screen).
++///
++/// On AMD the device hung (DXGI_ERROR_DEVICE_HUNG) at the first frames that traced on entering
++/// the world (an RX 7600 on Windows 10, driver 32.0.32029; most boots into a house, about one in
++/// three with larp 1.1.12): with every program tracing our empty top level or with nothing built
++/// as well, and with a barrier on all resources before and after each dispatch that traces; not
++/// with those dispatches dropped, nor with them held back 300 frames, after which the lighting
++/// was the same as with device-removed data on (which also kept the device). So it is the first
++/// tracing frames meeting the world's loading, not what is traced.
++fn held() -> bool {
++    static FRAMES: OnceLock<u64> = OnceLock::new();
++    let frames = *FRAMES.get_or_init(|| {
++        let amd = host().is_some_and(|h| h.is_amd());
++        let asked = std::env::var("LARP_RT_HOLD_FRAMES").ok().and_then(|v| v.trim().parse().ok());
++        let n = asked.unwrap_or(if amd { 60 } else { 0 });
++        if n > 0 {
++            tracing::info!(
++                frames = n,
++                "host ray tracing: the first frames that trace after a stretch without are held back \
++                 (LARP_RT_HOLD_FRAMES)"
++            );
++        }
++        n
++    });
++    if frames == 0 {
++        return false;
++    }
++    static START: AtomicU64 = AtomicU64::new(0);
++    static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
++    let now = crate::frame::current();
++    let last = LAST.swap(now, Ordering::Relaxed);
++    if last == u64::MAX || now > last.saturating_add(HOLD_GAP) {
++        START.store(now, Ordering::Relaxed);
++    }
++    now < START.load(Ordering::Relaxed) + frames
++}
++
++/// Frames without a dispatch that traces after which [`held`] holds the next ones back again.
++const HOLD_GAP: u64 = 30;
++
+ /// [`Ready`] if it is made, without making it.
+ fn made() -> Option<&'static Ready> {
+     READY.get().and_then(Option::as_ref)
+@@ -1220,6 +1277,10 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
+     #[cfg(not(feature = "diagnostics"))]
+     let _ = view;
+     let ready = made();
++    if ready.is_some() && held() {
++        count(hash, P_DROPPED);
++        return None;
++    }
+     let Some(ready) = ready else {
+         count(hash, P_DROPPED);
+         static ONCE: std::sync::Once = std::sync::Once::new();
+@@ -1862,7 +1923,7 @@ impl Drop for Remake {
+ /// (an in-place rebuild changes what a top level holds). False before [`Ready`] is made: the
+ /// dispatch is dropped (counted for `hash`).
+ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
+-    if made().is_none() {
++    if made().is_none() || held() {
+         count(hash, P_DROPPED);
+         return false;
+     }
 diff --git a/crates/larp-gpu/src/shadow.rs b/crates/larp-gpu/src/shadow.rs
-index caf3753f..34e6fb7a 100644
+index caf3753f..50d77b26 100644
 --- a/crates/larp-gpu/src/shadow.rs
 +++ b/crates/larp-gpu/src/shadow.rs
-@@ -246,10 +246,22 @@ pub(crate) static MERGE_SETTLES: [AtomicU64; 4] = [const { AtomicU64::new(0) };
+@@ -136,6 +136,8 @@ pub(crate) struct Shadow {
+     /// write-combined heap's buffers), and at which generation
+     /// (`crate::finals`).
+     held: crate::finals::Held,
++    /// Its place in a heap shared with other copies (`crate::ownedslab`).
++    slab: Option<crate::ownedslab::Placed>,
+ }
+ 
+ /// The host heap a copy's buffer is placed in, from [`LEAD`] to its end,
+@@ -246,10 +248,22 @@ pub(crate) static MERGE_SETTLES: [AtomicU64; 4] = [const { AtomicU64::new(0) };
  /// in all ([`CARD_MOST`]; it was 16 and 512): the shader writes of the
  /// smaller buffers are then found by the card's hashes too, and with that
  /// the first room's walls were drawn in every run.
@@ -8890,7 +10618,7 @@ index caf3753f..34e6fb7a 100644
  
  /// Bytes alive of copies' card sides, and of their "before" twins.
  static CARD_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-@@ -287,7 +299,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
+@@ -287,7 +301,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
  /// and below 1 GiB (the compare counts in 32 bits), and the
  /// host has what it takes (`Host::card_ready`).
  fn card_for(size: u64) -> Option<ID3D12Resource> {
@@ -8899,7 +10627,7 @@ index caf3753f..34e6fb7a 100644
      if size < least || size >= 1 << 30 {
          return None;
      }
-@@ -1496,7 +1508,7 @@ impl Drop for Shadow {
+@@ -1496,7 +1510,7 @@ impl Drop for Shadow {
                  TAKEN_LIVE[0].fetch_sub(1, Ordering::Relaxed);
                  TAKEN_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
              }
@@ -8908,7 +10636,7 @@ index caf3753f..34e6fb7a 100644
              SMALL[0].fetch_sub(1, Ordering::Relaxed);
          }
          if let Some(card) = &mut self.card {
-@@ -1765,6 +1777,30 @@ impl Shadow {
+@@ -1765,6 +1779,30 @@ impl Shadow {
          self.gpu + (address - self.start)
      }
  
@@ -8939,7 +10667,7 @@ index caf3753f..34e6fb7a 100644
      /// The title memory the copy is of: its start and length.
      pub(crate) fn span(&self) -> (u64, u64) {
          (self.start, self.len)
-@@ -1829,6 +1865,13 @@ impl Shadow {
+@@ -1829,6 +1867,13 @@ impl Shadow {
          let _ = (address, len, ask);
      }
  
@@ -8953,7 +10681,52 @@ index caf3753f..34e6fb7a 100644
      /// Whether the copy is a window of memory in no known buffer.
      #[cfg(feature = "diagnostics")]
      pub(crate) fn window(&self) -> bool {
-@@ -4372,7 +4415,7 @@ fn windows_in_heaps() -> (u64, u64) {
+@@ -1977,6 +2022,7 @@ impl Shadow {
+             uploaded: None,
+             readback: None,
+             held: Default::default(),
++            slab: None,
+         }
+     }
+ 
+@@ -2012,7 +2058,9 @@ impl Shadow {
+     /// A buffer of the title's alias pool is placed in the pool's heap
+     /// where its host copies share memory (`crate::poolheap`): its bytes
+     /// are then another resource's outside its own passes, as on the
+-    /// console, and it is not zeroed.
++    /// console, and it is not zeroed. Another copy of 1 MiB or less is
++    /// placed in a heap shared with other such copies, in a range never
++    /// placed before (`crate::ownedslab`), so it is still zeroed.
+     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
+         let size = len.next_multiple_of(1 << 16);
+         let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
+@@ -2022,6 +2070,17 @@ impl Shadow {
+             }
+             buffer
+         });
++        // Else placed with other copies (`crate::ownedslab`), zeroed as a
++        // committed buffer is.
++        let mut slab = None;
++        let pooled = pooled.or_else(|| {
++            let (heap, offset, placed) = crate::ownedslab::place(size)?;
++            let buffer = host()?
++                .owned_title_buffer(size, Some((&heap, offset)))
++                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
++            slab = Some(placed);
++            Some(buffer)
++        });
+         let buffer = match pooled {
+             Some(buffer) => buffer,
+             None => host()?.owned_title_buffer(size, None)?,
+@@ -2033,6 +2092,7 @@ impl Shadow {
+         *shadow.watched.get_mut() = NOT_WATCHED;
+         shadow.window = window;
+         shadow.owned = true;
++        shadow.slab = slab;
+         shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
+         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
+         OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
+@@ -4372,7 +4432,7 @@ fn windows_in_heaps() -> (u64, u64) {
  
  /// Small copies asked for this frame, by placement ([`SMALL`]).
  fn note_small(shadow: &Shadow) {
@@ -8962,7 +10735,7 @@ index caf3753f..34e6fb7a 100644
          // Read first: most asks find it noted (a store each time made
          // every binding thread write the copy's line).
          let frame = crate::frame::current();
-@@ -4691,7 +4734,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
+@@ -4691,7 +4751,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
      }
      let mut shadow = Shadow::new(buffer, data, gpu, start, len);
      // A small one in the PC's memory alone: counted alive until its drop.
@@ -8971,7 +10744,7 @@ index caf3753f..34e6fb7a 100644
          SMALL[0].fetch_add(1, Ordering::Relaxed);
      }
      shadow.card = card;
-@@ -4792,7 +4835,6 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
+@@ -4792,7 +4852,6 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
  
  #[track_caller]
  fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
@@ -8979,7 +10752,7 @@ index caf3753f..34e6fb7a 100644
      let (start, len) = window_of(address, end, WINDOW);
      // A window that would begin in the first 64 KiB, for an ask above it
      // ([`NULL_PAGE`]): none either. One run refused every ask below
-@@ -4805,7 +4847,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
+@@ -4805,7 +4864,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
      // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
      // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
      if start < NULL_PAGE {
@@ -8987,7 +10760,7 @@ index caf3753f..34e6fb7a 100644
          #[cfg(feature = "diagnostics")]
          say_null_ask(address, end - address, std::panic::Location::caller());
          NULL_ASKS.fetch_add(1, Ordering::Relaxed);
-@@ -4820,87 +4861,103 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
+@@ -4820,87 +4878,103 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
              shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
          }
      };
@@ -9161,6 +10934,18 @@ index caf3753f..34e6fb7a 100644
  }
  
  /// For device-removed reports: the copy of title memory whose host range
+diff --git a/crates/larp-gpu/src/sharpen.rs b/crates/larp-gpu/src/sharpen.rs
+index 73cdf5ff..32207fc5 100644
+--- a/crates/larp-gpu/src/sharpen.rs
++++ b/crates/larp-gpu/src/sharpen.rs
+@@ -364,6 +364,7 @@ impl Pass {
+             }
+         };
+         crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &made);
++        crate::residency::set_resource(device, &made, crate::residency::Priority::Critical);
+         MADE.fetch_add(1, Relaxed);
+         tracing::info!(
+             size = format_args!("{}x{}", desc.Width, desc.Height),
 diff --git a/crates/larp-gpu/src/sparse.rs b/crates/larp-gpu/src/sparse.rs
 index a8babf83..511d416a 100644
 --- a/crates/larp-gpu/src/sparse.rs
@@ -10309,6 +12094,321 @@ index 32503c4b..7e2e8b2f 100644
      #[test]
      fn unsupported_modes_output_silence_and_publish_completion() {
          let mut dsp_mem = vec![0u8; 0x1_0000];
+diff --git a/crates/larp-hle/src/modules/dstorage.rs b/crates/larp-hle/src/modules/dstorage.rs
+index 9a66c06d..b44112bb 100644
+--- a/crates/larp-hle/src/modules/dstorage.rs
++++ b/crates/larp-hle/src/modules/dstorage.rs
+@@ -158,7 +158,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
+     // SAFETY: a handle we just opened and nobody else owns.
+     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+     let id = store::FileId::of(&name, &file);
+-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, id });
++    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, id, path: name });
+     put(out, file)
+ }
+ 
+@@ -287,6 +287,8 @@ struct File {
+     /// What the decoded-result store knows it by (`None`: its size and
+     /// time could not be read; nothing of it is stored).
+     id: Option<store::FileId>,
++    /// The path the title opened it by, for the log.
++    path: String,
+ }
+ 
+ static FILE_VTABLE: Methods<8> = Methods([
+@@ -799,12 +801,22 @@ fn staging_bytes(request: &Request) -> u64 {
+         + u64::from(two_stages) * u64::from(request.intermediate_size)
+ }
+ 
++/// Notifies `larp_gpu::mips` that an unrun read's transient mip buffer failed
++/// so its buffer and open mip-change counter are released. Must be called
++/// without holding the scheduler lock.
++fn drop_unrun(command: Command) {
++    if let Command::Read(_, Some(into)) = command {
++        larp_gpu::mips::landed(into, false);
++    }
++}
++
+ /// Ends a queue: what was not started is dropped, and this waits for the
+ /// reads already running (they write title memory).
+ fn close_lane(id: u64) {
+     let Some(scheduler) = scheduler() else {
+         return;
+     };
++    let mut dropped = Vec::new();
+     let mut lanes = scheduler.lock();
+     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
+     let Some(lane) = queues.get_mut(&id) else {
+@@ -812,9 +824,19 @@ fn close_lane(id: u64) {
+     };
+     lane.closed = true;
+     for command in lane.unsubmitted.drain(..) {
+-        if let Command::Read(r, _) = command { destinations.remove(r.address_destination()); }
++        if let Command::Read(r, into) = command {
++            destinations.remove(r.address_destination());
++            if let Some(into) = into {
++                dropped.push(into);
++            }
++        }
++    }
++    for (_, r, _, into) in lane.reads.drain(..) {
++        destinations.remove(r.address_destination());
++        if let Some(into) = into {
++            dropped.push(into);
++        }
+     }
+-    for (_, r, _, _) in lane.reads.drain(..) { destinations.remove(r.address_destination()); }
+     lane.statuses.clear(); // releases their arrays
+     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
+         lanes = scheduler
+@@ -824,6 +846,10 @@ fn close_lane(id: u64) {
+     }
+     lanes.lanes.remove(&id);
+     scheduler.finished.notify_all();
++    drop(lanes);
++    for into in dropped {
++        larp_gpu::mips::landed(into, false);
++    }
+ }
+ 
+ /// A read request as the title builds it, 0x48 bytes.
+@@ -975,12 +1001,15 @@ fn queue(this: QueueRef, command: Command) {
+     // SAFETY: a queue we created and the title still holds.
+     let id = unsafe { &*this }.state.id;
+     let Some(scheduler) = scheduler() else {
++        drop_unrun(command);
+         return;
+     };
+     let mut lanes = scheduler.lock();
+     loop {
+         let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
+-            return; // closed: dropped (a status releases its array)
++            drop(lanes);
++            drop_unrun(command);
++            return; // closed: dropped (a status releases its array; mip reads land failed)
+         };
+         // One slot stays free, as the console's count of empty slots says.
+         if lane.entries() + 1 < lane.capacity.max(2) {
+@@ -1000,6 +1029,8 @@ fn queue(this: QueueRef, command: Command) {
+     }
+     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
+     let Some(lane) = queues.get_mut(&id) else {
++        drop(lanes);
++        drop_unrun(command);
+         return;
+     };
+     if let Command::Read(r, _) = &command { destinations.add(r.address_destination()); }
+@@ -1127,17 +1158,43 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
+         })?;
+         return Ok(Served::Stored);
+     }
+-    let source = unpacked_source(request, bc)?;
+     let mut kept = None;
+-    stats::timed(Phase::Write, || {
+-        into_destination(request, into, size, |out| {
+-            let n = unpack(request, bc, tables, &source, out)?;
+-            if let Some(wanted) = &wanted {
+-                kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
+-            }
+-            Ok(n)
++    let mut decode = || {
++        let source = unpacked_source(request, bc)?;
++        stats::timed(Phase::Write, || {
++            into_destination(request, into, size, |out| {
++                let n = unpack(request, bc, tables, &source, out)?;
++                if let Some(wanted) = &wanted {
++                    kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
++                }
++                Ok(n)
++            })
+         })
+-    })?;
++    };
++    // Bytes from a file that do not decode are read once more: a player's
++    // RX 6600 XT run (0.3.3) ended at the title's breakpoint after one zlib
++    // request failed with 0x8007000d, and the title stops at any failed
++    // request. A second read that decodes was a bad read; one that does not
++    // is the file on disk. (The second read may come from the same cached
++    // pages; reading past the cache would need sector-aligned reads.)
++    if let Err(hr) = decode() {
++        if hr != INVALID_DATA || options & MEMORY_SOURCE != 0 {
++            return Err(hr);
++        }
++        let path = source_path(request);
++        tracing::warn!(path, offset = request.offset, "dstorage: a file's bytes did not decode: reading them again");
++        if let Err(hr) = decode() {
++            tracing::error!(
++                path,
++                offset = request.offset,
++                source_size = request.source_size,
++                "dstorage: a file's bytes did not decode after a second read either: the file may be damaged; \
++                 have the game's files verified"
++            );
++            return Err(hr);
++        }
++        tracing::warn!(path, "dstorage: the second read decoded: the first read was bad");
++    }
+     if let (Some(wanted), Some(kept)) = (wanted, kept) {
+         wanted.put(kept);
+     }
+@@ -1163,6 +1220,12 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
+         .as_ref()
+ }
+ 
++/// The path the title opened a file request's source by.
++fn source_path(request: &Request) -> &str {
++    // SAFETY: as in `file_id`: a file source, which the caller checks.
++    &unsafe { &*request.source.cast::<Instance<File>>() }.state.path
++}
++
+ /// A compressed request's source as the last stage takes it: read, and
+ /// with zlib before BCPack (the console's order) inflated.
+ fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+@@ -1675,4 +1738,144 @@ mod queue_tests {
+         assert_eq!(resumed.lane, 2);
+         lanes.finish(&resumed, Ok(()));
+     }
++
++    fn mip_handle_with_buffer(len: u64) -> (u64, *mut u8) {
++        let handle = larp_gpu::mips::hand_out(&larp_gpu::mips::Range {
++            kind: larp_gpu::mips::Kind::Whole,
++            texinfo: 0x1000,
++            class: 0,
++            desc: [0; 14],
++            first: 0,
++            size: len,
++            cpu_read: true,
++            shifted: false,
++            content: None,
++        });
++        let ptr = larp_gpu::mips::read_into(handle, 0, len);
++        larp_gpu::mips::issued(handle);
++        assert!(larp_gpu::mips::reads_pending(handle));
++        assert!(matches!(
++            larp_gpu::mips::destination(ptr as usize, len as usize),
++            Destination::Buffer(_)
++        ));
++        (handle, ptr)
++    }
++
++    #[test]
++    fn close_lane_releases_unsubmitted_mip_destinations() {
++        let q = queue_for_test();
++        let (handle, ptr) = mip_handle_with_buffer(64);
++        let req = Request {
++            options: MEMORY_SOURCE,
++            destination: ptr.cast(),
++            _page_offset: 0,
++            destination_size: 64,
++            source: std::ptr::null(),
++            offset: 0,
++            source_size: 64,
++            intermediate_size: 0,
++            tag: 0,
++            name: std::ptr::null(),
++        };
++        enqueue_request(q, &req);
++        close(q);
++
++        assert!(
++            !larp_gpu::mips::reads_pending(handle),
++            "closing a queue with an unsubmitted mip read must land it failed"
++        );
++        assert!(
++            matches!(larp_gpu::mips::destination(ptr as usize, 64), Destination::Title),
++            "transient mip buffer must be removed after unsubmitted read is dropped"
++        );
++        larp_gpu::mips::release(handle);
++        release(q);
++    }
++
++    #[test]
++    fn close_lane_releases_submitted_unstarted_mip_destinations() {
++        let q = queue_for_test();
++        let (handle, ptr) = mip_handle_with_buffer(64);
++        let scheduler = scheduler().unwrap();
++
++        // Reserve 1 byte of staging while submitting a read whose staging size
++        // equals `lanes.staging`, so workers cannot start it before `close(q)`
++        // drains `lane.reads` (without blocking other tests' 0-staging reads).
++        let source_size = {
++            let mut lanes = scheduler.lock();
++            lanes.staged += 1;
++            u32::try_from(lanes.staging.max(1)).unwrap_or(u32::MAX)
++        };
++
++        let req = Request {
++            options: 0,
++            destination: ptr.cast(),
++            _page_offset: 0,
++            destination_size: 64,
++            source: std::ptr::null(),
++            offset: 0,
++            source_size,
++            intermediate_size: 0,
++            tag: 0,
++            name: std::ptr::null(),
++        };
++        enqueue_request(q, &req);
++        {
++            let mut lanes = scheduler.lock();
++            // SAFETY: test holds `q` until `release(q)`.
++            let q_id = unsafe { (*q).state.id };
++            lanes.submit(q_id);
++            assert_eq!(lanes.lanes[&q_id].reads.len(), 1);
++        }
++
++        close(q);
++        {
++            let mut lanes = scheduler.lock();
++            lanes.staged -= 1;
++            scheduler.work.notify_all();
++        }
++
++        assert!(
++            !larp_gpu::mips::reads_pending(handle),
++            "closing a queue with a submitted unstarted mip read must land it failed"
++        );
++        assert!(
++            matches!(larp_gpu::mips::destination(ptr as usize, 64), Destination::Title),
++            "transient mip buffer must be removed after queued read is dropped"
++        );
++        larp_gpu::mips::release(handle);
++        release(q);
++    }
++
++    #[test]
++    fn enqueue_on_closed_queue_releases_mip_destination() {
++        let q = queue_for_test();
++        close(q);
++
++        let (handle, ptr) = mip_handle_with_buffer(64);
++        let req = Request {
++            options: MEMORY_SOURCE,
++            destination: ptr.cast(),
++            _page_offset: 0,
++            destination_size: 64,
++            source: std::ptr::null(),
++            offset: 0,
++            source_size: 64,
++            intermediate_size: 0,
++            tag: 0,
++            name: std::ptr::null(),
++        };
++        enqueue_request(q, &req);
++
++        assert!(
++            !larp_gpu::mips::reads_pending(handle),
++            "enqueueing onto an already-closed queue must land the mip destination failed"
++        );
++        assert!(
++            matches!(larp_gpu::mips::destination(ptr as usize, 64), Destination::Title),
++            "transient mip buffer must be removed when enqueue drops a read on a closed queue"
++        );
++        larp_gpu::mips::release(handle);
++        release(q);
++    }
+ }
 diff --git a/crates/larp-hle/src/modules/gameinput/script.rs b/crates/larp-hle/src/modules/gameinput/script.rs
 index 15602865..21df43cc 100644
 --- a/crates/larp-hle/src/modules/gameinput/script.rs
@@ -10793,6 +12893,56 @@ index a979f901..f707ac5b 100644
      }
  }
  
+diff --git a/crates/larp-hle/src/settings/extra.rs b/crates/larp-hle/src/settings/extra.rs
+index d6e01c82..052a8cc0 100644
+--- a/crates/larp-hle/src/settings/extra.rs
++++ b/crates/larp-hle/src/settings/extra.rs
+@@ -439,11 +439,25 @@ pub(super) fn restart() -> bool {
+ /// (none: the driver's default, 512).
+ static HEAP: Mutex<Option<Option<u32>>> = Mutex::new(None);
+ 
+-/// The shader heap as `larp run` read it at the start.
++/// The shader heap as `larp run` read it at the start; said in the log, as
++/// device-removed reports need it (the driver's 512 MiB default is a known
++/// cause of 0x887A0005, #2925).
+ pub fn shader_heap_is(read: Option<Option<u32>>) {
++    if let Some(line) = heap_line(read) {
++        println!("nvidia         {line}");
++    }
+     *HEAP.lock().unwrap_or_else(|e| e.into_inner()) = read;
+ }
+ 
++/// The log's line for the heap read at the start (`None`: no NVIDIA driver,
++/// nothing to say).
++fn heap_line(read: Option<Option<u32>>) -> Option<String> {
++    Some(match read? {
++        None => "shader heap: 512 MiB, the driver's default (`larp nv-profile` raises it)".to_owned(),
++        Some(mb) => format!("shader heap: {mb} MiB, from the driver profile"),
++    })
++}
++
+ pub(super) fn heap() -> Option<Option<u32>> {
+     *HEAP.lock().unwrap_or_else(|e| e.into_inner())
+ }
+@@ -497,6 +511,18 @@ pub(super) fn set_heap(mb: u32) -> bool {
+ mod tests {
+     use super::*;
+ 
++    /// The heap's size reaches the log at the start (#2925), and nothing is
++    /// said without an NVIDIA driver.
++    #[test]
++    fn heap_line_says_the_size_and_nothing_without_an_nvidia_driver() {
++        assert_eq!(heap_line(None), None);
++        assert_eq!(
++            heap_line(Some(None)).as_deref(),
++            Some("shader heap: 512 MiB, the driver's default (`larp nv-profile` raises it)")
++        );
++        assert_eq!(heap_line(Some(Some(2048))).as_deref(), Some("shader heap: 2048 MiB, from the driver profile"));
++    }
++
+     /// A start option toggled in a UTF-16 controls.ini (PowerShell 5's `>`)
+     /// changes its line and keeps the others, instead of writing a file of
+     /// that one line.
 diff --git a/crates/larp-loader/src/console_insn.rs b/crates/larp-loader/src/console_insn.rs
 index 76c35cec..4926157d 100644
 --- a/crates/larp-loader/src/console_insn.rs
@@ -13649,18 +15799,20 @@ index 00000000..4ce2147b
 +    );
 +}
 diff --git a/docs/environment-variables.md b/docs/environment-variables.md
-index eea724ad..d0aa38d5 100644
+index eea724ad..653da16d 100644
 --- a/docs/environment-variables.md
 +++ b/docs/environment-variables.md
-@@ -109,6 +109,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
+@@ -109,6 +109,9 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
  | `LARP_PRELOAD` | `0`, `1` | `0` | Pipeline preload run: makes the pipelines earlier runs listed, saves the list and blobs, then exits before any input, so the next start's menu hold is short. `LARP_PRELOAD_FLUSH_S` (default `120`) is the longest wait for the blob writer before exiting; the run leaves as soon as every blob is written. |
  | `LARP_WORKER_STACK_MB` | `0`, `<1..1024>` | `64` under Wine, Rust default elsewhere | Stack size of the pipeline worker threads. Under Wine, vkd3d-proton's DXIL to SPIR-V translation can recurse past the 2 MiB default. Reserved, not committed. `0` = Rust default (2 MiB). |
  | `LARP_GUARD_HOT` | `<ms>`, `0` | `20` under Wine, `0` elsewhere | A guarded memory block the title writes again within this time of its guarding stays unguarded that long and is re-copied at each refresh instead. Fewer write faults and protection changes, which are far more costly under Wine. `0` = off. |
 +| `LARP_WHOLE` | `positions`, `structures`, `geometry` (comma-separated), `none` | `structures` on AMD, none elsewhere | Reserved buffers of these classes are made whole: the positions pool, ray tracing structure memory, streamed geometry buffers. On AMD, structure memory in reserved buffers hung the card at world entry (`DXGI_ERROR_DEVICE_HUNG`, RX 7600 on Windows 10); `none` keeps every class reserved. |
++| `LARP_RT_HOLD_FRAMES` | `<frames>`, `0` | `60` on AMD, `0` elsewhere | The dispatches that trace are dropped for this many frames from the first one that traces, and again after 30 frames with none (a loading screen). On AMD the first tracing frames at world entry hung the card (`DXGI_ERROR_DEVICE_HUNG`, RX 7600 on Windows 10, most boots into a house); held back, the lighting is the same once they run. `0` = never held. |
++| `LARP_RAY_TRACING` | `off`, `0` | on | `off` turns host ray tracing off as on a card below tier 1.1: the title's structure calls make nothing and the dispatches that trace are dropped (no ray-traced shadows or lighting). |
  | `LARP_WINE_NO_SPARSE` | `0`, `1` | `1` under Wine, `0` elsewhere | No reserved (tiled) buffers: ray tracing structure memory, the positions pool and streamed geometry buffers are made whole. Works around an NVIDIA driver GPU VA mapping failure under Proton + vkd3d-proton (`intermapRegisterDmaMapping: Failed to insert new mapping node`) that took the whole PC down. `0` = keep reserved buffers. |
  | `LARP_PIPELINE_CACHE_DIR` | `<folder>` | unset (`pipelines\` under `LARP_CACHE_DIR`) | Folder for the compiled pipeline cache only (`blobs-windows-v1-*`, `created-pipelines.bin`, `created-shaders.bin`, `quad-pipelines.txt`), e.g. on another drive; everything else stays under `LARP_CACHE_DIR`. Created if missing. Also `pipeline_cache_dir = <folder>` in `data\<title id>\settings.ini`; the variable wins over the file. A folder that cannot be created (or is inside the larp source tree) is reported with one warning and the default is used. Moving the folder does not move existing files: copy them, or the pipelines are compiled again. |
  | `LARP_PIPELINE_BLOBS` | `0`, `1` | `1` | `0` keeps no compiled pipelines on disk (`pipelines\blobs-*`) and loads none from there: every pipeline is compiled anew each run, while the lists of earlier runs' pipelines are kept. A workaround for corruption from cached blobs under Wine with Mesa RADV (#732). |
-@@ -122,6 +123,18 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
+@@ -122,8 +125,20 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
  | `LARP_DSTORAGE_STAGING_MB` | `<16..512>` (clamped) | `32` (the title's requested size when unset) | DirectStorage staging buffer size in MiB for fast NVMe drives. |
  | `LARP_STACKS_AT_KILL` | `0`, `1` | `0` | `1` prints every thread's stack when the title's 30 s watchdog kills the run (write to address 0, `+0x23cf683`), to name what the frame loop was stuck in. |
  | `LARP_TITLE_WATCHDOG` | `0` | unset (left alone) | `0` tells the title's 30 s watchdog to quit (1.0.2.1 only), so a long stall is not ended as a crash at `+0x23cf683`. A real hang then stays a hang. |
@@ -13677,11 +15829,16 @@ index eea724ad..d0aa38d5 100644
 +| `LARP_CARD_LEAST_KB`, `LARP_CARD_MOST_MB` | `<KiB>` (64 at least), `<MiB>` | 1024, 1024 | The least size of a mirrored title buffer whose copy goes to the card's memory, and the most of such copies in all. From port-gellhorn. |
 +| `LARP_DSP_ASYNC` | `1` to enable | off | Audio DSP commands (the reverb's convolution) complete on a thread of larp's instead of the title's audio thread; the title polls their status as before. From port-gellhorn. |
  | `LARP_MEMORY_ORPHANS` | `0`, `1` | `0` | Experimental (#468): releases the host copies of buffers the game has freed that only the address table of memory-reading shaders still holds, once idle for 8 frames, instead of keeping them until all 1,023 numbers are in use. Not yet checked in play; the `memory:` lines in the log (once a minute) show what it lets go. |
- | `LARP_HOST_RAM_FLOOR_MB` | `<MiB>`, `0` | `768` | Least free physical RAM (MiB) for making a new card-side shadow copy; below it copies stay on the host instead. `0` = off. Uploads that return host memory are never gated. |
+-| `LARP_HOST_RAM_FLOOR_MB` | `<MiB>`, `0` | `768` | Least free physical RAM (MiB) for making a new card-side shadow copy; below it copies stay on the host instead. `0` = off. Uploads that return host memory are never gated. |
++| `LARP_HOST_RAM_FLOOR_MB` | `<MiB>`, `0` | auto (`1/8` physical RAM, 768–4096 MiB) | Least free physical RAM (MiB) for making a new card-side shadow copy; below it copies stay on the host instead. The default reserves one eighth of installed RAM, with a 768 MiB minimum and 4 GiB ceiling. A numeric value overrides it; `0` = off. Uploads that return host memory are never gated. |
  | `LARP_NO_ADVISOR` | `0`, `1` | `0` | Silences startup NVIDIA shader heap and XMP/EXPO RAM speed warnings. |
-@@ -147,8 +160,19 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
+ | `LARP_D3D12_DEBUG` | `0`, `1` (also `off`/`false`/`no`/empty and `on`/`true`/`yes`; case and surrounding whitespace ignored; any other value turns it on with a warning) | `0` | Enables the Windows D3D12 debug layer (requires Graphics Tools optional feature). |
+ | `LARP_ANTILAG2` | `0`, `1` | `0` | AMD Radeon Anti-Lag 2 (AMD driver only): the driver paces each frame's game tick just before the title reads input. Off while frame generation runs. Also the `F10` menu's `antilag2` row, which turns it on and off with the title running. |
+@@ -146,9 +161,21 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
+ | `LARP_COHERENT_VIEWS` | `0`, `1` | `1` (on) | Shader translation: marks UAV heap handles globally coherent in compute shaders that write UAVs, run `s_barrier`, and read UAVs. Fixes AMD RDNA WGP cross-CU L0 cache staleness (e.g. deformed NPC / Jason mouths in `0aa7934094794dbf`, #1119). Part of the shader cache key. |
  | `LARP_HEAP_FIRST_LANE` | `0`, `1` | `1` on Windows AMD, `0` on NVIDIA / Wine | Shader translation: scalarizes non-constant, uniform pixel-shader descriptor heap indices via `WaveReadLaneFirst` before the view/sampler heap clamp. Fixes `0x887A0006` (`DXGI_ERROR_DEVICE_HUNG`) view-heap page faults on Windows AMD (`amdxc64.dll`, RDNA 2/3/4 — #151, #636) without touching compute shaders (no green water/lights). Part of the shader cache key. |
  | `LARP_EVEN_PACING` | `0`, `1` | `0` | Frame pacing: a frame begins at least one frame interval after the last one began, and is never begun early to catch up after a late one (otherwise a 45 ms frame at a 33 ms cap is followed by one 14 ms later, which frame generation shows as judder). From Zelbrad/VIda-LARP; not yet measured here. |
++| `LARP_RESIDENCY_PRIORITY` | `0`, `off`, `false`, `no` to disable (takes effect on restart) | on | Sets tiered WDDM residency priorities (`ID3D12Device1::SetResidencyPriority`): `HIGH` for committed render targets, depth-stencil buffers, frame-generation/sharpening surfaces, and card buffer heaps; elevated (`NORMAL`–`HIGH` midpoint) for committed UAV textures, shader-writable card buffers, and CPU-visible VRAM (`GPU_UPLOAD` / NVAPI CVV); untouched `NORMAL` for read-only streamed textures; `LOW` for system-memory upload/read-back/shared heaps so WDDM evicts cold textures and staging memory before hot frame targets on 6–12 GiB GPUs. |
  | `LARP_AUDIO_LOCK` | `1` to enable, `0`/`off` to disable | off | Locks APU heap pages (XMA input and rings) in the process's working set, up to 1 GiB, so a long session that has paged most of larp's committed memory out does not make a burst of new voices wait on those pages and miss the mixer's deadline. |
 +| `LARP_FRAME_THREAD_PRIORITY` | `0`, `1` | `0` | larp's frame threads (`larp-relay`, `larp-late-wait`, `larp-land`, `larp-value-wait`, `larp-wide-N`, `larp-frame-pacer`) run at "above normal" priority, as the title's own main and submitting threads do, instead of "normal" below them and below its eight job workers ("highest"). The texture thread keeps its priority. Priority only, no placement on cores. From our ReVIctory-based engine (port-gellhorn, `VICTORY_LANE_PRIORITY`, branch `up6`): on a Xeon E5-2680 v4 in the city a translated call took 3.28 µs against 3.40 at the same 35.5 ms frame; its core placement (`VICTORY_LANE_CORE`) measured nothing and is not ported. Not yet measured on larp. The log says `frame threads: above normal priority` at the first frame thread. |
 +| `LARP_AUDIO_DECODE_THREAD` | `0`, `1` | `0` | The audio decoder's commands (Opus decoding, rate conversion) run on four `larp-apu-N` threads of larp's at highest priority, a stream's commands on one thread in order, instead of on the title's mixer thread when it queues them. Results still come out in the order of the commands; one not run yet answers "pending", which the title polls for or waits on the result event. On our ReVIctory-based engine (port-gellhorn, `VICTORY_APU_ASYNC`, branch `up6`) on a Xeon E5-2680 v4 the mixer thread was 94 to 96 % busy with up to 415 ms of decoding a second and the sound ran at 68 to 75 % of real time; with decoding on its own threads it kept 92 to 100 %. Not yet measured on larp. The log says `audio decoder: commands run on decoder threads of ours` when the title connects its decoder. |
@@ -13749,7 +15906,7 @@ index 00000000..f9f2bd84
 +exit ($codes | Measure-Object -Maximum).Maximum
 diff --git a/gellhorn/run-larp.ps1 b/gellhorn/run-larp.ps1
 new file mode 100644
-index 00000000..a94890c2
+index 00000000..bf712081
 --- /dev/null
 +++ b/gellhorn/run-larp.ps1
 @@ -0,0 +1,96 @@
@@ -13767,8 +15924,8 @@ index 00000000..a94890c2
 +$lock = New-Object System.Threading.Mutex($false, 'port-gellhorn-run')
 +try { [void]$lock.WaitOne() } catch [System.Threading.AbandonedMutexException] { }
 +while (Get-Process victory, larp -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 3 }
-+$exe = 'C:\Users\luannzin\Documents\revictory-rx7600\game\GTA6 - Xbox\game_scarlett_master.exe'
-+$base = 'C:\Users\luannzin\Documents\revictory-rx7600\base'
++$exe = "$HOME\Documents\revictory-rx7600\game\GTA6 - Xbox\game_scarlett_master.exe"
++$base = "$HOME\Documents\revictory-rx7600\base"
 +$run = 'C:\vt-pr\larp-run'
 +$bin = "$run\bin"
 +$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'

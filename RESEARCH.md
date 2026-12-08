@@ -2296,3 +2296,57 @@ recorded 39.9 ms over 3 minutes and 0.3.2's 39.5 ms over 15, not run by turns th
 entered the world and ran 2 minutes without a device error: 37.7 ms in the middle, 10 frames over 100 ms.
 
 Not ported: larp's warm manifest (#2007, on its main branch only).
+
+### The world-entry hang again, and the first frames that trace (2026-12-07 and 08; release 0.5.0)
+
+After 0.4.1, House1 lost the device at its first world frame (`DXGI_ERROR_DEVICE_HUNG`, 0x887A0006) in every boot of
+the 0.5.0 picks, and in one boot of released 0.4.0's own engine (223031). Rebuilt and tried again, 0.3.3's engine
+entered the house twice and then lost the device once. So `LARP_WHOLE` had lowered the rate, not removed the cause,
+and 0.3.3's 6 of 6 and 0.4.0's 1 of 1 were partly luck. The hang comes about 0.65 s after the first dispatch that
+traces is bound, with 6 submissions in flight. The arms, each on the 0.5.0 engine with House1's save, muted, nothing
+else changed (diagnostic switches made for these runs only, not in the patch):
+
+| Arm | Entered the house |
+|---|---|
+| `LARP_RAY_TRACING=off` (host ray tracing off, as below tier 1.1) | 3 of 3 |
+| every dispatch that traces dropped | 3 of 3 |
+| the dispatches of the 7 table programs dropped, the 6 replaced ones kept | 3 of 3 |
+| the 6 replaced programs dropped, the table ones kept | 3 of 3 |
+| every dispatch kept, the top-level structure empty | lost |
+| every dispatch kept, no structure built | lost |
+| the ports of 0.3.3 off | lost |
+| every reserved buffer whole | lost |
+| larp's fast bind off | lost |
+| one queue for everything | lost |
+| UAV barriers around every dispatch that traces | lost |
+| device-removed data, page faults only | 1 of 2 |
+| device-removed data, full | 2 of 2 |
+| D3D12 debug layer | not available on this PC (0x887A002D), lost |
+| 0.3.3's engine, rebuilt | 2 of 3 |
+| the dispatches that trace dropped for the first 300 frames | 3 of 3 (033640, 033949, 034306) |
+| the dispatches that trace held back for the first 60 frames (the release) | 5 of 5 (034758, 035110, 035426, 035742, 040102) |
+
+What the first frames trace does not matter: an empty scene with no structure built hangs as well, and either half of
+the programs alone, held back, lets the house in. Device-removed data in full mode makes the driver slower to take
+work and passes, as it did in 0.3.0. What matters is when: the first frames that trace land while the world is still
+loading. With no tracing then, the device was never lost.
+
+So larp holds back the dispatches that trace (they are dropped, as on a card below tier 1.1, and the title's
+structure calls still build) for the first 60 frames that would trace, on AMD cards, and again after a stretch of 30
+frames without any (`LARP_RT_HOLD_FRAMES=n` sets the count, 0 turns it off; ours, `rt.rs`). For about two seconds the
+picture lacks indirect light; after that it is the same, checked by eye on the house. `LARP_RAY_TRACING=off` turns host
+ray tracing off altogether, for a card or driver where the hold is not enough.
+
+House1 with the hold: 26.0 to 26.7 fps in the middle (37.4 to 38.5 ms), 23.6 to 25.4 on average, against 22.3 fps with
+device-removed data on in 0.3.0. City1 with it (040419, 2 minutes, the PC in use): 40.1 ms (24.9 fps), no device
+error. City1 on the 0.5.0 picks before the hold (222148, 3 minutes): 39.2 ms (25.5 fps), 13 frames over 50 ms, 1 over
+100 ms, 15.9 GB private against 16.2 GB on 0.4.0.
+
+The rest of 0.5.0 is cherry-picks from larp's pull requests, none in the shader translator, its cache or the
+pipelines, so the translation cache's key is the same and 0.4.x's caches load (16 to 32 s in every boot): #2378 sparse
+unmaps after the copy queue's writes, #2389 barrier scopes, #1774 the readback seqlock, #2537 realloc bookkeeping,
+#2248 the title watchdog, #2231 dropped mip reads, #2988 NVIDIA's heap in `play.log`, #1450 residency priorities,
+#1717 small GPU-owned copies in shared heaps, and vanya890's host RAM floor at 1/8 of RAM (768 to 4,096 MiB). Ours: a
+DirectStorage request whose file bytes do not decode is read once more, and the log names the file. Left out: #1230
+and #1557 (with them City1 lost the device at world entry twice, 221442 and 221829), #1448 (it rewrites the retirement
+our `retire_release_at` uses), and de9b7f49 (its base is missing).

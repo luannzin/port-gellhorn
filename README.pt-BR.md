@@ -9,9 +9,9 @@
 O [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) roda a versão de Xbox Series de Grand Theft Auto VI no Windows,
 com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 9070 XT. Este projeto o faz rodar num PC
 bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
-motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.4.0 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
-parado, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado durante o jogo, e em placas
-AMD não derruba mais a placa quando o mundo aparece.
+motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.5.0 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
+parado, e uns 26 dentro de uma casa, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado
+durante o jogo, e em placas AMD segura os primeiros quadros com ray tracing pra placa não cair quando o mundo aparece.
 
 > Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
 > arquivos legíveis no disco. Nada aqui descriptografa nada.
@@ -56,25 +56,25 @@ Neste PC, com o larp:
 |---|---|
 | Primeira vez, até o menu do jogo com os pipelines prontos | Uns 23 minutos na versão 0.4.0, medidos em duas partes (15 minutos como lançada, depois os últimos 17.470 pipelines em 7,6 minutos com 8 compilações do driver ao mesmo tempo em vez de 4); 11 minutos quando o cache do driver da AMD já tem o código da placa. 34 a 35 minutos até a 0.3.3 |
 | Das outras vezes, até o menu do jogo | 34 a 46 segundos; os pipelines em si carregam em 10 a 16 segundos |
-| A cidade, parado (o ponto de todo teste City1) | 25,5 quadros por segundo desenhados (39,2 ms no meio) na versão 0.4.0, 1 quadro acima de 100 ms em 15 minutos. 25,1 (39,9 ms) na versão 0.3.3, 1 quadro acima de 100 ms em 3 minutos. 25,3 (39,5 ms) na versão 0.3.2, 1 quadro acima de 100 ms em 15 minutos. 23,9 (41,9 ms) na versão 0.3.1. 21,1 (47,3 ms) na versão 0.3.0, com os dados de dispositivo removido ligados |
+| A cidade, parado (o ponto de todo teste City1) | 25,5 quadros por segundo desenhados (39,2 ms no meio) no motor da versão 0.5.0 em 3 minutos, 1 quadro acima de 100 ms. 25,5 (39,2 ms) na versão 0.4.0, 1 quadro acima de 100 ms em 15 minutos. 25,1 (39,9 ms) na versão 0.3.3, 1 quadro acima de 100 ms em 3 minutos. 25,3 (39,5 ms) na versão 0.3.2, 1 quadro acima de 100 ms em 15 minutos. 23,9 (41,9 ms) na versão 0.3.1. 21,1 (47,3 ms) na versão 0.3.0, com os dados de dispositivo removido ligados |
 | O mesmo, larp puro com FSR no Qualidade | 18,5 quadros por segundo |
 | O mesmo, antes dos cortes de CPU portados, do envio só das páginas mudadas e do detalhe do mundo mantido | 19,5 quadros por segundo (51,3 ms), 54 quadros acima de 100 ms |
-| O interior de uma casa, com a luz certa | 22,3 quadros por segundo (44,9 ms), 15 quadros acima de 100 ms em 90 segundos, com os dados de dispositivo removido ligados. Sem eles, a placa caiu ao entrar nela em 3 de 3 boots até a versão 0.3.2; a versão 0.3.3 entrou nela em 6 de 6, a 0.4.0 em 1 de 1 |
+| O interior de uma casa, com a luz certa | 26,0 a 26,7 quadros por segundo (37,4 a 38,5 ms no meio) na versão 0.5.0, que entrou nela em 8 de 8 boots. Até a versão 0.3.2 a placa caiu ao entrar nela em 3 de 3 boots; a 0.3.3 entrou em 6 de 6 e a 0.4.0 em 1 de 1, mas testadas de novo em 2026-12-07 e 08, a 0.3.3 caiu em 1 de 3 boots e o motor da própria 0.4.0 em 1 de 1. 22,3 quadros por segundo (44,9 ms) na 0.3.x com os dados de dispositivo removido ligados |
 | Primeira sala jogável | ainda não medida no larp |
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S, na versão 0.4.0 com o larp, até 2026-12-07. As linhas ainda não medidas
+Medido nesse único PC, perfil do Series S, na versão 0.5.0 com o larp, até 2026-12-08. As linhas ainda não medidas
 no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 
 | Parte | Como está |
 |---|---|
 | Menus, com o teclado | Funciona |
-| A cidade, parado | Funciona: 25,5 quadros por segundo desenhados (39,2 ms no meio) na versão 0.4.0, 1 quadro acima de 100 ms em 15 minutos |
-| Entrar no mundo com placa AMD | Corrigido na 0.3.3: um save dentro de uma casa passou em 6 de 6 boots; até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4 |
-| Luz indireta | Funciona: o larp faz ray tracing de verdade, os interiores ficam com a luz certa |
+| A cidade, parado | Funciona: 25,5 quadros por segundo desenhados (39,2 ms no meio) nas versões 0.4.0 e 0.5.0, 1 quadro acima de 100 ms em 15 minutos na 0.4.0 |
+| Entrar no mundo com placa AMD | Corrigido na 0.5.0: um save dentro de uma casa passou em 8 de 8 boots com os primeiros quadros de ray tracing segurados. Até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4; da 0.3.3 à 0.4.1 ainda caía de vez em quando |
+| Luz indireta | Funciona: o larp faz ray tracing de verdade, os interiores ficam com a luz certa. O interior de uma casa a uns 26 quadros por segundo |
 | Geração de frames FSR | Funciona: cerca do dobro na tela, sem o HUD nos quadros feitos |
-| Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0 (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
+| Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0, e o cache da 0.4.x serve à 0.5.0 também (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
 | 30 frames por segundo de verdade | Ainda não: as threads do próprio jogo, na velocidade por núcleo deste Xeon, seguram o quadro em uns 40 ms |
 | Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo (motor da 0.2.0) |
 | Primeira sala jogável | Funciona: cerca de 27 frames por segundo (motor da 0.2.0); ainda não medida no larp |
@@ -122,7 +122,7 @@ Xeon, `LARP_CLZERO_PATCH`. O jogo zera memória com a instrução `clzero` da AM
 cada um desses laços passava pelo tratador de exceções do larp, umas 30.000 vezes por segundo na cidade. Agora cada
 laço é trocado uma vez por x86-64 comum e nunca mais cai na exceção. Parado na cidade: 23,9 quadros por segundo
 (41,9 ms), contra 22,9 na mesma noite sem ela. Os saves que derrubavam a placa quando o mundo aparecia (o jogo
-fechava com 0x887A0006) estão corrigidos na versão 0.3.3, abaixo.
+fechava com 0x887A0006) foram corrigidos em parte na versão 0.3.3 e de vez na 0.5.0, abaixo.
 
 **Versão 0.3.2**: uma segunda correção minha pra processadores Intel, `LARP_MWAITX_PATCH`: as esperas do jogo usam
 `monitorx` e `mwaitx` da AMD, umas 24.000 exceções por segundo na cidade, agora trocadas uma vez no lugar. Também o
@@ -150,6 +150,26 @@ abaixo de 10 GB. No launcher, o cache de shaders pode ficar numa pasta que você
 apontar pra um cache que outra instalação já fez. Os shaders do motor novo são diferentes dos da 0.3.x, então a
 primeira vez acontece de novo. Parado na cidade: 25,5 quadros por segundo (39,2 ms), 1 quadro acima de 100 ms em 15
 minutos.
+
+**Versão 0.5.0** corrige de vez a queda da placa ao entrar no mundo em placas AMD, até onde 8 de 8 boots dentro de
+uma casa mostram. Ela voltava de vez em quando desde a 0.3.3: testadas de novo, a 0.3.3 caiu em 1 de 3 boots e a
+0.4.0 em 1 de 1. Uma série de testes com esse save achou a causa no tempo, não no conteúdo: seja o que for que os
+primeiros quadros com ray tracing tenham, mesmo uma cena vazia, a placa trava uns dois terços de segundo depois
+enquanto o mundo ainda carrega, e sem ray tracing nesses quadros ela nunca trava. Então, em placas AMD, o larp agora
+segura os primeiros 60 quadros com ray tracing (uns dois segundos), e de novo depois de 30 quadros sem nenhum
+(`LARP_RT_HOLD_FRAMES`, meu). Nesses dois segundos falta a luz indireta; depois a imagem é a mesma.
+`LARP_RAY_TRACING=off` desliga o ray tracing de vez, como numa placa sem ele. A versão também traz dez mudanças
+feitas para o larp por outras pessoas: desligar memória reservada só depois das cópias (#2378), escopos de barreira
+(#2389), corridas nas leituras de volta (#1774), a contagem de uma realocação (#2537), o vigia do título parado
+antes de descarregar (#2248), leituras de mip descartadas avisadas (#2231), o heap de shaders da NVIDIA no
+`play.log` (#2988), prioridades de residência pra placa manter o que o quadro precisa (#1450), cópias pequenas em
+heaps compartilhados (#1717) e o piso de RAM do host pela RAM do PC (2 GB com 16 GB; vanya890). Uma leitura do
+DirectStorage cujos bytes não descomprimem, como a RX 6600 XT de um jogador viu, agora é lida mais uma vez, e o log
+diz o arquivo. Nada disso mexe no tradutor de shaders, então **o cache de shaders da 0.4.x continua valendo**: sem
+primeira vez de novo. Dentro da casa: 26,0 a 26,7 quadros por segundo (37,4 a 38,5 ms).
+
+Se a placa ainda cair ao entrar no mundo, crie a variável de ambiente de usuário `LARP_RT_HOLD_FRAMES` com 300 (uns
+12 segundos), ou `LARP_RAY_TRACING` com `off`, antes de abrir o launcher, e me conte numa issue.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 
