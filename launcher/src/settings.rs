@@ -114,14 +114,20 @@ pub fn ini_get<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     value.filter(|v| !v.is_empty() && *v != "default")
 }
 
+/// Whether settings.ini has a line for `key`, `default` too: something the player, F10 or the launcher wrote.
+fn ini_has(text: &str, key: &str) -> bool {
+    text.lines().filter_map(ini_entry).any(|(k, _)| k == key)
+}
+
 /// settings.ini with `key = value` in place of the key's last line, every comment kept, as larp's menu writes it. A key
-/// the file does not have goes at the end of [picture], where larp keeps the four of `SHARED`.
+/// the file does not have goes at the end of its section: [untested] for larp's untested ones, else [picture].
 pub fn ini_with(text: &str, key: &str, value: &str) -> String {
     let line = format!("{key} = {}", value.replace(['\r', '\n'], " "));
+    let header = if LARP_KEYS[PICTURE..].contains(&key) { "[untested]" } else { "[picture]" };
     let mut lines: Vec<String> = text.trim_start_matches('\u{FEFF}').lines().map(str::to_owned).collect();
     if let Some(i) = lines.iter().rposition(|l| ini_entry(l).is_some_and(|(k, _)| k == key)) {
         lines[i] = line;
-    } else if let Some(start) = lines.iter().position(|l| l.trim() == "[picture]") {
+    } else if let Some(start) = lines.iter().position(|l| l.trim() == header) {
         let end =
             lines[start + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |n| start + 1 + n);
         let after = (start + 1..end).rev().find(|&i| ini_entry(&lines[i]).is_some()).unwrap_or(start);
@@ -130,11 +136,124 @@ pub fn ini_with(text: &str, key: &str, value: &str) -> String {
         if !lines.is_empty() {
             lines.push(String::new());
         }
-        lines.push("[picture]".to_owned());
+        lines.push(header.to_owned());
         lines.push(line);
     }
     lines.join("\n") + "\n"
 }
+
+/// The keys of larp's options at the pinned commit (crates/larp-game/src/settings.rs, SETTINGS), in its order: the
+/// first `PICTURE` on its page Picture, the others Untested. A key not among these larp ignores, with a warning in its
+/// log. `the_preset_is_what_larp_reads` holds the list to larp's.
+pub const LARP_KEYS: [&str; 104] = [
+    "language",
+    "resolution",
+    "frame_rate",
+    "upscaler",
+    "upscaler_mode",
+    "upscaler_sharpening",
+    "hud_placement",
+    "hud_scale",
+    "exposure",
+    "frame_generation",
+    "frame_generator",
+    "reflex",
+    "antilag2",
+    "texture_detail",
+    "nvapi_cvv",
+    "first_person",
+    "scaling_mode",
+    "taa",
+    "motion_blur",
+    "motion_blur_limit",
+    "motion_blur_scale",
+    "gamma",
+    "sync_interval",
+    "desired_fps",
+    "directional_shadow_quality",
+    "global_illumination_quality",
+    "graphics_quality_preset",
+    "lighting_quality",
+    "local_shadow_quality",
+    "mirror_quality",
+    "particle_quality",
+    "reflection_quality",
+    "subsurface_scatter_quality",
+    "tessellation",
+    "texture_quality",
+    "volumetrics_quality",
+    "water_quality",
+    "async_compute_enabled",
+    "alpha_transmission",
+    "bvh_quality",
+    "damage_models_enabled",
+    "decal_quality",
+    "decoration_resolution_shift",
+    "deepsurface_quality",
+    "directional_screen_space_shadow_quality",
+    "fur_display_quality",
+    "grass_lod",
+    "hair_gpu_memory_budget",
+    "hair_simulation_quality",
+    "lod_scale",
+    "tex_lod_scale_global",
+    "tex_lod_scale_mat_high",
+    "tex_lod_scale_mat_med",
+    "tex_lod_scale_mat_low",
+    "tex_lod_scale_buildings",
+    "tex_lod_scale_objects",
+    "tex_lod_scale_hd",
+    "tex_lod_scale_orphan_hd",
+    "tex_lod_scale_lod",
+    "tex_lod_scale_slod1",
+    "tex_lod_scale_slod2",
+    "tex_lod_scale_slod3",
+    "tex_lod_scale_slod4",
+    "small_cull_threshold",
+    "max_tex_upgrades_per_frame",
+    "texture_streaming_quality",
+    "lens_flares_screen_res_div_exponent",
+    "ped_max_texture_quality",
+    "ped_prop_max_texture_quality",
+    "pom_quality",
+    "rt_directional_shadows",
+    "rt_local_shadows",
+    "rt_lod_light_shadows",
+    "rt_dynamic_shadows",
+    "shadow_alpha_shadow_quality",
+    "shadow_alpha_tinted_shadows",
+    "shadow_grass_shadows",
+    "shadow_long_shadows",
+    "shadow_particle_shadows",
+    "shadow_soft_shadows",
+    "sharpen_intensity",
+    "ssro_sample_count",
+    "transfer_queues_enabled",
+    "tree_quality",
+    "tree_tessellation_enabled",
+    "imposter_quality",
+    "vehicle_lod_bias",
+    "vehicle_max_texture_quality",
+    "vehicle_hd_count",
+    "volumetrics_lighting_quality",
+    "volumetrics_raymarch_resolution_unclamped",
+    "water_lighting_quality",
+    "water_reflection_res_x",
+    "water_reflection_res_y",
+    "water_reflection_ssr",
+    "water_simulation_quality",
+    "water_surface_wave_sim_quality",
+    "water_tessellation_quality",
+    "weapon_max_texture_quality",
+    "world_height_shadow_quality",
+    "map_msaa",
+    "vrs_enabled",
+    "timecycle_quality",
+    "manual_mip_bias",
+];
+
+/// How many of `LARP_KEYS` are on larp's page Picture.
+const PICTURE: usize = 23;
 
 /// A settings file, with what it held when it was last read.
 pub struct File {
@@ -218,52 +337,97 @@ fn for_card(profile: &Profile) -> impl Iterator<Item = Var> {
     preset().into_iter().filter(move |v| this_card || !v.why.starts_with("This card only"))
 }
 
-/// A quality profile: the picture's size and texture detail that settings.ini starts with (F10 changes both while
-/// playing), and whether the preset's lines for the RX 7600 alone apply.
+/// A quality profile: what settings.ini starts with (its column of `TABLE`; F10 changes each while playing), and
+/// whether the preset's lines for the RX 7600 alone apply.
 pub struct Profile {
     pub key: &'static str,
     pub name: &'static str,
-    mode: &'static str,
-    texture: &'static str,
     this_card: bool,
 }
 
-pub const PROFILES: [Profile; 5] = [
-    Profile {
-        key: "minimum",
-        name: l("Minimum: 4 GB cards, 8 GB of memory"),
-        mode: "performance",
-        texture: "2 levels down",
-        this_card: false,
-    },
-    Profile { key: "low", name: l("Low: 6 GB cards"), mode: "performance", texture: "1 level down", this_card: false },
-    Profile {
-        key: "rx7600",
-        name: l("RX 7600, as measured"),
-        mode: "performance",
-        texture: "1 level down",
-        this_card: true,
-    },
-    Profile { key: "standard", name: l("Standard: 8 GB cards"), mode: "performance", texture: "full", this_card: false },
-    Profile { key: "high", name: l("High: 12 GB cards and more"), mode: "quality", texture: "full", this_card: false },
+impl Profile {
+    /// Its value for a key of `TABLE`: one of larp's for the key, or `default`, the title's own.
+    pub fn value(&self, key: &str) -> Option<&'static str> {
+        let column = PROFILES.iter().position(|p| p.key == self.key)?;
+        TABLE.iter().find(|(k, _)| *k == key).map(|(_, values)| values[column])
+    }
+
+    /// The picture's size FSR draws at.
+    fn mode(&self) -> &'static str {
+        self.value("upscaler_mode").unwrap_or("performance")
+    }
+}
+
+/// From the least the game can show to the most, in the order of `TABLE`'s columns.
+pub const PROFILES: [Profile; 7] = [
+    Profile { key: "potato", name: l("Potato: extreme, no grass, near detail only, blurry"), this_card: false },
+    Profile { key: "minimum", name: l("Minimum: 4 GB cards, 8 GB of memory"), this_card: false },
+    Profile { key: "low", name: l("Low: 6 GB cards"), this_card: false },
+    Profile { key: "rx7600", name: l("RX 7600, as measured"), this_card: true },
+    Profile { key: "standard", name: l("Standard: 8 GB cards"), this_card: false },
+    Profile { key: "high", name: l("High: 12 GB cards"), this_card: false },
+    Profile { key: "ultra", name: l("Ultra: 16 GB cards and 32 GB of memory"), this_card: false },
+];
+
+/// What each profile writes into larp's settings.ini: a key, and its value for each of `PROFILES` in their order. A
+/// profile chosen writes them all, with FSR; at a start, a key without a line gets the profile's value. `default` is
+/// the title's own value, on Series S (larp's log, 2026-12-08): lod_scale 1, small_cull_threshold 1, grass_lod 0.8,
+/// manual_mip_bias -1.5, water reflection 512x256, ssro_sample_count 2, motion blur and particle shadows on,
+/// decoration_resolution_shift 1, lens flares at a quarter of the screen, no vehicle in high detail, particles medium,
+/// decals high, global illumination and lighting medium, people's textures ultra. Each value is one that larp offers for
+/// its key (`the_preset_is_what_larp_reads`). Draft values; the RX 7600's column is retuned after test boots.
+#[rustfmt::skip]
+pub const TABLE: &[(&str, [&str; 7])] = &[
+    // The key, then potato, minimum, low, rx7600, standard, high, ultra.
+    ("upscaler_mode", ["potato", "ultra performance", "performance", "performance", "performance", "quality", "ultra quality"]),
+    ("texture_detail", ["2 levels down", "2 levels down", "1 level down", "1 level down", "full", "full", "full"]),
+    ("lod_scale",                           ["0",      "0.25",    "0.35",    "0.35",    "0.5",     "default", "1.5"]),
+    ("small_cull_threshold",                ["8",      "4",       "2",       "1.5",     "default", "default", "0.5"]),
+    ("grass_lod",                           ["0",      "0.25",    "0.5",     "default", "default", "1",       "1.5"]),
+    ("manual_mip_bias",                     ["4",      "0",       "-0.5",    "default", "default", "default", "default"]),
+    ("water_reflection_res_x",              ["128",    "256",     "256",     "default", "default", "1024",    "1024"]),
+    ("water_reflection_res_y",              ["64",     "128",     "128",     "default", "default", "512",     "512"]),
+    ("motion_blur",                         ["off",    "off",     "default", "default", "default", "default", "default"]),
+    ("ssro_sample_count",                   ["1",      "1",       "default", "default", "default", "default", "4"]),
+    ("lens_flares_screen_res_div_exponent", ["4",      "3",       "default", "default", "default", "default", "default"]),
+    ("shadow_particle_shadows",             ["off",    "off",     "default", "default", "default", "default", "default"]),
+    ("decoration_resolution_shift",         ["3",      "2",       "default", "default", "default", "default", "0"]),
+    ("particle_quality",                    ["low",    "low",     "default", "default", "default", "default", "default"]),
+    ("decal_quality",                       ["low",    "low",     "default", "default", "default", "default", "default"]),
+    ("global_illumination_quality",         ["low",    "low",     "default", "default", "default", "default", "default"]),
+    ("ped_max_texture_quality",             ["low",    "medium",  "default", "default", "default", "default", "default"]),
+    ("ped_prop_max_texture_quality",        ["low",    "medium",  "default", "default", "default", "default", "default"]),
+    ("vehicle_max_texture_quality",         ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("vehicle_hd_count",                    ["default", "default", "default", "default", "default", "1",      "2"]),
+    ("alpha_transmission",                  ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("deepsurface_quality",                 ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("pom_quality",                         ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("fur_display_quality",                 ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("subsurface_scatter_quality",          ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("water_simulation_quality",            ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("water_surface_wave_sim_quality",      ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("lighting_quality",                    ["low",    "default", "default", "default", "default", "default", "default"]),
+    ("damage_models_enabled",               ["off",    "default", "default", "default", "default", "default", "default"]),
 ];
 
 /// The profile for this PC, by the card's memory and the PC's. A card whose size Windows does not say is taken for
-/// an 8 GB one.
+/// an 8 GB one. Potato is the player's choice only.
 pub fn auto(pc: &Pc) -> &'static Profile {
     let (card, ram) = (crate::pc::gb(pc.card_bytes), crate::pc::gb(pc.ram));
     let known = card > 0.0;
-    // Minimum, Low, RX 7600, High, Standard.
+    // Minimum, Low, RX 7600, Ultra, High, Standard.
     &PROFILES[if ram < 11.5 || known && card < 5.5 {
-        0
-    } else if known && card < 7.5 {
         1
-    } else if pc.measured() {
+    } else if known && card < 7.5 {
         2
-    } else if card >= 11.5 {
-        4
-    } else {
+    } else if pc.measured() {
         3
+    } else if card >= 15.5 && ram >= 31.0 {
+        6
+    } else if card >= 11.5 {
+        5
+    } else {
+        4
     }]
 }
 
@@ -317,37 +481,48 @@ pub fn shared_default(key: &str) -> Option<&'static str> {
     preset().into_iter().find(|v| v.name == name).map(|v| v.value)
 }
 
-/// What settings.ini starts with for a key the launcher fills: the profile's picture size and texture detail, the
-/// preset's others.
+/// What settings.ini starts with for a key the launcher fills: the profile's (`TABLE`), the preset's others.
 pub fn usual(key: &str, profile: &Profile) -> Option<&'static str> {
-    match key {
-        "upscaler_mode" => Some(profile.mode),
-        "texture_detail" => Some(profile.texture),
-        _ => shared_default(key),
-    }
+    profile.value(key).or_else(|| shared_default(key))
 }
 
-/// settings.ini with the usual value wherever nothing was chosen yet; all for `reset`. On Series S a render scale of 1
-/// is never left in it: that console does not boot with one (+0x2219650, larp's troubleshooting-and-crashes.md).
+/// settings.ini with the usual value wherever nothing was chosen yet; all for `reset`. F10's four and texture detail
+/// count as not chosen at `default` too, the other keys of `TABLE` only without a line, so that a `default` the player
+/// or F10 wrote stays. Then `safe`.
 pub fn with_shared(text: &str, reset: bool, console: &str, profile: &Profile) -> String {
+    let f10 = |key: &str| key == "texture_detail" || SHARED.iter().any(|(_, k)| *k == key);
+    let world = TABLE.iter().map(|(key, _)| *key).filter(|key| !f10(key));
     let mut out = text.to_owned();
-    for key in SHARED.iter().map(|(_, key)| *key).chain(["texture_detail"]) {
-        if (reset || ini_get(&out, key).is_none())
+    for key in SHARED.iter().map(|(_, key)| *key).chain(["texture_detail"]).chain(world) {
+        let chosen = if f10(key) { ini_get(&out, key).is_some() } else { ini_has(&out, key) };
+        if (reset || !chosen)
             && let Some(value) = usual(key, profile)
         {
             out = ini_with(&out, key, value);
         }
     }
-    let whole = |m: &str| m.eq_ignore_ascii_case("native") || m.parse::<f64>().is_ok_and(|s| s >= 1.0);
-    if console == "series-s" && ini_get(&out, "upscaler_mode").is_some_and(whole) {
-        out = ini_with(&out, "upscaler_mode", profile.mode);
-    }
-    out
+    safe(&out, console, profile)
 }
 
-/// settings.ini with a profile just chosen: FSR at its picture size, and its texture detail.
+/// settings.ini without a render scale of 1 on Series S, the profile's in its place: that console does not boot with
+/// one (+0x2219650, larp's troubleshooting-and-crashes.md).
+fn safe(text: &str, console: &str, profile: &Profile) -> String {
+    if console == "series-s" && ini_get(text, "upscaler_mode").is_some_and(whole) {
+        ini_with(text, "upscaler_mode", profile.mode())
+    } else {
+        text.to_owned()
+    }
+}
+
+/// A render scale of 1: `native`, or a number of 1 and more.
+fn whole(mode: &str) -> bool {
+    mode.eq_ignore_ascii_case("native") || mode.parse::<f64>().is_ok_and(|s| s >= 1.0)
+}
+
+/// settings.ini with a profile just chosen: FSR, and every key of `TABLE` at the profile's value, `default` too.
 pub fn with_profile(text: &str, profile: &Profile) -> String {
-    ini_with(&with_upscaler(text, profile.mode), "texture_detail", profile.texture)
+    let fsr = ini_with(text, "upscaler", "fsr");
+    TABLE.iter().fold(fsr, |out, (key, _)| ini_with(&out, key, profile.value(key).unwrap_or("default")))
 }
 
 /// The launcher's one Upscaler row, out of larp's two keys: `off`, or the level FSR draws at. What F10 chose beyond
@@ -460,8 +635,10 @@ pub mod tests {
         assert!(!dir.join("settings.ini.new").exists());
         file.set("name", "a\nupscaler = dlss").unwrap();
         assert!(file.is("upscaler", "off"));
-        // A file without [picture] gets one, and the launcher's own file keeps its way.
+        // A file without [picture] gets one, an untested key goes into [untested], and the launcher's own file keeps
+        // its way.
         assert_eq!(ini_with("", "frame_rate", "30"), "[picture]\nframe_rate = 30\n");
+        assert_eq!(ini_with("[picture]\na = 1\n", "lod_scale", "1"), "[picture]\na = 1\n\n[untested]\nlod_scale = 1\n");
         assert_eq!(with("a=1\nb=2\n", "a", "3"), "b=2\na=3\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -487,9 +664,18 @@ pub mod tests {
         assert_eq!(env["LARP_TEXTURE_DETAIL"], "2", "as typed");
         assert_eq!(ini_get(&with_shared(&menu, true, "series-s", CARD), "upscaler"), Some("fsr"));
         // A profile chosen sets FSR at its size and its texture detail, over what F10 chose.
-        let high = with_profile(&menu, &PROFILES[4]);
+        let high = with_profile(&menu, &PROFILES[5]);
         assert_eq!(read(&high, keys), [Some("fsr"), Some("40"), Some("off"), Some("quality")]);
         assert_eq!(ini_get(&high, "texture_detail"), Some("full"));
+        // And every key of the table, `default` too, over what was there.
+        let potato = with_profile("[untested]\nlod_scale = 2\ngrass_lod = 4 ; mine\n", &PROFILES[0]);
+        fn line<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+            text.lines().filter_map(ini_entry).rfind(|(k, _)| *k == key).map(|(_, v)| v)
+        }
+        for (key, values) in TABLE {
+            assert_eq!(line(&high, key), Some(values[5]), "{key}");
+            assert_eq!(line(&potato, key), Some(values[0]), "{key}");
+        }
         // The launcher's one Upscaler row.
         assert_eq!(upscaler(&menu), "off");
         let middle = with_upscaler(&menu, "balanced");
@@ -521,8 +707,28 @@ pub mod tests {
         assert_eq!(arguments("", "stream_budget=\n", CARD), ["--console", "series-s", "--stream-budget=2500"]);
     }
 
-    const CARD: &Profile = &PROFILES[2];
-    const OTHER: &Profile = &PROFILES[3];
+    const CARD: &Profile = &PROFILES[3];
+    const OTHER: &Profile = &PROFILES[4];
+
+    /// Updating from 0.6.2: the keys of the world's detail have no line yet, so the profile's go in at the start. A
+    /// line the player or F10 wrote stays, `default` too; the recommended settings write the profile's every value.
+    #[test]
+    fn a_start_fills_what_has_no_line_and_keeps_the_rest() {
+        let old = "[picture]\nupscaler = fsr\n\n[untested]\nlod_scale = default\ngrass_lod = 2\n";
+        let played = with_shared(old, false, "series-s", CARD);
+        assert!(played.contains("\nlod_scale = default\n") && ini_get(&played, "grass_lod") == Some("2"), "{played}");
+        assert_eq!(ini_get(&played, "small_cull_threshold"), Some("1.5"), "the profile's");
+        for (key, _) in TABLE {
+            assert!(ini_has(&played, key), "{key}");
+        }
+        // In larp's sections, where its menu writes them, and nothing more at the next start.
+        let untested = played.find("[untested]").unwrap();
+        assert!(played.find("small_cull_threshold").unwrap() > untested);
+        assert!(played.find("texture_detail").unwrap() < untested);
+        assert_eq!(with_shared(&played, false, "series-s", CARD), played);
+        let recommended = with_shared(&played, true, "series-s", CARD);
+        assert_eq!((ini_get(&recommended, "lod_scale"), ini_get(&recommended, "grass_lod")), (Some("0.35"), None));
+    }
 
     #[test]
     fn each_pc_gets_its_profile_and_the_player_has_the_last_word() {
@@ -539,11 +745,15 @@ pub mod tests {
         assert_eq!(auto(pc(6, 16, "AMD Radeon RX 5600 XT")), "low");
         assert_eq!(auto(pc(8, 16, "AMD Radeon RX 6600 XT")), "standard");
         assert_eq!(auto(pc(0, 32, "Some card")), "standard", "a size Windows does not say");
-        assert_eq!(auto(pc(16, 32, "AMD Radeon RX 9070 XT")), "high");
+        assert_eq!(auto(pc(12, 32, "AMD Radeon RX 7700 XT")), "high");
+        assert_eq!(auto(pc(16, 16, "AMD Radeon RX 9070 XT")), "high", "16 GB of memory");
+        assert_eq!(auto(pc(16, 32, "AMD Radeon RX 9070 XT")), "ultra");
+        assert_eq!(auto(pc(24, 64, "NVIDIA GeForce RTX 4090")), "ultra");
         assert_eq!(profile("profile=high\n", &pc(4, 8, "")).key, "high");
+        assert_eq!(profile("profile=potato\n", &pc(24, 64, "")).key, "potato", "only when chosen");
         assert_eq!(profile("profile=auto\n", &pc(4, 8, "")).key, "minimum");
         // Ray tracing: on with every profile, off only when turned off.
-        let min = &PROFILES[0];
+        let min = &PROFILES[1];
         assert!(!variables("", min).contains_key("LARP_RAY_TRACING"));
         assert_eq!(variables("ray_tracing=off\n", CARD)["LARP_RAY_TRACING"], "off");
         // After a card lost as the world showed: a longer hold, then off, then nothing more to change.
@@ -633,5 +843,98 @@ pub mod tests {
                 .unwrap();
             assert!(found.success(), "larp at {} does not read {word}", crate::engine::COMMIT);
         }
+        // larp's options as its settings.rs at the pinned commit and the patch's lines for it have them: the same keys
+        // as the launcher's list, and each value of the profiles' table one that larp offers for its key.
+        let file = "crates/larp-game/src/settings.rs";
+        let show = format!("{}:{file}", crate::engine::COMMIT);
+        let old = std::process::Command::new("git").arg("-C").arg(&larp).args(["show", &show]).output().unwrap();
+        let old = String::from_utf8(old.stdout).unwrap();
+        let options = options(&old, patch, file);
+        assert_eq!(options.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), LARP_KEYS);
+        assert_eq!(old.lines().filter(|l| l.trim_start().starts_with("key: \"")).count(), PICTURE, "on Picture");
+        let mut missing = Vec::new();
+        for (key, values) in TABLE {
+            let (_, text) = options.iter().find(|(k, _)| k == key).unwrap_or_else(|| panic!("larp has no {key}"));
+            for value in values.iter().filter(|v| **v != "default") {
+                let choice = format!("c(\"{value}\"");
+                let named = |name: &str| {
+                    let all = format!("const {name}:");
+                    text.contains(name) && old.lines().any(|l| l.starts_with(&all) && l.contains(&choice))
+                };
+                let found = text.contains(&choice) || named("QUALITY") || named("SWITCH");
+                let said = format!("{key} = {value}");
+                if !found && !missing.contains(&said) {
+                    missing.push(said);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "larp at {} offers none of: {}", crate::engine::COMMIT, missing.join(", "));
+    }
+
+    #[test]
+    fn a_choice_the_patch_adds_counts_for_its_own_option() {
+        // A file of eight lines, and a patch that adds a choice on a line of its own under its option's key, changes
+        // another option's line and adds an option.
+        let old = "const QUALITY: &[Choice] = &[c(\"low\", 0.0)];\nSetting {\n    key: \"upscaler_mode\",\n\
+                   choices: &[\nc(\"native\", 1.0),\n],\n},\nuntested(\"lod_scale\", &[c(\"1\", 1.0)]),\n";
+        let patch = "diff --git a/other.rs b/other.rs\n@@ -1,1 +1,1 @@\n+    key: \"elsewhere\",\n\
+                     diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n\
+                     @@ -5,3 +5,4 @@ x\n c(\"native\", 1.0),\n+c(\"potato\", 0.25),\n ],\n },\n\
+                     @@ -8,1 +9,2 @@\n-untested(\"lod_scale\", &[c(\"1\", 1.0)]),\n\
+                     +untested(\"lod_scale\", &[c(\"0\", 0.0), c(\"1\", 1.0)]),\n+untested(\"new_key\", &[c(\"2\", 2.0)]),\n";
+        let got = options(old, patch, "f.rs");
+        let keys: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["upscaler_mode", "lod_scale", "new_key"]);
+        assert!(got[0].1.contains("c(\"potato\"") && !got[0].1.contains("c(\"0\""), "{}", got[0].1);
+        assert!(got[1].1.contains("c(\"0\"") && got[2].1.contains("c(\"2\""));
+    }
+
+    /// The key a line of larp-game's settings.rs starts an option with: `key: "…"` or `untested("…"`.
+    fn key_of(line: &str) -> Option<&str> {
+        let line = line.trim_start();
+        line.strip_prefix("key: \"").or_else(|| line.strip_prefix("untested(\""))?.split('"').next()
+    }
+
+    /// larp's options, each key with its lines, from `file` as it was (`old`) and the lines the patch adds to it. A line
+    /// added goes to the option it starts, or else to the one above it.
+    fn options(old: &str, patch: &str, file: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        // For each line of `old`, the option it is in.
+        let mut owner = Vec::new();
+        for line in old.lines() {
+            if let Some(key) = key_of(line) {
+                out.push((key.to_owned(), String::new()));
+            }
+            if let Some((_, text)) = out.last_mut() {
+                text.push_str(line);
+                text.push('\n');
+            }
+            owner.push(out.len().checked_sub(1));
+        }
+        let part = patch.split("diff --git ").find(|p| p.starts_with(&format!("a/{file} "))).unwrap_or_default();
+        // The next line of `old`, from 0, as the hunks (`@@ -line,count …`) go through it.
+        let mut next = 0;
+        for line in part.lines().skip_while(|l| !l.starts_with("@@")) {
+            if let Some(range) = line.strip_prefix("@@ -") {
+                let from = range.split([',', ' ']).next().and_then(|n| n.parse::<usize>().ok());
+                next = from.unwrap_or(1).saturating_sub(1);
+            } else if let Some(added) = line.strip_prefix('+') {
+                let to = match key_of(added) {
+                    Some(key) => out.iter().position(|(k, _)| k == key).or_else(|| {
+                        out.push((key.to_owned(), String::new()));
+                        Some(out.len() - 1)
+                    }),
+                    None => next.checked_sub(1).and_then(|i| owner.get(i).copied().flatten()),
+                };
+                if let Some(i) = to {
+                    out[i].1.push_str(added);
+                    out[i].1.push('\n');
+                }
+            } else {
+                // A line kept or gone.
+                next += 1;
+            }
+        }
+        out
     }
 }

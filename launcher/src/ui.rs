@@ -936,11 +936,10 @@ impl App {
 
     fn picture_in_words(&self) -> String {
         let screen = if self.own.is("full_screen", "1") { t("full screen") } else { t("window") };
+        let fsr = self.larp.get("upscaler").or_else(|| settings::shared_default("upscaler")) == Some("fsr");
         let upscaler = match settings::upscaler(&self.larp.text) {
             "off" => t("the game's own upscaler"),
-            "performance" | "balanced" | "quality" => {
-                format!("FSR {}", if self.own.is("fsr_version", "4") { "4" } else { "3.1" })
-            }
+            _ if fsr => format!("FSR {}", if self.own.is("fsr_version", "4") { "4" } else { "3.1" }),
             other => other.to_owned(),
         };
         let generation = self.larp.get("frame_generation").or_else(|| settings::shared_default("frame_generation"));
@@ -1034,7 +1033,7 @@ impl App {
                 let texture = [("full", l("Full")), ("1 level down", l("1 level down")), ("2 levels down", l("2 levels down"))];
                 self.shared_row(ui, l("Texture detail"), "texture_detail", &texture);
                 self.own_row(ui, l("Ray tracing"), "ray_tracing", "on", &[("on", l("On")), ("off", l("Off"))]);
-                ui.label(muted(t("A profile sets the picture's size and texture detail for a kind of PC: Minimum for 4 GB cards or 8 GB of memory, Low for 6 GB cards. Choosing one sets both again; F10 changes them while you play.")));
+                ui.label(muted(t("A profile sets the picture's size, texture detail and the world's detail for a kind of PC, from Potato, the least the game can show, up to Ultra. Choosing one sets them all again; F10 changes them while you play.")));
                 ui.label(muted(t("Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. If an AMD card is lost as the world shows, the launcher first lets ray tracing wait there longer, and turns it off by itself the next time. It changes at the next start.")));
             });
             section(ui, &t("Picture"), |ui| {
@@ -1051,6 +1050,10 @@ impl App {
             section(ui, &t("Frames"), |ui| {
                 let all = [("off", l("Off")), ("performance", l("Fast")), ("balanced", l("Middle")), ("quality", l("Sharp"))];
                 let now = settings::upscaler(&self.larp.text).to_owned();
+                // A profile's size beyond these four shows only while it is chosen.
+                let more =
+                    [("potato", l("Potato")), ("ultra performance", l("Fastest")), ("ultra quality", l("Sharpest"))];
+                let all: Vec<_> = all.into_iter().chain(more.into_iter().filter(|(v, _)| *v == now)).collect();
                 if let Some(v) = setting(ui, l("Upscaler"), &now, true, &all) {
                     self.change_larp(|text| settings::with_upscaler(text, v));
                 }
