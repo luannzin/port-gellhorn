@@ -220,7 +220,12 @@ pub fn clean(program: &Path, dirs: &Dirs) -> Command {
 }
 
 /// The first line a program prints, when it answers within half a minute.
-pub fn first_line(mut program: Command) -> Option<String> {
+pub fn first_line(program: Command) -> Option<String> {
+    output(program)?.lines().next().map(|l| l.trim().to_owned())
+}
+
+/// What a program prints (64 KiB at most), when it answers within half a minute and ends well.
+pub fn output(mut program: Command) -> Option<String> {
     program.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
     let mut child = program.spawn().ok()?;
     let mut out = child.stdout.take()?;
@@ -235,5 +240,5 @@ pub fn first_line(mut program: Command) -> Option<String> {
         let _ = child.kill();
     }
     let good = child.wait().is_ok_and(|s| s.success());
-    text.ok().filter(|_| good)?.lines().next().map(|l| l.trim().to_owned())
+    text.ok().filter(|_| good)
 }

@@ -1,4 +1,5 @@
-//! What the launcher asks of Windows. Nothing here changes a setting.
+//! What the launcher asks of Windows. Nothing here changes a setting. (`as_administrator` starts a program that may,
+//! once the player has said yes to Windows.)
 
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -22,8 +23,8 @@ use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Shell::{
-    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, ILFree, IsUserAnAdmin, SHBrowseForFolderW,
-    SHGetPathFromIDListW,
+    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, ILFree, IsUserAnAdmin, SEE_MASK_NOASYNC,
+    SEE_MASK_NOCLOSEPROCESS, SHBrowseForFolderW, SHELLEXECUTEINFOW, SHGetPathFromIDListW, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -253,6 +254,39 @@ pub fn use_terminal() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+/// Starts `program` as administrator with no window, once Windows has asked the player, and waits for it to end.
+/// Its exit code, or Windows' error code: `ERROR_CANCELLED` when the player said no.
+pub fn as_administrator(program: &Path, arguments: &str) -> Result<u32, u32> {
+    shell_run("runas", program, arguments)
+}
+
+/// Starts `program` the way Explorer does with `verb`, with no window, and waits for it to end.
+fn shell_run(verb: &str, program: &Path, arguments: &str) -> Result<u32, u32> {
+    let (verb, file, arguments) = (wide(verb), wide(program), wide(arguments));
+    let folder = program.parent().map(wide);
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = arguments.as_ptr();
+    info.lpDirectory = folder.as_ref().map_or(null(), |f| f.as_ptr());
+    info.nShow = SW_HIDE;
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            return Err(GetLastError());
+        }
+        if info.hProcess.is_null() {
+            return Err(0);
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        Ok(code)
+    }
+}
+
 /// Opens a folder, or one of the addresses fixed in the source, the way Explorer does.
 pub fn open(what: impl AsRef<std::ffi::OsStr>) {
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
@@ -369,6 +403,16 @@ mod tests {
         let here = std::env::current_exe().unwrap();
         assert!(running(&here.file_name().unwrap().to_string_lossy()).contains(&std::process::id()));
         assert_eq!(biggest(3).len(), 3);
+    }
+
+    /// `as_administrator` without the administrator: started the same way, waited for, its exit code back.
+    #[test]
+    fn a_program_started_by_the_shell_is_waited_for() {
+        let cmd =
+            std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into());
+        // (A missing program would show Windows' own message and wait for it: the button runs only a larp.exe that
+        // has just answered.)
+        assert_eq!(shell_run("open", &cmd, "/c exit 3"), Ok(3));
     }
 
     #[test]

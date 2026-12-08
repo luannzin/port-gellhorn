@@ -96,7 +96,7 @@ larp, as of 2026-12-07. Rows not measured on larp yet give release 0.2.0's engin
 | Indirect light | Works | larp traces real rays: interiors lit right. A house's interior about 22 frames a second |
 | FSR frame generation | Works | About double shown, the HUD kept out of the made frames |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0 (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
-| Launcher, English and Portuguese | [Version 0.4.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 43 tests pass. Measured on this PC only |
+| Launcher, English and Portuguese | [Version 0.4.1](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 45 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
 | 30 frames a second rendered | Open | The game's own job graph at this Xeon's speed per core holds the frame at about 40 ms ([RESEARCH.md](RESEARCH.md), section 13) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
@@ -694,10 +694,17 @@ On release 0.4.0 (larp):
 - **The first start takes about 23 minutes** at the game's menu while larp makes every pipeline, and it comes again
   on 0.4.0 even with 0.3.x's cache: the new engine's shaders are new to it and to AMD's driver. Later starts take
   well under a minute. A cache made by another install can be chosen in the launcher.
-- **16 GB of RAM is tight.** The game commits about 16 GB; close the browser and anything else that holds memory.
-- **Lost devices.** The one seen here at world entry on AMD cards (0x887A0006) is fixed in 0.3.3. If the game
-  still closes with a lost device, the launcher's **Report a problem** makes a zip for an issue; look into it before
-  you send it.
+- **16 GB of RAM is tight.** The game commits about 16 GB here, more while pipelines are made. Players with 16 GB
+  have seen Windows' "committed" count reach 24 GB: most of that is reserved for buffers shared with the card and never
+  sits in RAM, and the log of a 32 GB PC holds steady at 9 to 10 GB in use, so it is no leak. It needs room in the
+  page file: leave its size to Windows, or give it 32 GB. Close the browser and anything else that holds memory.
+- **Lost devices.** The one seen here at world entry on AMD cards (0x887A0006) is fixed in 0.3.3. On NVIDIA cards
+  the driver keeps the game's compiled shaders in a heap of 512 MiB, which they outgrow after some minutes of play
+  (0x887A0005). From 0.4.1 the launcher's Play page shows that heap on NVIDIA cards, and **Set it to … MiB** has
+  larp write 2048 MiB (1024 on cards with 10 GB or less) into a driver profile for `larp.exe` only, after Windows
+  asks you; **Back to the driver's own** deletes that profile. It is larp's own `larp.exe nv-profile`. If the game
+  still closes with a lost device, the launcher's **Report a problem** makes a zip for an issue, with the last three
+  logs; look into it before you send it.
 - **Measured on this PC only.** Players run it on other PCs; their numbers and faults are welcome as issues.
 
 On release 0.2.0's engine (ReVIctory 0.5.0), kept for the record:

@@ -626,6 +626,24 @@ const LINES: &[(&str, &str)] = &[
         "The cache takes {} GB and only {} GB are free there. Nothing was changed.",
         "O cache ocupa {} GB e só tem {} GB livres lá. Nada foi mudado.",
     ),
+    // NVIDIA's shader heap
+    ("Shader heap", "Heap de shaders"),
+    ("can lose the card", "pode perder a placa"),
+    ("{} MiB", "{} MiB"),
+    (
+        "NVIDIA's driver keeps the game's compiled shaders in 512 MiB, and they do not fit: after some minutes of play the card is lost (0x887A0005). larp.exe can set more for itself only. Windows asks you first.",
+        "O driver da NVIDIA guarda os shaders compilados do jogo em 512 MiB, e eles não cabem: depois de alguns minutos de jogo a placa é perdida (0x887A0005). O larp.exe pode pôr mais só pra ele mesmo. O Windows pergunta antes.",
+    ),
+    ("Set it to {} MiB", "Pôr {} MiB"),
+    ("Back to the driver's own", "Voltar ao do driver"),
+    (
+        "The shader heap is {} MiB now. It counts from the next start.",
+        "O heap de shaders agora tem {} MiB. Vale a partir do próximo início.",
+    ),
+    ("The driver's own shader heap is back.", "O heap de shaders do próprio driver voltou."),
+    ("larp.exe ended with {}. Nothing was changed.", "O larp.exe terminou com {}. Nada foi mudado."),
+    ("Windows was not allowed to. Nothing was changed.", "O Windows não recebeu permissão. Nada foi mudado."),
+    ("Windows could not start it (error {}).", "O Windows não conseguiu abrir (erro {})."),
 ];
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ mod i18n;
 mod look;
 mod mark;
 mod net;
+mod nvidia;
 mod pc;
 mod play;
 mod report;

@@ -7,10 +7,14 @@ use std::path::{Path, PathBuf};
 use crate::i18n::tf;
 use crate::pc::Pc;
 use crate::settings::{self, Dirs, File};
-use crate::{engine, play, win};
+use crate::{engine, nvidia, play, win};
 
+/// What is taken from the start of a long log: the PC, the card, the settings.
+const HEAD: u64 = 64 << 10;
 /// What is taken from the end of a log.
 const TAIL: u64 = 512 << 10;
+/// The game's logs in a report, newest first: a PC can have had runs that ended in different ways.
+const LOGS: usize = 3;
 
 /// Names of this PC that must not be in a report.
 fn private() -> Vec<String> {
@@ -94,20 +98,30 @@ fn replace_ignoring_case(text: &str, word: &str, with: &str) -> String {
     out + &text[from..]
 }
 
-fn tail(path: &Path) -> Option<String> {
+/// The start and the end of a file: all of it when it is short.
+fn ends(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(TAIL))).ok()?;
     let mut bytes = Vec::new();
+    if size > HEAD + TAIL {
+        (&mut file).take(HEAD).read_to_end(&mut bytes).ok()?;
+        bytes.extend_from_slice(b"\n[...]\n");
+        file.seek(SeekFrom::Start(size - TAIL)).ok()?;
+    }
     file.read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// What the launcher knows, as text.
 fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
+    let heap = match nvidia::has(pc).then(|| nvidia::heap(dirs)) {
+        None => String::new(),
+        Some(None) => "NVIDIA shader heap: unknown\n".to_owned(),
+        Some(Some(h)) => format!("NVIDIA shader heap: {} MiB{}\n", h.mb, if h.ours { ", larp's profile" } else { "" }),
+    };
     let mut out = format!(
-        "Port Gellhorn launcher {}\nEngine: {:?}, from {}, {}\nWindows {}\nCard: {}, {} MB, driver {}\nProcessor: {}, {} \
-         threads\nMemory: {} MB, free {} MB\nPage file: {} MB\nFree disk: {} MB\nLast exit: {}\n\nSettings\n",
+        "Port Gellhorn launcher {}\nEngine: {:?}, from {}, {}\nWindows {}\nCard: {}, {} MB, driver {}\n{heap}Processor: \
+         {}, {} threads\nMemory: {} MB, free {} MB\nPage file: {} MB\nFree disk: {} MB\nLast exit: {}\n\nSettings\n",
         env!("CARGO_PKG_VERSION"),
         engine::status(dirs),
         engine::said(dirs, "from"),
@@ -144,11 +158,14 @@ pub fn make(dirs: &Dirs, own: &File, pc: &Pc) -> Result<PathBuf, String> {
     let cannot = |e: &dyn std::fmt::Display| tf("Cannot write {}: {}", &[&path.display().to_string(), &e.to_string()]);
     fs::create_dir_all(&folder).map_err(|e| cannot(&e))?;
     let mut zip = zip::ZipWriter::new(fs::File::create(&path).map_err(|e| cannot(&e))?);
-    let mut parts = vec![("report.txt", Some(facts(dirs, own, pc)))];
-    parts.push(("game.log", play::logs(dirs).first().and_then(|p| tail(p))));
+    let mut parts = vec![("report.txt".to_owned(), Some(facts(dirs, own, pc)))];
+    // Under their own names: the time each run started, to set beside the times in crashes.log.
+    for log in play::logs(dirs).into_iter().take(LOGS) {
+        parts.push((log.file_name().unwrap_or_default().to_string_lossy().into_owned(), ends(&log)));
+    }
     // What larp writes when the game stops with a fault: addresses and codes, no memory.
-    parts.push(("crashes.log", tail(&dirs.title_data().join("crashes.log"))));
-    parts.push(("build.log", tail(&engine::log(dirs))));
+    parts.push(("crashes.log".to_owned(), ends(&dirs.title_data().join("crashes.log"))));
+    parts.push(("build.log".to_owned(), ends(&engine::log(dirs))));
     for (name, text) in parts {
         if let Some(text) = text {
             zip.start_file(name, zip::write::SimpleFileOptions::default()).map_err(|e| cannot(&e))?;
@@ -197,11 +214,22 @@ mod tests {
         fs::create_dir_all(dirs.logs()).unwrap();
         fs::create_dir_all(dirs.title_data().join("dumps")).unwrap();
         fs::write(dirs.title_data().join(r"dumps\x.dmp"), "dump").unwrap();
-        fs::write(dirs.logs().join("gellhorn-20261202-120000.log"), format!("user {user}\ngame {game}\n")).unwrap();
+        for stamp in ["20261202-120000", "20261202-130000", "20261202-140000"] {
+            fs::write(dirs.logs().join(format!("gellhorn-{stamp}.log")), format!("user {user}\ngame {game}\n"))
+                .unwrap();
+        }
+        // The newest is long: its start and its end come along.
+        let long = format!("card here\n{}the end\n", "a line in the middle\n".repeat(40_000));
+        fs::write(dirs.logs().join("gellhorn-20261202-150000.log"), long).unwrap();
         let path = make(&dirs, &own, &Pc::default()).unwrap();
         let mut zip = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
         let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().to_owned()).collect();
-        assert_eq!(names, ["report.txt", "game.log"]);
+        let logs = ["gellhorn-20261202-150000.log", "gellhorn-20261202-140000.log", "gellhorn-20261202-130000.log"];
+        assert_eq!(names, [&["report.txt"][..], &logs].concat());
+        let mut newest = String::new();
+        zip.by_name(logs[0]).unwrap().read_to_string(&mut newest).unwrap();
+        assert!(newest.starts_with("card here\n") && newest.contains("\n[...]\n") && newest.ends_with("the end\n"));
+        assert!(newest.len() < 600 << 10);
         for i in 0..zip.len() {
             let mut text = String::new();
             zip.by_index(i).unwrap().read_to_string(&mut text).unwrap();

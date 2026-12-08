@@ -17,7 +17,7 @@ use crate::scene::{LAMPS, Shore, View};
 use crate::settings::{self, Dirs, File, get};
 use crate::update::{self, Update};
 use crate::work::{self, Work};
-use crate::{report, win};
+use crate::{nvidia, report, win};
 
 pub const TITLE: &str = "Port Gellhorn launcher";
 
@@ -97,6 +97,8 @@ enum Event {
     Picked(For, PathBuf),
     /// The bytes in a cache folder.
     Measured(PathBuf, u64),
+    /// NVIDIA's shader heap as larp.exe read it, and what a change of it said.
+    Heap(Option<nvidia::Heap>, Option<Result<String, String>>),
 }
 
 pub struct App {
@@ -105,6 +107,8 @@ pub struct App {
     /// larp's settings.ini, which its menu in the game (F10) writes too.
     larp: File,
     pc: Pc,
+    /// NVIDIA's shader heap for larp.exe, once read.
+    heap: Option<nvidia::Heap>,
     game_problem: Option<String>,
     engine: Status,
     /// How the player gets the engine.
@@ -159,6 +163,7 @@ impl App {
             own: File::open(dirs.own_file()),
             larp: File::ini(dirs.larp_settings()),
             pc: pc::look(&dirs),
+            heap: None,
             updates: update::watch(&dirs, move || repaint.request_repaint()),
             game_problem: None,
             engine: Status::Missing,
@@ -226,15 +231,33 @@ impl App {
         self.saved = saves::now(&self.dirs);
     }
 
-    /// Asks for the tools in the background.
+    /// Asks for the tools, and on NVIDIA for the shader heap, in the background.
     fn check(&mut self, ctx: &Context) {
         if self.checking {
             return;
         }
         self.checking = true;
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let (tx, ctx, dirs, nvidia) = (self.tx.clone(), ctx.clone(), self.dirs.clone(), nvidia::has(&self.pc));
         std::thread::spawn(move || {
+            if nvidia {
+                let _ = tx.send(Event::Heap(nvidia::heap(&dirs), None));
+            }
             let _ = tx.send(Event::Checked(engine::tools()));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Sets NVIDIA's shader heap (`None`: back to the driver's own), from an administrator prompt Windows asks for.
+    /// Marked as a check, so that larp.exe running for it is not taken for the game.
+    fn change_heap(&mut self, mb: Option<u32>, ctx: &Context) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        let (tx, ctx, dirs) = (self.tx.clone(), ctx.clone(), self.dirs.clone());
+        std::thread::spawn(move || {
+            let said = nvidia::change(&dirs, mb);
+            let _ = tx.send(Event::Heap(nvidia::heap(&dirs), Some(said)));
             ctx.request_repaint();
         });
     }
@@ -341,6 +364,13 @@ impl App {
                         && *dir == path
                     {
                         *size = Some(bytes);
+                    }
+                }
+                Event::Heap(heap, said) => {
+                    self.heap = heap;
+                    if let Some(said) = said {
+                        self.checking = false;
+                        self.note = Some(said);
                     }
                 }
             }
@@ -809,6 +839,7 @@ impl App {
             )));
             ui.add_space(8.0);
             self.memory(ui);
+            self.shader_heap(ui);
         });
         // Before the long first start, so that it is made where it stays.
         self.cache_section(ui);
@@ -875,7 +906,31 @@ impl App {
                 }));
             });
             self.memory(ui);
+            self.shader_heap(ui);
         });
+    }
+
+    /// NVIDIA's shader heap for larp.exe, and the way to make it big enough.
+    fn shader_heap(&mut self, ui: &mut Ui) {
+        let Some(heap) = self.heap else { return };
+        let enough = heap.mb >= nvidia::ENOUGH_MB;
+        row(ui, soft(t("Shader heap")), |ui| {
+            let (sign, means) = if enough { (State::Good, t("good")) } else { (State::Bad, t("can lose the card")) };
+            look::sign(ui, sign, &means);
+            ui.label(mono(tf("{} MiB", &[&heap.mb.to_string()])));
+        });
+        let ctx = ui.ctx().clone();
+        if !enough {
+            ui.label(muted(t(
+                "NVIDIA's driver keeps the game's compiled shaders in 512 MiB, and they do not fit: after some minutes of play the card is lost (0x887A0005). larp.exe can set more for itself only. Windows asks you first.",
+            )));
+            let mb = nvidia::advised(&self.pc);
+            if look::button(ui, !self.busy(), tf("Set it to {} MiB", &[&mb.to_string()])).clicked() {
+                self.change_heap(Some(mb), &ctx);
+            }
+        } else if heap.ours && look::quiet(ui, !self.busy(), t("Back to the driver's own")).clicked() {
+            self.change_heap(None, &ctx);
+        }
     }
 
     fn picture_in_words(&self) -> String {
