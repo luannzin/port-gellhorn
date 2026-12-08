@@ -445,3 +445,7 @@ RESEARCH.md and backlog.md as well.
   MB. Disk C: ran full during the runs (crashed 135245); old release folders deleted with the owner's yes. Population
   density: no key, no tunable (the "Ped Population" group is wildlife), the scripts set it every frame; a hook into the
   title's population update would be needed (helper's scan tools in `C:\vt-pr\pop-scan`). 50 tests.
+- Release 0.7.0 published 2026-12-08 21:25 UTC (tag on 267589f, patch = gellhorn-070; 15-minute run 175239: 26.5 fps,
+  32 over 50 ms, no device error; built and packed from a fresh clone in `C:\pg-release-070`, attestation and both
+  signatures checked, `what_` 2 passed, the published `update.txt` and `update.sig` the signed ones). The README
+  picture came from `--shots` in `C:\pg-shots` (an empty `larp.exe` and an `engine.txt` with this patch's recipe).
