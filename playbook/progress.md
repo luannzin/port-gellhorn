@@ -420,3 +420,7 @@ RESEARCH.md and backlog.md as well.
   (`LARP_RT_HOLD_FRAMES=300`) for the next start, the time after `ray_tracing=off`; `last_change` names it on the Play
   page. The 42 lost-device runs of 12-07 and 12-08 had 0 or 1 in-world draw lines each. "By hand" says nothing there
   is needed to play. 47 tests. Patch unchanged, so no new engine download and the cache is kept.
+- Release 0.6.1 published 2026-12-08 11:22 UTC (tag on b04b891; built and packed in `C:\pg-release-061`, setup 7 min,
+  attestation and both signatures checked, `what_` 2 passed, the published `update.txt` and `update.sig` the signed
+  ones). The 0.5.0 and 0.6.0 release notes now say nothing must be typed. Not tried on a real lost card: the rule was
+  checked against the 42 logs, the wiring by the tests.
