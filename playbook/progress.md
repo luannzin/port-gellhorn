@@ -382,3 +382,14 @@ RESEARCH.md and backlog.md as well.
   more, and the log names the file. Left out: #1720-based de9b7f49 (missing base), #1448 present fast path (rewrites
   the retirement our `retire_release_at` uses; too risky for a crash-fix release), the preload-mode RAM cap (the
   launcher sets no named mode). larp-gpu and larp-hle tests pass (hle 207).
+- 2026-12-07 night, boots of 0.5.0 (`boot-050.ps1` in the session scratchpad: `run-larp.ps1` with the release preset's
+  values; the cache of `C:\vt-pr\larp-run` from 0.4.0): every boot loaded the pipelines in 16 to 32 s, so the picks
+  keep players' caches. With #1230 and #1557 in, City1 lost the device at world entry twice (221442 without the
+  preset's values, 221829 with them); without them City1 ran 180 s at 39.2 ms (25.5 fps), 13 frames over 50 ms, 1 over
+  100 ms, 15.9 GB private against 16.2 GB on 0.4.0 (222148). #1230 and #1557 are left out (kept on
+  `gellhorn-050-full`). House1 then lost the device at its first world frame (DXGI_ERROR_DEVICE_HUNG, 0x887A0006) in
+  every boot: 0.5.0 (222645), 0.5.0 with `LARP_RESIDENCY_PRIORITY=0` and `LARP_HOST_RAM_FLOOR_MB=768` (222853),
+  **released 0.4.0's own engine** (223031, `C:\pg-release-040`), and 0.5.0 with `LARP_WHOLE` on every class (223235).
+  0.4.0 had entered House1 at 140148 with the same engine, cache and settings, so the world-entry hang is back on the
+  1.2.3 base at some rate, or this PC's driver is worse after the night's first hang (not told apart: no reboot
+  between). larp's RDNA 2 world-entry fix (d6fd4bfc) is already in the base.
