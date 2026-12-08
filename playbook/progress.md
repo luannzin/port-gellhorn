@@ -371,3 +371,14 @@ RESEARCH.md and backlog.md as well.
 - Launcher 0.4.1 (da2baba): NVIDIA's shader heap read by `larp.exe nv-profile` and set from an administrator prompt
   (`--mb 2048`, 1024 on cards with 10 GB or less; `--remove` undoes it), reports with the last three logs, each with
   its start and end. 45 tests. The same engine as 0.4.0, so no cache starts over. Not run on an NVIDIA card here.
+- Release 0.4.1 published 2026-12-08 01:11 UTC (tag on d2955d8, built and packed in `C:\pg-release-041`, attestation
+  and both signatures checked, `what_` 2 passed).
+- 0.5.0 engine, branch `gellhorn-050` (worktree `C:\vt-pr\larp-050`) on gellhorn-123, cherry-picks only, none in
+  `larp-shader`, `shader_cache.rs` or `pipeline/`: #2378 sparse unmaps after copy writes, #2389 barrier scopes, #1774
+  readback seqlock, #2537 realloc bookkeeping (its test needs mimalloc #2100, left out), #2248 title watchdog, #2231 mip
+  reads, #2988 heap line in play.log, #1450 residency priorities, #1717 small GPU copies in shared heaps, #1230 empty
+  lists not submitted (its test needs a mock we lack), #1557 fixed-function state dedupe, and the host RAM floor at 1/8
+  of RAM (768 to 4,096 MiB; 2,048 on 16 GB). Ours: a DirectStorage request whose file bytes do not decode is read once
+  more, and the log names the file. Left out: #1720-based de9b7f49 (missing base), #1448 present fast path (rewrites
+  the retirement our `retire_release_at` uses; too risky for a crash-fix release), the preload-mode RAM cap (the
+  launcher sets no named mode). larp-gpu and larp-hle tests pass (hle 207).
