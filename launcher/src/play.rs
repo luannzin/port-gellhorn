@@ -21,7 +21,7 @@ fn larp(dirs: &Dirs, own: &File, pc: &Pc) -> Command {
     let exe = dirs.exe();
     let mut out = clean(&exe, dirs);
     out.current_dir(exe.parent().unwrap_or(&exe));
-    out.envs(settings::variables(&own.text, pc.measured()));
+    out.envs(settings::variables(&own.text, settings::profile(&own.text, pc)));
     if let Some(folder) = own.get("game").and_then(|g| Path::new(g).parent()) {
         out.env("LARP_GAME_DIR", folder);
     }
@@ -66,7 +66,8 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     saves::carry_over(dirs)?;
     // No game runs, so the file the menu in the game shares with us is ours for now.
     let larp_settings = File::ini(dirs.larp_settings());
-    let shared = settings::with_shared(&larp_settings.text, false, settings::console(&own.text));
+    let profile = settings::profile(&own.text, &pc);
+    let shared = settings::with_shared(&larp_settings.text, false, settings::console(&own.text), profile);
     if shared != larp_settings.text {
         settings::write(&dirs.larp_settings(), &shared).map_err(|e| e.to_string())?;
     }
@@ -83,7 +84,7 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     let errors = output.try_clone().map_err(|e| e.to_string())?;
     let menu = fs::read_to_string(dirs.menu_file()).unwrap_or_default();
     let mut cmd = larp(dirs, &own, &pc);
-    cmd.arg("run").arg(&game).arg("--execute").args(settings::arguments(&own.text, &menu, pc.measured()));
+    cmd.arg("run").arg(&game).arg("--execute").args(settings::arguments(&own.text, &menu, profile));
     cmd.stdin(Stdio::null()).stdout(output).stderr(errors);
     let mut child = cmd.creation_flags(CREATE_NO_WINDOW).spawn().map_err(|e| e.to_string())?;
     // Ended together with this process, so that no game stays behind that nobody waits for.

@@ -146,7 +146,10 @@ const LINES: &[(&str, &str)] = &[
         "Feche e abra normalmente. Como administrador, o driver da placa não acharia o que já preparou.",
     ),
     ("Card", "Placa de vídeo"),
-    ("8 GB or more is what it was made for.", "Foi feito pra 8 GB ou mais."),
+    (
+        "8 GB or more is what it was made for. With less, it starts with the Minimum or Low profile, which nobody has tested yet.",
+        "Foi feito pra 8 GB ou mais. Com menos, começa com o perfil Mínimo ou Baixo, que ninguém testou ainda.",
+    ),
     (
         "This is the card it was tested on. Every number here comes from it.",
         "Esta é a placa em que foi testado. Todos os números daqui vêm dela.",
@@ -160,7 +163,10 @@ const LINES: &[(&str, &str)] = &[
     ("{} threads", "{} threads"),
     ("It lacks AVX2, instructions that the game uses.", "Ele não tem AVX2, instruções que o jogo usa."),
     ("Memory", "Memória"),
-    ("16 GB is the least it was tested with.", "16 GB é o mínimo com que foi testado."),
+    (
+        "16 GB is the least it was tested with. With 8 GB it starts with the Minimum profile, and the page file must hold 32 GB or more.",
+        "16 GB é o mínimo com que foi testado. Com 8 GB começa com o perfil Mínimo, e o arquivo de paginação precisa ter 32 GB ou mais.",
+    ),
     ("Page file", "Arquivo de paginação"),
     (
         "It was tested with 32 GB beside 16 GB of memory. You can change it in Windows: About, Advanced system settings, Performance, Advanced.",
@@ -292,7 +298,7 @@ const LINES: &[(&str, &str)] = &[
     ("skip", "pular"),
     ("Settings", "Configurações"),
     ("tested on this card", "testadas nesta placa"),
-    ("the safe ones, nobody tested this card", "as seguras, ninguém testou esta placa"),
+    ("nobody tested this card", "ninguém testou esta placa"),
     ("Picture", "Imagem"),
     ("full screen", "tela cheia"),
     ("window", "janela"),
@@ -644,6 +650,40 @@ const LINES: &[(&str, &str)] = &[
     ("larp.exe ended with {}. Nothing was changed.", "O larp.exe terminou com {}. Nada foi mudado."),
     ("Windows was not allowed to. Nothing was changed.", "O Windows não recebeu permissão. Nada foi mudado."),
     ("Windows could not start it (error {}).", "O Windows não conseguiu abrir (erro {})."),
+    // profiles and settings by hand (0.6.0)
+    ("Quality", "Qualidade"),
+    ("Profile", "Perfil"),
+    ("For this PC: {}", "Para este PC: {}"),
+    ("Minimum: 4 GB cards, 8 GB of memory", "Mínimo: placas de 4 GB, 8 GB de memória"),
+    ("Low: 6 GB cards", "Baixo: placas de 6 GB"),
+    ("RX 7600, as measured", "RX 7600, como medida"),
+    ("Standard: 8 GB cards", "Padrão: placas de 8 GB"),
+    ("High: 12 GB cards and more", "Alto: placas de 12 GB ou mais"),
+    ("Texture detail", "Detalhe das texturas"),
+    ("Full", "Inteiro"),
+    ("1 level down", "1 nível abaixo"),
+    ("2 levels down", "2 níveis abaixo"),
+    ("Ray tracing", "Ray tracing"),
+    (
+        "A profile sets the picture's size and texture detail for a kind of PC: Minimum for 4 GB cards or 8 GB of memory, Low for 6 GB cards. Choosing one sets both again; F10 changes them while you play.",
+        "Um perfil define o tamanho da imagem e o detalhe das texturas para um tipo de PC: Mínimo para placas de 4 GB ou 8 GB de memória, Baixo para placas de 6 GB. Escolher um define os dois de novo; o F10 muda os dois durante o jogo.",
+    ),
+    (
+        "Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. Turn it off only if the card is lost as the world shows or runs out of memory. It changes at the next start.",
+        "O ray tracing ilumina os ambientes com luz de verdade que rebate, e o jogo é feito para ele: desligado, a luz sai errada, ambientes claros demais e rosados e o céu roxo escuro, mas a placa fica com cerca de meio gigabyte a mais livre. Desligue só se a placa for perdida quando o mundo aparece ou ficar sem memória. Muda no próximo início.",
+    ),
+    ("in the game turns frame generation on and off", "no jogo liga e desliga a geração de quadros"),
+    ("By hand", "À mão"),
+    (
+        "larp's own variables for the next start, as NAME=value apart by spaces, from its environment-variables.md. They win over the profile. Those that F10 keeps, or that set the picture's size, are left out.",
+        "Variáveis do próprio larp para o próximo início, como NOME=valor separadas por espaços, do environment-variables.md dele. Elas valem mais que o perfil. As que o F10 guarda, ou que mudam o tamanho da imagem, ficam de fora.",
+    ),
+    ("Variables", "Variáveis"),
+    ("Save", "Salvar"),
+    ("In use", "Em uso"),
+    ("none", "nenhuma"),
+    ("ray tracing on", "ray tracing ligado"),
+    ("ray tracing off", "ray tracing desligado"),
 ];
 
 #[cfg(test)]

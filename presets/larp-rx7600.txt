@@ -2,9 +2,14 @@
 #
 # The launcher compiles this file in. Every line is NAME=value with its reason above it: a variable of larp, or, for
 # a NAME that starts with --, an argument of `larp run`. A reason that starts with "This card only" marks a line that
-# is left out on another card. "Measured" means a run of this repository; RESEARCH.md, section 13, has the numbers.
+# only the launcher's "RX 7600, as measured" profile sets, which it picks on this card. "Measured" means a run of this
+# repository; RESEARCH.md, section 13, has the numbers.
 # "Ported" means a change of another larp fork that patches\larp-rx7600.patch brings in, off in larp unless set here;
 # its reason names whose tests it rests on. Nothing ported has been measured here yet.
+#
+# The launcher's profile (launcher\src\settings.rs, PROFILES) sets the picture's size and texture detail in
+# settings.ini when it is chosen. Ray tracing stays on with every profile; the launcher's Off sets
+# LARP_RAY_TRACING=off, whose light is wrong (RESEARCH.md, section 13).
 #
 # presets\rx7600.txt is the same PC on ReVIctory, the engine before larp. Most of its lines have no meaning in larp.
 
@@ -12,7 +17,7 @@
 
 # FSR upscales, in place of the game's own upscaler.
 LARP_UPSCALER=fsr
-# FSR draws at half size and shows 1920x1080. Measured: with the coarser textures below, 1.7 ms a frame less in the
+# FSR draws at half size and shows 1920x1080. Measured: with textures one level coarser, 1.7 ms a frame less in the
 # city than the 1280x720 of Quality. The card is not what holds the frame here, so that is about all it gives.
 LARP_UPSCALER_SCALE=performance
 # Off, as in the runs of larp here. F10 turns it on (FSR 3.1's frame generation, about twice the frames shown).
@@ -63,8 +68,9 @@ LARP_COPY_RUNS_ORDERED=1
 
 # Ported: a range of the card's heaps of 1 MiB or more sends only the 4 KiB pages that changed.
 LARP_HEAP_DEDUP=1
-# This card only. Measured with FSR's half size above: textures one level coarser at every distance.
-LARP_TEXTURE_DETAIL=1
+# Not here since release 0.6.0: texture detail (one level coarser at every distance on this card, measured with FSR's
+# half size above). The launcher's profile puts it into settings.ini, where F10 changes it too.
+
 # This card only: at most 512 MB of unused mips are kept, the most larp allows itself.
 LARP_KEPT_MIPS_MB=512
 # This card only: streamed textures keep within 2500 MB, as larp's notes advise for 8 GB cards.

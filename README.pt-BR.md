@@ -12,6 +12,7 @@ bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM
 motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.5.0 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
 parado, e uns 26 dentro de uma casa, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado
 durante o jogo, e em placas AMD segura os primeiros quadros com ray tracing pra placa não cair quando o mundo aparece.
+Desde a 0.6.0 o F11 liga e desliga a geração de quadros dentro do jogo.
 
 > Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
 > arquivos legíveis no disco. Nada aqui descriptografa nada.
@@ -64,7 +65,7 @@ Neste PC, com o larp:
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S, na versão 0.5.0 com o larp, até 2026-12-08. As linhas ainda não medidas
+Medido nesse único PC, perfil do Series S, na versão 0.6.0 com o larp, até 2026-12-08. As linhas ainda não medidas
 no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 
 | Parte | Como está |
@@ -73,7 +74,9 @@ no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 | A cidade, parado | Funciona: 25,5 quadros por segundo desenhados (39,2 ms no meio) nas versões 0.4.0 e 0.5.0, 1 quadro acima de 100 ms em 15 minutos na 0.4.0 |
 | Entrar no mundo com placa AMD | Corrigido na 0.5.0: um save dentro de uma casa passou em 8 de 8 boots com os primeiros quadros de ray tracing segurados. Até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4; da 0.3.3 à 0.4.1 ainda caía de vez em quando |
 | Luz indireta | Funciona: o larp faz ray tracing de verdade, os interiores ficam com a luz certa. O interior de uma casa a uns 26 quadros por segundo |
-| Geração de frames FSR | Funciona: cerca do dobro na tela, sem o HUD nos quadros feitos |
+| Geração de frames FSR | Funciona: cerca do dobro na tela, sem o HUD nos quadros feitos. O F11 liga e desliga no jogo (0.6.0) |
+| Ray tracing desligado | Luz errada: o desligar do próprio larp libera uns 450 MB da placa, mas os ambientes ficam estourados e rosados e o céu da cidade roxo escuro. Todo perfil deixa ligado |
+| Perfis para placas de 4 e 6 GB e 8 GB de memória | Não testados: o Mínimo e o Baixo baixam o detalhe das texturas; ninguém rodou num PC assim ainda |
 | Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0, e o cache da 0.4.x serve à 0.5.0 também (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
 | 30 frames por segundo de verdade | Ainda não: as threads do próprio jogo, na velocidade por núcleo deste Xeon, seguram o quadro em uns 40 ms |
 | Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo (motor da 0.2.0) |
@@ -168,8 +171,23 @@ DirectStorage cujos bytes não descomprimem, como a RX 6600 XT de um jogador viu
 diz o arquivo. Nada disso mexe no tradutor de shaders, então **o cache de shaders da 0.4.x continua valendo**: sem
 primeira vez de novo. Dentro da casa: 26,0 a 26,7 quadros por segundo (37,4 a 38,5 ms).
 
-Se a placa ainda cair ao entrar no mundo, crie a variável de ambiente de usuário `LARP_RT_HOLD_FRAMES` com 300 (uns
-12 segundos), ou `LARP_RAY_TRACING` com `off`, antes de abrir o launcher, e me conte numa issue.
+**Versão 0.6.0** é sobre configurações. No jogo, o **F11** liga e desliga a geração de quadros, com uma linha no topo
+da imagem dizendo o que fez. A página Vídeo do launcher tem um **perfil** pra cada tipo de PC, escolhido pela memória
+da placa e do PC: Mínimo para placas de 4 GB ou 8 GB de memória, Baixo para placas de 6 GB, a RX 7600 como medida
+aqui, Padrão para placas de 8 GB e Alto para 12 GB ou mais. O perfil define o tamanho da imagem e o detalhe das
+texturas, que o F10 muda durante o jogo; as linhas do preset medidas só na RX 7600 vêm só com o perfil dela. Uma caixa
+**À mão** recebe as variáveis do próprio larp, que valem por cima do preset: as variáveis do Windows nunca chegavam ao
+jogo, porque o launcher passa ao larp só o básico do Windows, então a dica das notas da 0.5.0 de criar uma não fazia
+nada. E uma chave de **Ray tracing**, que não é uma configuração mais leve: o desligar do próprio larp deixa sem
+escrever a luz que o jogo traça, então os ambientes ficam estourados e rosados e o céu da cidade roxo escuro, mas a
+placa fica com uns 450 MB a mais livres; uma cena vazia pra traçar derrubou a placa ao entrar no mundo, e as
+configurações de ray tracing do próprio jogo já estão no mínimo no Series S. Por isso todo perfil deixa o ray tracing
+ligado, e a chave existe pra uma placa que cai quando o mundo aparece ou fica sem memória. O Mínimo e o Baixo não foram
+testados num PC assim. O tradutor de shaders é o mesmo, então **o cache de shaders da 0.4.x e da 0.5.0 continua
+valendo**.
+
+Se a placa ainda cair ao entrar no mundo, escreva `LARP_RT_HOLD_FRAMES=300` (uns 12 segundos) na página Vídeo do
+launcher, em **À mão**, ou desligue o **Ray tracing** ali, e me conte numa issue.
 
 Os problemas conhecidos, todas as medições e o que não deu certo estão no [README em inglês](README.md).
 

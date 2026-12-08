@@ -138,11 +138,13 @@ fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
         pc.disk_free >> 20,
         own.get("last_exit").unwrap_or("none"),
     );
-    for (name, value) in settings::variables(&own.text, pc.measured()) {
+    let profile = settings::profile(&own.text, pc);
+    out.push_str(&format!("profile {}\n", profile.key));
+    for (name, value) in settings::variables(&own.text, profile) {
         out.push_str(&format!("{name}={value}\n"));
     }
     let menu = fs::read_to_string(dirs.menu_file()).unwrap_or_default();
-    out.push_str(&settings::arguments(&own.text, &menu, pc.measured()).join(" "));
+    out.push_str(&settings::arguments(&own.text, &menu, profile).join(" "));
     for (name, path) in [("settings.ini", dirs.larp_settings()), ("menu_style.ini", dirs.menu_file())] {
         out.push_str(&format!("\n\n{name}\n"));
         out.push_str(&fs::read_to_string(path).unwrap_or_default());

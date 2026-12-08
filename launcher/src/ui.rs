@@ -131,6 +131,8 @@ pub struct App {
     backups: Vec<Backup>,
     saved: Option<(u64, SystemTime)>,
     name: String,
+    /// The player's own variables as typed, until saved.
+    extra: String,
     deleted: Option<PathBuf>,
     /// Both settings files as they were before a reset.
     before_reset: Option<(String, String)>,
@@ -182,6 +184,7 @@ impl App {
             backups: Vec::new(),
             saved: None,
             name: String::new(),
+            extra: String::new(),
             deleted: None,
             before_reset: None,
             cache_size: None,
@@ -206,6 +209,7 @@ impl App {
             app.note = Some(Err(e));
         }
         app.refresh();
+        app.extra = app.own.get("extra").unwrap_or_default().to_owned();
         app.check(ctx);
         if after_game && app.own.get("last_error").is_some_and(|e| !e.is_empty()) {
             app.note = app.own.get("last_error").map(|e| Err(e.to_owned()));
@@ -897,13 +901,10 @@ impl App {
             });
         });
         section(ui, &t("Your PC"), |ui| {
-            let measured = self.pc.measured();
+            let tested = if self.pc.measured() { t("tested on this card") } else { t("nobody tested this card") };
+            let profile = t(settings::profile(&self.own.text, &self.pc).name);
             row(ui, soft(t("Settings")), |ui| {
-                ui.label(mono(if measured {
-                    t("tested on this card")
-                } else {
-                    t("the safe ones, nobody tested this card")
-                }));
+                ui.label(mono(format!("{profile}, {tested}")));
             });
             self.memory(ui);
             self.shader_heap(ui);
@@ -947,7 +948,8 @@ impl App {
             None | Some("off") => t("frame generation off"),
             _ => t("frame generation on"),
         };
-        format!("{screen}, {upscaler}, {made}")
+        let rays = if settings::ray_tracing(&self.own.text) { t("ray tracing on") } else { t("ray tracing off") };
+        format!("{screen}, {upscaler}, {made}, {rays}")
     }
 
     fn memory(&self, ui: &mut Ui) {
@@ -1010,6 +1012,22 @@ impl App {
         });
         self.said(ui);
         ui.add_enabled_ui(!locked, |ui| {
+            section(ui, &t("Quality"), |ui| {
+                let auto = tf("For this PC: {}", &[&t(settings::auto(&self.pc).name)]);
+                let mut all = vec![("auto", auto.as_str())];
+                all.extend(settings::PROFILES.iter().map(|p| (p.key, p.name)));
+                let now = self.own.get("profile").filter(|k| all.iter().any(|(key, _)| key == k)).unwrap_or("auto");
+                if let Some(v) = setting(ui, l("Profile"), now, false, &all) {
+                    self.set("profile", v);
+                    let profile = settings::profile(&self.own.text, &self.pc);
+                    self.change_larp(|text| settings::with_profile(text, profile));
+                }
+                let texture = [("full", l("Full")), ("1 level down", l("1 level down")), ("2 levels down", l("2 levels down"))];
+                self.shared_row(ui, l("Texture detail"), "texture_detail", &texture);
+                self.own_row(ui, l("Ray tracing"), "ray_tracing", "on", &[("on", l("On")), ("off", l("Off"))]);
+                ui.label(muted(t("A profile sets the picture's size and texture detail for a kind of PC: Minimum for 4 GB cards or 8 GB of memory, Low for 6 GB cards. Choosing one sets both again; F10 changes them while you play.")));
+                ui.label(muted(t("Ray tracing lights rooms by real light that bounces, and the game is made for it: off, its light comes out wrong, rooms too bright and pink and the sky dark purple, though the card keeps about half a gigabyte more free. Turn it off only if the card is lost as the world shows or runs out of memory. It changes at the next start.")));
+            });
             section(ui, &t("Picture"), |ui| {
                 self.own_row(ui, l("Screen"), "full_screen", "0", &[("1", l("Full screen")), ("0", l("Window"))]);
                 self.own_row(
@@ -1033,6 +1051,27 @@ impl App {
                 ui.label(muted(t("The upscaler draws a smaller picture and makes it big, which is faster. Off leaves it to the game's own. Frame generation adds a computed picture between every two drawn ones.")));
                 ui.label(muted(t("A limit the PC holds every frame is smoother than a higher one it misses.")));
                 ui.label(muted(t("Those with F10 can also be changed in the game, in the menu that F10 opens. The others change at the next start.")));
+                look::key(ui, "F11", &t("in the game turns frame generation on and off"));
+            });
+            section(ui, &t("By hand"), |ui| {
+                ui.label(muted(t("larp's own variables for the next start, as NAME=value apart by spaces, from its environment-variables.md. They win over the profile. Those that F10 keeps, or that set the picture's size, are left out.")));
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_row_height(48.0);
+                    let label = ui.label(soft(t("Variables")));
+                    let field = egui::TextEdit::singleline(&mut self.extra).desired_width(420.0).char_limit(600);
+                    let field = field.hint_text("LARP_RT_HOLD_FRAMES=300").min_size(egui::vec2(0.0, 48.0));
+                    look::follow(ui.add(field.align(egui::Align2::LEFT_CENTER))).labelled_by(label.id);
+                    let saved = self.own.get("extra").unwrap_or_default();
+                    if look::button(ui, self.extra.trim() != saved, t("Save")).clicked() {
+                        let typed = self.extra.trim().to_owned();
+                        self.set("extra", &typed);
+                    }
+                });
+                let used: Vec<String> = settings::extra(&self.own.text).map(|(n, v)| format!("{n}={v}")).collect();
+                let used = if used.is_empty() { t("none") } else { used.join(" ") };
+                row(ui, soft(t("In use")), |ui| {
+                    ui.label(mono(used));
+                });
             });
         });
     }
@@ -1047,7 +1086,7 @@ impl App {
 
     /// A setting that the menu in the game (F10) has too, in larp's settings.ini.
     fn shared_row(&mut self, ui: &mut Ui, name: &str, key: &str, all: &[(&'static str, &str)]) {
-        let usual = settings::shared_default(key).unwrap_or_default();
+        let usual = settings::usual(key, settings::profile(&self.own.text, &self.pc)).unwrap_or_default();
         let now = self.larp.get(key).unwrap_or(usual).to_owned();
         if let Some(v) = setting(ui, name, &now, true, all) {
             self.change_larp(|text| settings::ini_with(text, key, v));
@@ -1070,13 +1109,22 @@ impl App {
         self.refresh();
         self.before_reset = Some((self.own.text.clone(), self.larp.text.clone()));
         let mut own = self.own.text.clone();
-        for (key, usual) in
-            [("full_screen", "0"), ("console", "series-s"), ("keyboard_mouse", "1"), ("fsr_version", "3")]
-        {
+        let usual = [
+            ("full_screen", "0"),
+            ("console", "series-s"),
+            ("keyboard_mouse", "1"),
+            ("fsr_version", "3"),
+            ("profile", "auto"),
+            ("ray_tracing", "on"),
+            ("extra", ""),
+        ];
+        for (key, usual) in usual {
             own = settings::with(&own, key, usual);
         }
-        let larp = settings::with_shared(&self.larp.text, true, settings::console(&own));
+        let profile = settings::profile(&own, &self.pc);
+        let larp = settings::with_shared(&self.larp.text, true, settings::console(&own), profile);
         self.write_both(&own, &larp);
+        self.extra.clear();
     }
 
     fn undo_reset(&mut self) {
@@ -1084,6 +1132,7 @@ impl App {
         if let Some((own, larp)) = self.before_reset.take() {
             let own = undone(&own, &self.own.text);
             self.write_both(&own, &larp);
+            self.extra = settings::get(&own, "extra").unwrap_or_default().to_owned();
         }
     }
 

@@ -115,7 +115,7 @@ impl Pc {
             format!("{}, {}", self.card, size(self.card_bytes)),
             or(vram, State::Doubt),
             match (vram, self.measured()) {
-                (false, _) => t("8 GB or more is what it was made for."),
+                (false, _) => t("8 GB or more is what it was made for. With less, it starts with the Minimum or Low profile, which nobody has tested yet."),
                 (true, true) => t("This is the card it was tested on. Every number here comes from it."),
                 (true, false) => t("Nobody tested this card yet. It starts with the safe settings."),
             },
@@ -132,7 +132,7 @@ impl Pc {
             l("Memory"),
             size(self.ram),
             or(ram, State::Doubt),
-            unless(ram, t("16 GB is the least it was tested with.")),
+            unless(ram, t("16 GB is the least it was tested with. With 8 GB it starts with the Minimum profile, and the page file must hold 32 GB or more.")),
         ));
         // Windows counts a few MB less than was set. With 32 GB of memory the page file matters less.
         let page_file = gb(self.page_file) >= PAGE_FILE_GB - 0.1 || gb(self.ram) >= 31.0;

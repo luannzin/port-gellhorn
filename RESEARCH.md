@@ -2350,3 +2350,24 @@ unmaps after the copy queue's writes, #2389 barrier scopes, #1774 the readback s
 DirectStorage request whose file bytes do not decode is read once more, and the log names the file. Left out: #1230
 and #1557 (with them City1 lost the device at world entry twice, 221442 and 221829), #1448 (it rewrites the retirement
 our `retire_release_at` uses), and de9b7f49 (its base is missing).
+
+### Ray tracing off, and F11 (2026-12-08; release 0.6.0)
+
+The launcher was to get a ray tracing switch, for 4 GB cards above all. Three ways to turn it off, on 0.5.0's engine,
+muted and on the second screen:
+
+| Way | What it gave |
+|---|---|
+| larp's own off, `LARP_RAY_TRACING=off`: the title's structure calls build nothing and every dispatch that traces is dropped | The light is wrong. In the house (065323, against 040102) the rooms are blown out and pink; in the city (064910, against 040419) the sky is dark with a purple cast and the whites are blown. What the tracing programs write is left as it was. The card's own memory 5,889 MB in the city against 6,339 with it on (071523), the memory shared with the card 790 MB against 901. City1 24.8 fps, House1 25.8 with 44 frames over 100 ms: no frame gained, as the frame here is the processor's |
+| every program traces our empty top level and nothing is built (rays hit nothing) | City1 lost the device (`DXGI_ERROR_DEVICE_HUNG`) about 4 s into the world, after the 60 held frames (070228), as House1 had without a hold in the arms above. Not taken further |
+| the title's own settings: ray-traced sun, local and distant-light shadows, moving shadows, global illumination and `bvh_quality` at their lowest (070657) | On Series S all but two are at their lowest already. City1 24.9 fps, the card at 6,484 MB: nothing to measure |
+
+VIctory-LITE turns rays off in its own engine by answering every ray as a miss and lighting the scene with a made-up
+stand-in for the indirect light (its `ambient.rs`), much larger work than a switch. So 0.6.0 keeps ray tracing on in
+every profile. The launcher's Off sets larp's own off, and says what the picture looks like: it is for a card lost at
+world entry, or one that runs out of memory, where half a gigabyte counts.
+
+F11 in the game (ours, `settings.rs`): City1 (071854) with the hook that pressed it twice, 20 s apart. FSR frame
+generation went on at 2x, 48.5 to 49.0 pictures a second shown with 21.1 ms between them in the middle, and off again.
+Launched by `run-larp.ps1`, which sets `LARP_FRAME_GENERATION=0`, F11 says that the variable fixes it and changes
+nothing; the launcher never sets that variable.

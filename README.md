@@ -17,7 +17,7 @@ frames a second. Release 0.2.0 renders about **27 frames a second** in the first
 [larp](https://github.com/gamingwithhomie/larp), and 0.5.0 renders **about 25 frames a second** in the same city spot standing still and
 about 26 inside a house, with interiors lit by real ray tracing and no pipeline made while playing, and on AMD cards
 it holds the first traced frames back so the device is not lost as the world first shows. FSR frame generation shows about double
-that, with the HUD kept out of the made frames. This repository is what got it there: one patch on top of a pinned
+that, with the HUD kept out of the made frames, and from 0.6.0 F11 turns it on and off in the game. This repository is what got it there: one patch on top of a pinned
 larp commit (a ReVIctory commit up to 0.2.0), a launcher with this PC's settings, and every run's numbers, the ones
 that failed too.
 
@@ -85,7 +85,7 @@ On this PC, with larp:
 
 ## Status
 
-Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.5.0 on
+Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.6.0 on
 larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engine (ReVIctory 0.5.0) and say so:
 
 | Part | Status | How far |
@@ -94,9 +94,11 @@ larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engin
 | The open world, standing still | Works | 25.5 frames a second rendered (39.2 ms in the middle) in releases 0.4.0 and 0.5.0, 1 frame over 100 ms in 15 minutes on 0.4.0 |
 | Entering the world on AMD cards | Fixed in 0.5.0 | A save inside a house passed 8 boots of 8 with the first traced frames held back. Up to 0.3.2 the device was lost (0x887A0006) in about 3 boots of 4; 0.3.3 to 0.4.1 still lost it now and then |
 | Indirect light | Works | larp traces real rays: interiors lit right. A house's interior about 26 frames a second |
-| FSR frame generation | Works | About double shown, the HUD kept out of the made frames |
+| FSR frame generation | Works | About double shown, the HUD kept out of the made frames. F11 turns it on and off in the game (0.6.0) |
+| Ray tracing off | Wrong light | larp's own off frees about 450 MB of the card, but rooms come out blown out and pink and the city's sky dark purple. Every profile keeps it on |
+| Profiles for 4 and 6 GB cards, 8 GB of memory | Not tried | Minimum and Low lower texture detail; nobody has run them on such a PC yet |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0, and 0.4.x's cache serves 0.5.0 too (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
-| Launcher, English and Portuguese | [Version 0.5.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 45 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
+| Launcher, English and Portuguese | [Version 0.6.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 46 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
 | 30 frames a second rendered | Open | The game's own job graph at this Xeon's speed per core holds the frame at about 40 ms ([RESEARCH.md](RESEARCH.md), section 13) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
@@ -180,6 +182,20 @@ A DirectStorage read whose bytes do not decode, as one player's RX 6600 XT saw, 
 names the file. None of it touches the shader translator, so **the shader cache of 0.4.x is kept**: no new first
 start. Inside the house: 26.0 to 26.7 frames a second (37.4 to 38.5 ms).
 
+**Release 0.6.0** is about settings. In the game, **F11** turns frame generation on and off, with a line at the top of
+the picture saying what it did. The launcher's Video page has a **profile** for each kind of PC, picked by the card's
+memory and the PC's: Minimum for 4 GB cards or 8 GB of memory, Low for 6 GB cards, the RX 7600 as measured here,
+Standard for 8 GB cards and High for 12 GB and more. A profile sets the picture's size and the texture detail, which
+F10 changes while playing; the lines of the preset measured on the RX 7600 alone come only with its profile. A **By
+hand** box takes larp's own variables, which win over the preset: Windows' own variables never reached the game, as
+the launcher hands larp only Windows' basics, so the advice in 0.5.0's notes to set one did nothing. And a **Ray
+tracing** switch, which turned out to be no lower setting: larp's own off leaves the light the game traces unwritten,
+so rooms come out blown out and pink and the city's sky dark purple, though the card keeps about 450 MB more free; an
+empty scene to trace lost the device at world entry, and the game's own ray tracing settings are at their lowest on
+Series S already ([RESEARCH.md](RESEARCH.md), section 13). So every profile keeps ray tracing on, and the switch is
+there for a card that is lost as the world shows or runs out of memory. Minimum and Low have not been tried on such a
+PC. The shader translator is the same, so **the shader cache of 0.4.x and 0.5.0 is kept**.
+
 ## Launcher
 
 One program, `port-gellhorn.exe`, that gets the PC ready, keeps settings and saves, and starts the game.
@@ -190,7 +206,7 @@ It is in English and Portuguese, and works with the keyboard alone.
 | ![Page "Your PC": Windows, card, driver, processor, memory, page file and disk, each with a check mark](launcher/pictures/your-pc.png) | ![Page "Play": ready to play, with the shaders up to date and the warm-up at 83,579 of 83,602](launcher/pictures/play.png) |
 | **The first time**: four steps, from a look at the PC to the first play. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. |
 | ![Page "Video": screen, console, upscaler, FSR version, frame generation and frame limit](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
-| **Video**: screen, upscaler, frame generation, frame limit. Those with F10 also change while you play, in larp's menu. | **Controls**: keyboard and mouse, and what every key does. |
+| **Video**: a profile for your PC, texture detail, ray tracing, screen, upscaler, frame generation (F11 in the game), frame limit, and larp's own variables by hand. Those with F10 also change while you play, in larp's menu. | **Controls**: keyboard and mouse, and what every key does. |
 | ![Page "Saves": a list of backups with restore, save as zip and delete](launcher/pictures/saves.png) | **Saves**: a backup before and after each play, named ones, restore with undo, zips in and out.<br><br>**Logs**: one button makes a report with names and folders taken out. It goes nowhere unless you send it.<br><br>**Updates**: the launcher's version, the engine's, the way back to the engine before, and where the shader cache lives (another disk, or a cache another install made). |
 
 It never gets game files for you, sends nothing, changes no Windows setting and loads no unsigned DLLs.
@@ -687,6 +703,15 @@ Each of these got a run of its own. The numbers are in [RESEARCH.md](RESEARCH.md
 
 ## Frame generation
 
+From release 0.6.0, **F11** in the game turns larp's frame generation on and off: on at the setting it had last (2x
+the first time), off again, saved as F10 saves it, with a line at the top of the picture for two seconds. It needs an
+upscaler, as larp's frame generation does; with the upscaler off, F11 says so and changes nothing, and so it does
+when the variable `LARP_FRAME_GENERATION` fixes it (the launcher never sets it). F10's Picture page still has every
+frame generation setting, and the launcher's Video page sets it for the next start. In the city F11 took FSR frame
+generation to 48.5 to 49.0 pictures a second shown, from about 25.
+
+What follows is from the ReVIctory engine, up to release 0.2.0.
+
 ReVIctory's own FSR frame generation now runs with the Series S profile too (ReVIctory does it itself since 0.4.0;
 before that its PR #11 was applied here), with the HUD kept out of the made frames: `-Fsr4K quality -FrameGen`. In run
 play-20261202-003320 the game rendered 15 to 20 frames a second through the prologue's cutscene
@@ -703,17 +728,22 @@ compared at full size yet.
 
 ## Known problems
 
-On release 0.5.0 (larp):
+On release 0.6.0 (larp):
 
 - **About 25 frames a second rendered** standing in the city, not 30; about double shown with frame generation. On
   this PC the game's own job threads hold the frame, not the card (RESEARCH.md, section 13).
 - **The first start takes about 23 minutes** at the game's menu while larp makes every pipeline. It came again on
-  0.4.0 even with 0.3.x's cache, as the new engine's shaders were new to it and to AMD's driver; 0.5.0 keeps 0.4.x's
-  cache. Later starts take well under a minute. A cache made by another install can be chosen in the launcher.
-- **About two seconds without indirect light** as the world first shows on AMD cards, and again after a stretch with
-  no ray tracing: that is the hold that keeps the device. If the device is still lost at world entry, set the user
-  environment variable `LARP_RT_HOLD_FRAMES` to 300 (about 12 seconds), or `LARP_RAY_TRACING` to `off`, before
-  starting the launcher, and tell me in an issue.
+  0.4.0 even with 0.3.x's cache, as the new engine's shaders were new to it and to AMD's driver; 0.5.0 and 0.6.0 keep
+  0.4.x's cache. Later starts take well under a minute. A cache made by another install can be chosen in the launcher.
+- **About two seconds of wrong light** as the world first shows on AMD cards, and again after a stretch with no ray
+  tracing: the dispatches that trace are held back then, as with ray tracing off, and that keeps the device. If the
+  device is still lost at world entry, type
+  `LARP_RT_HOLD_FRAMES=300` (about 12 seconds) in the launcher's Video page, **By hand**, or turn **Ray tracing** off
+  there, and tell me in an issue. A Windows environment variable does not reach the game.
+- **Ray tracing off lights the game wrong**: rooms blown out and pink, the city's sky dark purple. It frees about
+  450 MB of the card and no frame on this PC. It is for a card lost at world entry or out of memory, not a lower setting.
+- **The Minimum and Low profiles are untried.** They lower texture detail for 4 and 6 GB cards and 8 GB of memory;
+  nobody has run them on such a PC. With 8 GB of memory the page file must hold 32 GB or more.
 - **16 GB of RAM is tight.** The game commits about 16 GB here, more while pipelines are made. Players with 16 GB
   have seen Windows' "committed" count reach 24 GB: most of that is reserved for buffers shared with the card and never
   sits in RAM, and the log of a 32 GB PC holds steady at 9 to 10 GB in use, so it is no leak. It needs room in the

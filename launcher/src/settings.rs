@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::l;
+use crate::pc::Pc;
+
 /// Where everything is, from `%LOCALAPPDATA%` (or the folder after `--home`, for tests).
 #[derive(Clone, Debug)]
 pub struct Dirs {
@@ -209,9 +212,81 @@ pub fn preset() -> Vec<Var> {
     out
 }
 
-/// The preset's lines for this card: a line marked "This card only" is left out on another.
-fn for_card(measured_card: bool) -> impl Iterator<Item = Var> {
-    preset().into_iter().filter(move |v| measured_card || !v.why.starts_with("This card only"))
+/// The preset's lines for the profile: a line marked "This card only" only with the RX 7600's.
+fn for_card(profile: &Profile) -> impl Iterator<Item = Var> {
+    let this_card = profile.this_card;
+    preset().into_iter().filter(move |v| this_card || !v.why.starts_with("This card only"))
+}
+
+/// A quality profile: the picture's size and texture detail that settings.ini starts with (F10 changes both while
+/// playing), and whether the preset's lines for the RX 7600 alone apply.
+pub struct Profile {
+    pub key: &'static str,
+    pub name: &'static str,
+    mode: &'static str,
+    texture: &'static str,
+    this_card: bool,
+}
+
+pub const PROFILES: [Profile; 5] = [
+    Profile {
+        key: "minimum",
+        name: l("Minimum: 4 GB cards, 8 GB of memory"),
+        mode: "performance",
+        texture: "2 levels down",
+        this_card: false,
+    },
+    Profile { key: "low", name: l("Low: 6 GB cards"), mode: "performance", texture: "1 level down", this_card: false },
+    Profile {
+        key: "rx7600",
+        name: l("RX 7600, as measured"),
+        mode: "performance",
+        texture: "1 level down",
+        this_card: true,
+    },
+    Profile { key: "standard", name: l("Standard: 8 GB cards"), mode: "performance", texture: "full", this_card: false },
+    Profile { key: "high", name: l("High: 12 GB cards and more"), mode: "quality", texture: "full", this_card: false },
+];
+
+/// The profile for this PC, by the card's memory and the PC's. A card whose size Windows does not say is taken for
+/// an 8 GB one.
+pub fn auto(pc: &Pc) -> &'static Profile {
+    let (card, ram) = (crate::pc::gb(pc.card_bytes), crate::pc::gb(pc.ram));
+    let known = card > 0.0;
+    // Minimum, Low, RX 7600, High, Standard.
+    &PROFILES[if ram < 11.5 || known && card < 5.5 {
+        0
+    } else if known && card < 7.5 {
+        1
+    } else if pc.measured() {
+        2
+    } else if card >= 11.5 {
+        4
+    } else {
+        3
+    }]
+}
+
+/// The profile chosen in the launcher (`profile`), or the one for this PC.
+pub fn profile(own: &str, pc: &Pc) -> &'static Profile {
+    get(own, "profile").and_then(|k| PROFILES.iter().find(|p| p.key == k)).unwrap_or_else(|| auto(pc))
+}
+
+/// Whether ray tracing runs: unless turned off (`ray_tracing=off`). Off, larp drops the programs that trace, and the
+/// light they leave unwritten shows wrong (RESEARCH.md, section 13): a way past a lost device, not a lower setting.
+pub fn ray_tracing(own: &str) -> bool {
+    get(own, "ray_tracing") != Some("off")
+}
+
+/// The player's own variables (`extra`: `NAME=value` apart by spaces), set last, so that they win over the preset.
+/// Only `LARP_` names with a value, and none of those that F10 keeps in settings.ini or that set the output's size (a
+/// known crash). The launcher's folders are set after these (`play::larp`).
+pub fn extra(own: &str) -> impl Iterator<Item = (&str, &str)> {
+    const NOT: [&str; 3] = ["LARP_RESOLUTION", "LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE"];
+    let name = |n: &str| n.starts_with("LARP_") && n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    get(own, "extra").unwrap_or_default().split_whitespace().filter_map(|w| w.split_once('=')).filter(move |(n, v)| {
+        name(n) && !v.is_empty() && !NOT.contains(n) && !SHARED.iter().any(|(shared, _)| shared == n)
+    })
 }
 
 /// What F10 saves in settings.ini, with the name of its variable. The launcher keeps these there and never as
@@ -229,26 +304,37 @@ pub fn shared_default(key: &str) -> Option<&'static str> {
     preset().into_iter().find(|v| v.name == name).map(|v| v.value)
 }
 
-/// settings.ini with the preset's value wherever nothing was chosen yet; all four for `reset`. On Series S a render
-/// scale of 1 is never left in it: that console does not boot with one (+0x2219650, larp's
-/// troubleshooting-and-crashes.md).
-pub fn with_shared(text: &str, reset: bool, console: &str) -> String {
+/// What settings.ini starts with for a key the launcher fills: the profile's picture size and texture detail, the
+/// preset's others.
+pub fn usual(key: &str, profile: &Profile) -> Option<&'static str> {
+    match key {
+        "upscaler_mode" => Some(profile.mode),
+        "texture_detail" => Some(profile.texture),
+        _ => shared_default(key),
+    }
+}
+
+/// settings.ini with the usual value wherever nothing was chosen yet; all for `reset`. On Series S a render scale of 1
+/// is never left in it: that console does not boot with one (+0x2219650, larp's troubleshooting-and-crashes.md).
+pub fn with_shared(text: &str, reset: bool, console: &str, profile: &Profile) -> String {
     let mut out = text.to_owned();
-    for (_, key) in SHARED {
+    for key in SHARED.iter().map(|(_, key)| *key).chain(["texture_detail"]) {
         if (reset || ini_get(&out, key).is_none())
-            && let Some(value) = shared_default(key)
+            && let Some(value) = usual(key, profile)
         {
             out = ini_with(&out, key, value);
         }
     }
     let whole = |m: &str| m.eq_ignore_ascii_case("native") || m.parse::<f64>().is_ok_and(|s| s >= 1.0);
-    if console == "series-s"
-        && ini_get(&out, "upscaler_mode").is_some_and(whole)
-        && let Some(level) = shared_default("upscaler_mode")
-    {
-        out = ini_with(&out, "upscaler_mode", level);
+    if console == "series-s" && ini_get(&out, "upscaler_mode").is_some_and(whole) {
+        out = ini_with(&out, "upscaler_mode", profile.mode);
     }
     out
+}
+
+/// settings.ini with a profile just chosen: FSR at its picture size, and its texture detail.
+pub fn with_profile(text: &str, profile: &Profile) -> String {
+    ini_with(&with_upscaler(text, profile.mode), "texture_detail", profile.texture)
 }
 
 /// The launcher's one Upscaler row, out of larp's two keys: `off`, or the level FSR draws at. What F10 chose beyond
@@ -268,8 +354,8 @@ pub fn with_upscaler(text: &str, choice: &str) -> String {
 }
 
 /// The `LARP_*` variables of a run: the preset and the launcher's choices.
-pub fn variables(own: &str, measured_card: bool) -> BTreeMap<String, String> {
-    let mut out: BTreeMap<String, String> = for_card(measured_card)
+pub fn variables(own: &str, profile: &Profile) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = for_card(profile)
         .filter(|v| !v.name.starts_with("--") && !SHARED.iter().any(|(name, _)| *name == v.name))
         .map(|v| (v.name.to_owned(), v.value.to_owned()))
         .collect();
@@ -294,14 +380,20 @@ pub fn variables(own: &str, measured_card: bool) -> BTreeMap<String, String> {
     if console(own) == "series-s" {
         put("LARP_RESOLUTION", "1920x1080");
     }
+    if !ray_tracing(own) {
+        put("LARP_RAY_TRACING", "off");
+    }
+    for (name, value) in extra(own) {
+        put(name, value);
+    }
     out
 }
 
 /// The arguments after `larp run <game> --execute`: the console, and the preset's budgets where larp's menu (its
 /// `menu` file) chose none, as larp itself takes a chosen one only when the command line has none.
-pub fn arguments(own: &str, menu: &str, measured_card: bool) -> Vec<String> {
+pub fn arguments(own: &str, menu: &str, profile: &Profile) -> Vec<String> {
     let mut out = vec!["--console".to_owned(), console(own).to_owned()];
-    for v in for_card(measured_card) {
+    for v in for_card(profile) {
         let Some(name) = v.name.strip_prefix("--") else { continue };
         if get(menu, &name.replace('-', "_")).is_none_or(str::is_empty) {
             out.push(format!("{}={}", v.name, v.value));
@@ -363,18 +455,24 @@ pub mod tests {
         fn read<'a>(text: &'a str, keys: [&str; 4]) -> [Option<&'a str>; 4] {
             keys.map(|k| ini_get(text, k))
         }
-        let fresh = with_shared("[picture]\ntaa = on\n", false, "series-s");
+        let fresh = with_shared("[picture]\ntaa = on\n", false, "series-s", CARD);
         let all = ["upscaler", "upscaler_mode", "frame_rate", "taa"];
         assert_eq!(read(&fresh, all), [Some("fsr"), Some("performance"), Some("30"), Some("on")]);
+        assert_eq!(ini_get(&fresh, "texture_detail"), Some("1 level down"), "the profile's");
         // Chosen: kept, and no variable that would win over it. `default` is no choice.
-        let menu = with_shared("upscaler = off\nframe_rate = 40\nframe_generation = default\n", false, "series-s");
+        let menu = with_shared("upscaler = off\nframe_rate = 40\nframe_generation = default\n", false, "series-s", CARD);
         let keys = ["upscaler", "frame_rate", "frame_generation", "upscaler_mode"];
         assert_eq!(read(&menu, keys), [Some("off"), Some("40"), Some("off"), Some("performance")]);
-        let env = variables("", true);
+        let env = variables("extra=LARP_UPSCALER=off LARP_TEXTURE_DETAIL=2\n", CARD);
         for (name, _) in SHARED {
             assert!(!env.contains_key(name), "{name}");
         }
-        assert_eq!(ini_get(&with_shared(&menu, true, "series-s"), "upscaler"), Some("fsr"));
+        assert_eq!(env["LARP_TEXTURE_DETAIL"], "2", "as typed");
+        assert_eq!(ini_get(&with_shared(&menu, true, "series-s", CARD), "upscaler"), Some("fsr"));
+        // A profile chosen sets FSR at its size and its texture detail, over what F10 chose.
+        let high = with_profile(&menu, &PROFILES[4]);
+        assert_eq!(read(&high, keys), [Some("fsr"), Some("40"), Some("off"), Some("quality")]);
+        assert_eq!(ini_get(&high, "texture_detail"), Some("full"));
         // The launcher's one Upscaler row.
         assert_eq!(upscaler(&menu), "off");
         let middle = with_upscaler(&menu, "balanced");
@@ -385,25 +483,62 @@ pub mod tests {
 
     #[test]
     fn another_pc_starts_safe() {
-        let here = variables("", true);
+        let here = variables("", CARD);
         let wanted = [("LARP_CONTROLS", "mnk"), ("LARP_KEYBOARD_DRIVING", "1"), ("LARP_NO_MODS", "1")];
         for (name, value) in wanted {
             assert_eq!(here[name], value, "{name}");
         }
         assert!(!here.contains_key("LARP_DISPLAY_MODE") && !here.contains_key("LARP_SKIP_INTRO"));
-        let there = variables("keyboard_mouse=0\nfull_screen=1\nskip_intro=1\nfsr_version=4\n", false);
+        let there = variables("keyboard_mouse=0\nfull_screen=1\nskip_intro=1\nfsr_version=4\n", OTHER);
         let chosen = [("LARP_DISPLAY_MODE", "borderless"), ("LARP_SKIP_INTRO", "1"), ("LARP_FSR_VERSION", "4")];
         for (name, value) in chosen {
             assert_eq!(there[name], value, "{name}");
         }
         assert!(!there.contains_key("LARP_CONTROLS") && !there.contains_key("LARP_KEYBOARD_DRIVING"));
         // A version larp does not know stays out, and the preset's goes.
-        assert_eq!(variables("fsr_version=5\n", false)["LARP_FSR_VERSION"], "3");
+        assert_eq!(variables("fsr_version=5\n", OTHER)["LARP_FSR_VERSION"], "3");
         // The card's budget only on the card it is for, and none where larp's menu chose one.
-        assert_eq!(arguments("", "", true), ["--console", "series-s", "--stream-budget=2500"]);
-        assert_eq!(arguments("console=series-x\n", "", false), ["--console", "series-x"]);
-        assert_eq!(arguments("", "stream_budget=3000\n", true), ["--console", "series-s"]);
-        assert_eq!(arguments("", "stream_budget=\n", true), ["--console", "series-s", "--stream-budget=2500"]);
+        assert_eq!(arguments("", "", CARD), ["--console", "series-s", "--stream-budget=2500"]);
+        assert_eq!(arguments("console=series-x\n", "", OTHER), ["--console", "series-x"]);
+        assert_eq!(arguments("", "stream_budget=3000\n", CARD), ["--console", "series-s"]);
+        assert_eq!(arguments("", "stream_budget=\n", CARD), ["--console", "series-s", "--stream-budget=2500"]);
+    }
+
+    const CARD: &Profile = &PROFILES[2];
+    const OTHER: &Profile = &PROFILES[3];
+
+    #[test]
+    fn each_pc_gets_its_profile_and_the_player_has_the_last_word() {
+        let pc = |card_gb: u64, ram_gb: u64, card: &str| Pc {
+            card: card.into(),
+            card_bytes: card_gb << 30,
+            ram: ram_gb << 30,
+            ..Pc::default()
+        };
+        let auto = |p: Pc| auto(&p).key;
+        assert_eq!(auto(pc(8, 16, "AMD Radeon RX 7600")), "rx7600");
+        assert_eq!(auto(pc(8, 8, "AMD Radeon RX 7600")), "minimum", "8 GB of memory");
+        assert_eq!(auto(pc(4, 16, "AMD Radeon RX 6500 XT")), "minimum");
+        assert_eq!(auto(pc(6, 16, "AMD Radeon RX 5600 XT")), "low");
+        assert_eq!(auto(pc(8, 16, "AMD Radeon RX 6600 XT")), "standard");
+        assert_eq!(auto(pc(0, 32, "Some card")), "standard", "a size Windows does not say");
+        assert_eq!(auto(pc(16, 32, "AMD Radeon RX 9070 XT")), "high");
+        assert_eq!(profile("profile=high\n", &pc(4, 8, "")).key, "high");
+        assert_eq!(profile("profile=auto\n", &pc(4, 8, "")).key, "minimum");
+        // Ray tracing: on with every profile, off only when turned off.
+        let min = &PROFILES[0];
+        assert!(!variables("", min).contains_key("LARP_RAY_TRACING"));
+        assert_eq!(variables("ray_tracing=off\n", CARD)["LARP_RAY_TRACING"], "off");
+        // The card's own lines only with its profile.
+        assert_eq!(variables("", CARD)["LARP_KEPT_MIPS_MB"], "512");
+        assert!(!variables("", min).contains_key("LARP_KEPT_MIPS_MB"));
+        assert_eq!(arguments("profile=rx7600\n", "", min), ["--console", "series-s"]);
+        // The player's own variables: LARP_ names with a value win; the others, and the dangerous ones, do not.
+        let own = "extra=LARP_KEPT_MIPS_MB=256 LARP_X= larp_y=1 PATH=C:\\ LARP_RESOLUTION=2560x1440 LARP_RT_HOLD_FRAMES=300\n";
+        let env = variables(own, CARD);
+        assert_eq!((env["LARP_KEPT_MIPS_MB"].as_str(), env["LARP_RT_HOLD_FRAMES"].as_str()), ("256", "300"));
+        assert_eq!(env["LARP_RESOLUTION"], "1920x1080");
+        assert!(!env.contains_key("LARP_X") && !env.contains_key("PATH") && !env.contains_key("larp_y"));
     }
 
     /// The starts known to crash (larp's troubleshooting-and-crashes.md), none of which a choice here may make, nor
@@ -416,19 +551,25 @@ pub mod tests {
         for console in ["series-s", "series-x", "something else"] {
             let own = format!("console={console}\n");
             let series_s = console != "series-x";
-            let env = variables(&own, true);
+            let own = format!("{own}extra=LARP_NATIVE_OUTPUT=2560x1440 LARP_NATIVE_SIZE=1 LARP_UPSCALER_SCALE=native\n");
+            let env = variables(&own, CARD);
             let output = env.get("LARP_RESOLUTION").map(String::as_str);
             assert_eq!(output, series_s.then_some("1920x1080"), "{console}");
-            for name in ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE"] {
+            for name in ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE", "LARP_UPSCALER_SCALE"] {
                 assert!(!env.contains_key(name), "{console}: {name}");
             }
-            assert_eq!(arguments(&own, "", true)[..2], ["--console", if series_s { "series-s" } else { "series-x" }]);
+            assert_eq!(arguments(&own, "", CARD)[..2], ["--console", if series_s { "series-s" } else { "series-x" }]);
             for menu in menus.map(|m| format!("{m}resolution = 2560x1440\n")) {
                 for choice in ["off", "performance", "balanced", "quality"] {
-                    let ini = with_shared(&with_upscaler(&menu, choice), false, super::console(&own));
-                    let mode = ini_get(&ini, "upscaler_mode").unwrap_or_default();
-                    let whole = mode == "native" || mode == "1";
-                    assert!(!(series_s && whole), "{console}, {menu:?}, {choice}: {mode}");
+                    for profile in &PROFILES {
+                        let ini = with_shared(&with_upscaler(&menu, choice), false, super::console(&own), profile);
+                        let chosen = with_shared(&with_profile(&menu, profile), false, super::console(&own), profile);
+                        for ini in [ini, chosen] {
+                            let mode = ini_get(&ini, "upscaler_mode").unwrap_or_default();
+                            let whole = mode == "native" || mode == "1";
+                            assert!(!(series_s && whole), "{console}, {menu:?}, {choice}: {mode}");
+                        }
+                    }
                 }
             }
         }
@@ -447,10 +588,11 @@ pub mod tests {
             eprintln!("skipped: no checkout of larp");
             return;
         };
-        let own = "full_screen=1\nskip_intro=1\nfsr_version=4\n";
-        let mut words: Vec<String> = variables(own, true).into_keys().map(|n| format!("\"{n}\"")).collect();
+        let own = "full_screen=1\nskip_intro=1\nfsr_version=4\nray_tracing=off\n";
+        let mut words: Vec<String> = variables(own, CARD).into_keys().map(|n| format!("\"{n}\"")).collect();
         words.extend(SHARED.iter().flat_map(|(name, key)| [format!("\"{name}\""), format!("\"{key}\"")]));
-        for argument in arguments(own, "", true) {
+        words.push("\"texture_detail\"".to_owned());
+        for argument in arguments(own, "", CARD) {
             if let Some(name) = argument.strip_prefix("--") {
                 let name = name.split('=').next().unwrap_or_default().replace('-', "_");
                 words.push(format!("{name}: Option"));

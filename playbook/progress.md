@@ -403,3 +403,12 @@ RESEARCH.md and backlog.md as well.
   owner's user folder since 0.4.0; it now uses `$HOME` (b1fad8a8).
 - Release 0.5.0 published 2026-12-08 (tag on 08c5d70, patch = gellhorn-050 b1fad8a8; built and packed in
   `C:\pg-release-050`, attestation and both signatures checked, `what_` 2 passed).
+- 0.6.0, branch `gellhorn-060` on gellhorn-050 (580a0cd5): F11 turns frame generation on and off (`settings.rs`
+  `toggle_frame_generation`, `overlay::note`), refused when `LARP_FRAME_GENERATION` is set, which `run-larp.ps1` does
+  (clear it with `-Extra 'LARP_FRAME_GENERATION='` to try F11 there). City1 071854: FSR 2x on, 49 pictures a second
+  shown, then off. Launcher: profiles (minimum, low, rx7600, standard, high; `settings::auto` by card and RAM), texture
+  detail in settings.ini (the preset's `LARP_TEXTURE_DETAIL` line gone), the ray tracing switch, and the "By hand"
+  variables (`extra`). 46 tests. Ray tracing off (RESEARCH.md, section 13): the drop mode lights wrong (065323,
+  064910), empty TLAS + no build lost City1 at world entry (070228), the title's RT keys are already low on Series S
+  (070657); so every profile keeps it on. Found: Windows variables never reach larp (`work::clean`), so 0.5.0's advice
+  to set `LARP_RT_HOLD_FRAMES` there did nothing; the "By hand" box is the way.
