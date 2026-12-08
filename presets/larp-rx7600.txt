@@ -7,9 +7,10 @@
 # "Ported" means a change of another larp fork that patches\larp-rx7600.patch brings in, off in larp unless set here;
 # its reason names whose tests it rests on. Nothing ported has been measured here yet.
 #
-# The launcher's profile (launcher\src\settings.rs, PROFILES) sets the picture's size and texture detail in
-# settings.ini when it is chosen. Ray tracing stays on with every profile; the launcher's Off sets
-# LARP_RAY_TRACING=off, whose light is wrong (RESEARCH.md, section 13).
+# The launcher's profile (launcher\src\settings.rs, PROFILES and TABLE) sets in settings.ini, when it is chosen, the
+# picture's size, texture detail and the title's world detail (lod_scale, small_cull_threshold, grass, water and the
+# like); at a start, a key with no line there gets the profile's value. Ray tracing stays on with every profile; the
+# launcher's Off sets LARP_RAY_TRACING=off, whose light is wrong (RESEARCH.md, section 13).
 #
 # presets\rx7600.txt is the same PC on ReVIctory, the engine before larp. Most of its lines have no meaning in larp.
 
@@ -78,12 +79,14 @@ LARP_KEPT_MIPS_MB=512
 
 # --- The world's detail and the pipelines ---
 
-# The title's own world detail at 0.35 and its small-object cull at 1.5: fewer objects for the title's jobs to handle
-# far away. Measured: 39.9 ms a frame in the city against 40.8 at 0.5, the same street in the pictures. The title sets
-# them back during each load, so the next line holds them.
-LARP_TITLE_SETTINGS=lod_scale=0.35,small_cull_threshold=1.5
-# Ported: keeps the world detail, small-object cull and vehicle detail the last settings apply asked for, after the
-# title's own start-up resets them. After ReVIctory's detail.rs and the extreme fork.
+# Not here any more: LARP_TITLE_SETTINGS=lod_scale=0.35,small_cull_threshold=1.5, the title's world detail at 0.35
+# and its small-object cull at 1.5, fewer objects for the title's jobs far away (measured: 39.9 ms a frame in the city
+# against 40.8 at 0.5, the same street in the pictures). They are the RX 7600 profile's values in settings.ini now,
+# where F10 changes them too; the variable would win over the file and over F10 at every start.
+
+# Ported: keeps the world detail, small-object cull and vehicle detail the last settings apply asked for (settings.ini's
+# values), after the title sets them back at its start-up and during each load. After ReVIctory's detail.rs and the
+# extreme fork.
 LARP_LOD_HOLD=1
 # Up to 8 ms a frame waiting for a pipeline the city needs, so a new one does not make a hitch. larp's own option.
 LARP_PIPELINE_WAIT_MS=8
