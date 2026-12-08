@@ -393,3 +393,13 @@ RESEARCH.md and backlog.md as well.
   0.4.0 had entered House1 at 140148 with the same engine, cache and settings, so the world-entry hang is back on the
   1.2.3 base at some rate, or this PC's driver is worse after the night's first hang (not told apart: no reboot
   between). larp's RDNA 2 world-entry fix (d6fd4bfc) is already in the base.
+- 2026-12-08, the hang's cause found by arms (RESEARCH.md, the 0.5.0 subsection of section 13): it is not what the
+  first frames trace but when. Host RT off, every tracing dispatch dropped, or either half of the programs dropped:
+  3 of 3 each. Empty TLAS, no build, ports off, all buffers whole, fast bind off, one queue, UAV barriers around
+  tracing: all lost. 0.3.3 rebuilt: 2 of 3, so `LARP_WHOLE` only lowered the rate. Fix (gellhorn-050 387dc775):
+  `LARP_RT_HOLD_FRAMES`, 60 frames on AMD, re-armed after 30 frames without tracing; `LARP_RAY_TRACING=off` as the
+  way out. House1 8 of 8 with a hold (300 frames 3 of 3, 60 frames 5 of 5), 26.0 to 26.7 fps, light right after the
+  hold; City1 040419 40.1 ms with the PC in use, no device error. The patch's `gellhorn/run-larp.ps1` had held the
+  owner's user folder since 0.4.0; it now uses `$HOME` (b1fad8a8).
+- Release 0.5.0 published 2026-12-08 (tag on 08c5d70, patch = gellhorn-050 b1fad8a8; built and packed in
+  `C:\pg-release-050`, attestation and both signatures checked, `what_` 2 passed).
