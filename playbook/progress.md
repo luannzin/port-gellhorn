@@ -430,3 +430,6 @@ RESEARCH.md and backlog.md as well.
   Portuguese and `--narrow`. The Controls page names F11. Ponytail review of 0.6.1: `own.reload()` dropped, the log
   read from its end without a Vec. New play.png (cut above the list of open programs), video.png and controls.png;
   saves.png is still right. The repository description says 0.6.1/0.6.2's launcher; its 20 topics are the limit.
+- Release 0.6.2 published 2026-12-08 11:53 UTC (tag on 5d8e15b; built and packed in `C:\pg-release-062`, attestation
+  and both signatures checked, `what_` 2 passed, the published `update.txt` and `update.sig` the signed ones).
+  `C:\pg-shots` and `C:\Games\GTA VI` (an empty stand-in for the pictures) can go.
