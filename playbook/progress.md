@@ -424,3 +424,9 @@ RESEARCH.md and backlog.md as well.
   attestation and both signatures checked, `what_` 2 passed, the published `update.txt` and `update.sig` the signed
   ones). The 0.5.0 and 0.6.0 release notes now say nothing must be typed. Not tried on a real lost card: the rule was
   checked against the 42 logs, the wiring by the tests.
+- 0.6.2, launcher only, from the pictures for the README (`--shots` in a home at `C:\pg-shots`, so no owner path shows):
+  the Video page's profile row (six long choices) was wider than the window and pushed the Quality section left,
+  cutting its words, since 0.6.0. `look::choice` now stacks the choices where a line has no room; checked in English,
+  Portuguese and `--narrow`. The Controls page names F11. Ponytail review of 0.6.1: `own.reload()` dropped, the log
+  read from its end without a Vec. New play.png (cut above the list of open programs), video.png and controls.png;
+  saves.png is still right. The repository description says 0.6.1/0.6.2's launcher; its 20 topics are the limit.

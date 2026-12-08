@@ -93,14 +93,11 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     let code = child.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1) as u32;
     let after = saves::back_up(dirs, Kind::Automatic, "").err();
     let failed = before.or(after).unwrap_or_default();
-    own.reload();
     let change = change_after(code, &pc, &log, &own.text);
-    let exit = format!("0x{code:08X}");
-    let changed = change.map_or("", |(key, _)| key);
     for (key, value) in change.into_iter().chain([
-        ("last_exit", exit.as_str()),
+        ("last_exit", format!("0x{code:08X}").as_str()),
         ("last_backup", &failed),
-        ("last_change", changed),
+        ("last_change", change.map_or("", |(key, _)| key)),
         ("played", "1"),
     ]) {
         own.set(key, value).map_err(|e| e.to_string())?;
@@ -122,9 +119,9 @@ fn change_after(code: u32, pc: &Pc, log: &Path, own: &str) -> Option<(&'static s
 /// Whether the world had only just shown when the log ends: one of larp's last two counts of draws (a line every five
 /// seconds) is under a thousand, a menu's or a loading screen's. Every lost device of RESEARCH.md, section 13, was so.
 fn world_just_shown(log: &str) -> bool {
-    let draws: Vec<u32> =
-        log.lines().filter_map(|l| l.split_once(" draws/frame")?.0.rsplit(' ').next()?.parse().ok()).collect();
-    draws.iter().rev().take(2).any(|&n| n < 1000)
+    let draws =
+        log.lines().rev().filter_map(|l| l.split_once(" draws/frame")?.0.rsplit(' ').next()?.parse::<u32>().ok());
+    draws.take(2).any(|n| n < 1000)
 }
 
 /// What an exit code of the game means (from ReVIctory's play.ps1 and larp's troubleshooting-and-crashes.md).

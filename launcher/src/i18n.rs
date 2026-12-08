@@ -396,8 +396,8 @@ const LINES: &[(&str, &str)] = &[
         "Clique com o botão esquerdo no jogo pra olhar com o mouse. F10 ou Alt+Tab devolvem o mouse pro Windows.",
     ),
     (
-        "F10 opens the engine's menu in the game, F9 shows how fast it runs, and Alt+Enter switches to a window without borders.",
-        "F10 abre o menu do motor dentro do jogo, F9 mostra a velocidade, e Alt+Enter troca pra uma janela sem bordas.",
+        "F10 opens the engine's menu in the game, F11 turns frame generation on and off, F9 shows how fast it runs, and Alt+Enter switches to a window without borders.",
+        "F10 abre o menu do motor dentro do jogo, F11 liga e desliga a geração de quadros, F9 mostra a velocidade, e Alt+Enter troca pra uma janela sem bordas.",
     ),
     ("Gamepad", "Controle"),
     ("Keys", "Teclas"),

@@ -15,9 +15,11 @@ As cloned it can't draw on Windows 10, and the first run that did draw showed a 
 frames a second. Release 0.2.0 renders about **27 frames a second** in the first room (22 in release 0.1.1),
 24 to 28 in the city standing still and 8 to 16 in the prologue's cutscene. Release 0.3.0 moves the engine to
 [larp](https://github.com/gamingwithhomie/larp), and 0.5.0 renders **about 25 frames a second** in the same city spot standing still and
-about 26 inside a house, with interiors lit by real ray tracing and no pipeline made while playing, and on AMD cards
-it holds the first traced frames back so the device is not lost as the world first shows. FSR frame generation shows about double
-that, with the HUD kept out of the made frames, and from 0.6.0 F11 turns it on and off in the game. This repository is what got it there: one patch on top of a pinned
+about 26 inside a house, with interiors lit by real ray tracing and no pipeline made while playing. On AMD cards it
+holds the first traced frames back so the device is not lost as the world first shows, and from 0.6.1 the launcher
+answers by itself if it is lost anyway. FSR frame generation shows about double that, with the HUD kept out of the
+made frames; F11 turns it on and off in the game. The launcher picks a quality profile for the PC, down to 4 GB cards
+and 8 GB of memory. This repository is what got it there: one patch on top of a pinned
 larp commit (a ReVIctory commit up to 0.2.0), a launcher with this PC's settings, and every run's numbers, the ones
 that failed too.
 
@@ -85,7 +87,7 @@ On this PC, with larp:
 
 ## Status
 
-Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.6.1 on
+Grand Theft Auto VI's Xbox Series build (`game_scarlett_master.exe`, 1.0.2.1) on the PC below, release 0.6.2 on
 larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engine (ReVIctory 0.5.0) and say so:
 
 | Part | Status | How far |
@@ -98,7 +100,7 @@ larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engin
 | Ray tracing off | Wrong light | larp's own off frees about 450 MB of the card, but rooms come out blown out and pink and the city's sky dark purple. Every profile keeps it on; the launcher turns it off only for an AMD card lost twice as the world shows |
 | Profiles for 4 and 6 GB cards, 8 GB of memory | Not tried | Minimum and Low lower texture detail; nobody has run them on such a PC yet |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0, and 0.4.x's cache serves 0.5.0 too (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
-| Launcher, English and Portuguese | [Version 0.6.1](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 47 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
+| Launcher, English and Portuguese | [Version 0.6.2](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 47 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
 | 30 frames a second rendered | Open | The game's own job graph at this Xeon's speed per core holds the frame at about 40 ms ([RESEARCH.md](RESEARCH.md), section 13) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
@@ -203,6 +205,11 @@ if the card is lost there again, it turns ray tracing off. The Play page says wh
 turns ray tracing back on. A card lost after a while in the world changes nothing, nor does one of another maker's.
 Only the launcher changed: the engine is the same, and so is **the shader cache of 0.4.x to 0.6.0**.
 
+**Release 0.6.2** fixes the launcher's Video page. Its six profile choices stood in one line too wide for the window,
+which pushed the whole Quality section out to the left and cut its words off. They now stand one under the other where
+a line has no room for them, in both languages and in the smallest window. The Controls page names F11 too. Launcher
+only again: the same engine, and the same shader cache.
+
 ## Launcher
 
 One program, `port-gellhorn.exe`, that gets the PC ready, keeps settings and saves, and starts the game.
@@ -210,10 +217,10 @@ It is in English and Portuguese, and works with the keyboard alone.
 
 | | |
 |---|---|
-| ![Page "Your PC": Windows, card, driver, processor, memory, page file and disk, each with a check mark](launcher/pictures/your-pc.png) | ![Page "Play": ready to play, with the shaders up to date and the warm-up at 83,579 of 83,602](launcher/pictures/play.png) |
-| **The first time**: four steps, from a look at the PC to the first play. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. |
-| ![Page "Video": screen, console, upscaler, FSR version, frame generation and frame limit](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
-| **Video**: a profile for your PC, texture detail, ray tracing, screen, upscaler, frame generation (F11 in the game), frame limit, and larp's own variables by hand. Those with F10 also change while you play, in larp's menu. | **Controls**: keyboard and mouse, and what every key does. |
+| ![Page "Your PC": Windows, card, driver, processor, memory, page file and disk, each with a check mark](launcher/pictures/your-pc.png) | ![Page "Play": ready to play, the intro movie shown or skipped, the picture in words and this PC's settings](launcher/pictures/play.png) |
+| **The first time**: four steps, from a look at the PC to the first play. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. After a run that ended badly it says what happened, and what the launcher changed by itself for the next start. |
+| ![Page "Video": a quality profile for each kind of PC, texture detail, ray tracing, screen and console](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
+| **Video**: a profile for your PC, texture detail, ray tracing, screen, upscaler, frame generation (F11 in the game), frame limit, and, for those who know larp, its own variables by hand. Those with F10 also change while you play, in larp's menu. | **Controls**: keyboard and mouse, and what every key does. |
 | ![Page "Saves": a list of backups with restore, save as zip and delete](launcher/pictures/saves.png) | **Saves**: a backup before and after each play, named ones, restore with undo, zips in and out.<br><br>**Logs**: one button makes a report with names and folders taken out. It goes nowhere unless you send it.<br><br>**Updates**: the launcher's version, the engine's, the way back to the engine before, and where the shader cache lives (another disk, or a cache another install made). |
 
 It never gets game files for you, sends nothing, changes no Windows setting and loads no unsigned DLLs.
@@ -223,7 +230,8 @@ The drawings are made by the program itself, nothing in them is Rockstar's.
 **Download: [port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest)**, one file, nothing to
 install. It fetches the ready-made engine from the same release and offers newer launchers when there are some, each
 checked against my signature. When an update brings a new engine, the launcher asks for it after the restart, "Get the new
-engine". It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
+engine"; from 0.4.0 on the shader cache is kept, so no long first start comes again. When the game ends badly there is
+nothing to set: the Play page says what happened and what the launcher changed by itself. It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
 and signs that it did (`gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`). The engine is built on my
 PC, and all of its source is on the release page. Windows may warn that it does not know the program, because it has no
 paid certificate.
@@ -735,12 +743,12 @@ compared at full size yet.
 
 ## Known problems
 
-On release 0.6.1 (larp):
+On release 0.6.2 (larp):
 
 - **About 25 frames a second rendered** standing in the city, not 30; about double shown with frame generation. On
   this PC the game's own job threads hold the frame, not the card (RESEARCH.md, section 13).
 - **The first start takes about 23 minutes** at the game's menu while larp makes every pipeline. It came again on
-  0.4.0 even with 0.3.x's cache, as the new engine's shaders were new to it and to AMD's driver; 0.5.0 to 0.6.1 keep
+  0.4.0 even with 0.3.x's cache, as the new engine's shaders were new to it and to AMD's driver; 0.5.0 to 0.6.2 keep
   0.4.x's cache. Later starts take well under a minute. A cache made by another install can be chosen in the launcher.
 - **About two seconds of wrong light** as the world first shows on AMD cards, and again after a stretch with no ray
   tracing: the dispatches that trace are held back then, as with ray tracing off, and that keeps the device. If the

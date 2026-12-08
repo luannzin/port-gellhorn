@@ -11,8 +11,10 @@ com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 
 bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
 motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.5.0 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
 parado, e uns 26 dentro de uma casa, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado
-durante o jogo, e em placas AMD segura os primeiros quadros com ray tracing pra placa não cair quando o mundo aparece.
-Desde a 0.6.0 o F11 liga e desliga a geração de quadros dentro do jogo.
+durante o jogo. Em placas AMD ele segura os primeiros quadros com ray tracing pra placa não cair quando o mundo
+aparece, e desde a 0.6.1 o launcher resolve sozinho se ela cair mesmo assim. O F11 liga e desliga a geração de quadros
+dentro do jogo, e o launcher escolhe um perfil de qualidade pro PC, até placas de 4 GB e 8 GB de memória. O jogador
+não precisa escrever nada.
 
 > Este repositório e suas versões não têm nenhum arquivo nem código do jogo. Você precisa da sua própria cópia, com os
 > arquivos legíveis no disco. Nada aqui descriptografa nada.
@@ -65,7 +67,7 @@ Neste PC, com o larp:
 
 ## O que funciona
 
-Medido nesse único PC, perfil do Series S, na versão 0.6.1 com o larp, até 2026-12-08. As linhas ainda não medidas
+Medido nesse único PC, perfil do Series S, na versão 0.6.2 com o larp, até 2026-12-08. As linhas ainda não medidas
 no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 
 | Parte | Como está |
@@ -194,6 +196,11 @@ ele mudou, e a página Vídeo liga o ray tracing de novo. Uma queda depois de um
 em placa de outra marca. Só o launcher mudou: o motor é o mesmo, e **o cache de shaders da 0.4.x até a 0.6.0
 continua valendo**.
 
+**Versão 0.6.2** corrige a página Vídeo do launcher. As seis escolhas de perfil ficavam numa linha larga demais pra
+janela, o que empurrava a seção Qualidade inteira pra esquerda e cortava as palavras. Agora elas ficam uma embaixo da
+outra quando não cabem numa linha, nas duas línguas e na menor janela. A página Controles fala do F11 também. De novo
+só o launcher: o mesmo motor e o mesmo cache de shaders.
+
 Se a placa ainda cair ao entrar no mundo, é só jogar de novo: o launcher cuida disso. Se chegar a desligar o ray
 tracing, me conte numa issue.
 
@@ -209,8 +216,10 @@ Os problemas conhecidos, todas as medições e o que não deu certo estão no [R
    cache de shaders em outro disco, ou já tem um feito por outra instalação? Escolha a pasta em "Cache de shaders",
    no passo 1ª vez ou em Atualizações.
 4. Já tem uma versão anterior? O launcher oferece a nova na página Atualizações. Aperta **Reiniciar pra atualizar**.
-   Depois ele pede o motor novo, **Baixar o motor novo**. O primeiro jogo depois disso é lento de novo, como da
-   primeira vez, e os seus saves do ReVIctory vêm junto como cópias.
+   Se a versão trouxer um motor novo, ele pede, **Baixar o motor novo**. Da 0.4.0 em diante o cache de shaders continua
+   valendo, então o primeiro jogo depois disso não é lento de novo. Os seus saves do ReVIctory vêm junto como cópias.
+5. Se o jogo fechar com erro, não precisa mexer em nada: a página Jogar diz o que aconteceu e o que o launcher mudou
+   sozinho pro próximo início.
 
 O launcher confere a assinatura de tudo o que baixa, não envia nada, não muda nada no Windows e não carrega DLL sem
 assinatura. O Windows pode avisar que não conhece o programa, porque ele não tem um certificado pago. Para conferir o

@@ -402,10 +402,23 @@ fn check(ui: &Ui, c: egui::Pos2) {
 
 /// A few choices side by side. Returns the one that was just picked. `name` is what a screen reader says before it.
 pub fn choice(ui: &mut Ui, name: &str, now: &str, all: &[(&'static str, String)]) -> Option<&'static str> {
+    // In the row, which draws from the right; one under the other where they do not fit in it (the profiles).
+    let wide: f32 = all.iter().map(|(_, label)| caps(ui, label, MUTED).size().x + 20.0).sum();
+    if wide <= ui.available_width() {
+        return options(ui, name, now, all.iter().rev());
+    }
+    ui.with_layout(Layout::top_down(Align::Max), |ui| options(ui, name, now, all.iter())).inner
+}
+
+fn options<'a>(
+    ui: &mut Ui,
+    name: &str,
+    now: &str,
+    all: impl Iterator<Item = &'a (&'static str, String)>,
+) -> Option<&'static str> {
     let mut picked = None;
     ui.spacing_mut().item_spacing.x = 0.0;
-    // The row draws from the right.
-    for (value, label) in all.iter().rev() {
+    for (value, label) in all {
         let on = *value == now;
         let galley = caps(ui, label, if on { CREAM } else { MUTED });
         let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 32.0), Sense::click());

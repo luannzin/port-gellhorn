@@ -1168,7 +1168,7 @@ impl App {
             ui.label(muted(t(
                 "Left-click in the game to look with the mouse. F10 or Alt+Tab give it back to Windows.",
             )));
-            ui.label(muted(t("F10 opens the engine's menu in the game, F9 shows how fast it runs, and Alt+Enter switches to a window without borders.")));
+            ui.label(muted(t("F10 opens the engine's menu in the game, F11 turns frame generation on and off, F9 shows how fast it runs, and Alt+Enter switches to a window without borders.")));
         });
         section(ui, &t("Keys"), |ui| {
             let width = (ui.available_width() - 2.0 * 16.0) / 3.0;
