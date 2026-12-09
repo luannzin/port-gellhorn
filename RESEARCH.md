@@ -3536,3 +3536,58 @@ to less than half. No error line in any run. Kept.
 Memory, sampled in that run: larp's private bytes 9.8 GB just after the world showed, 14.8 GB at the end of five
 minutes in City1 (working set 6.4 then 8.9 GB); the PC (16 GB) had 5.4 GB free at the start. Players with 16 GB and a
 small page file run out of memory; next, where the 14.8 GB are.
+
+### Memory over fifteen minutes (prediction)
+
+Release 0.8.6 (patch fe550c6c), the title's own detail, City1, 900 s in the world, `LARP_MEMORY_REPORT=1` and
+`gellhorn\run-mem.ps1` every 3 s. Prediction: larp's private bytes rise fast for the first five minutes (9.8 GB at the
+world's first frame, 14.8 at five minutes) and then level off under 17.5 GB; if they still rise by more than 1 GB in
+the last five minutes, something grows without a bound and is the first cut.
+
+Result (larp-20261209-141032, 900 s in City1 at the title's own detail): larp's private bytes 15.3 GB already at the
+menu and the load (working set 8.4 GB, pages read from disk 16,374 a second on average there), 16.4 GB 60 s into the
+world, then 17.0 GB at most to the end; working set at most 9.6 GB, the PC's free memory at least 1.4 GB, pages read
+from disk 563 a second on average in the world, 30 frames over 100 ms in fifteen minutes. Prediction right: no
+growth without bound; the size is taken at the load. By the memory map at 11 minutes: write-combined (the card's
+allocations) 7,562 MB committed, 1,585 in memory; the title's heaps 4,436 and 3,003; the process heap 3,330 and
+3,317 (the shader table's translations 854 and containers 188 of it); other private allocations of 1 MB and more
+1,400 and 1,322 (single ones of 256, 252, 128, 128, 128, 82 and 51 MB); mapped files 5,902 and 610.
+
+Next, an instrument of our own: who holds the process heap's other 2.3 GB and those big blocks. `memsites` (build
+feature of `gellhorn-pc`, `crates/gellhorn-pc/src/memsites.rs`): a global allocator that keeps the stack of every
+block of 8 KiB and more and logs once a minute the stacks holding the most bytes alive. Prediction: Rust's blocks
+alive come to 3 to 4 GB, the shader table's at the top, and among the next five a store of whole title buffers or
+pages.
+
+Result (larp-20261209-142934, 420 s, the memsites build): Rust's blocks of 8 KiB and more 1,630 MB alive, smaller
+357 MB: about 2.0 GB of the 4.7 GB the process heap and the big private blocks hold. By stack (`gellhorn-map
+--names`): the shader table's translations 842 MB (`shader_cache::decode` from `pipeline::translate`, 14,751
+blocks); the title's audio memory 251 MB in one block (`larp_hle::modules::audio::ApuAlloc`); the title's `XMemAlloc`
+82 MB; the pipelines' lists of shaders 85 MB (`pipeline::created::ListedShaders::resolve`) and compute creation 53 MB;
+the fed heap's written-back buffers 45 MB; the host view heap 25 MB; the rest under 10 MB each. Prediction wrong:
+Rust holds 2.0 GB, not 3 to 4. The other 2.7 GB are not Rust's: the card's driver and D3D12's runtime allocate from
+heaps of their own. Next, the same build also keeps the heap calls of `amdxc64.dll` and `D3D12Core.dll` (their
+import slots, in this process only). Prediction: the driver holds 2 GB or more, most of it made by pipeline creation.
+
+Result (larp-20261209-144407, 300 s, the driver's heap calls kept): `amdxc64.dll` 1,490 MB alive, Rust's 2,005 MB
+(blocks of 4 KiB and more 1,705, smaller 300); `D3D12Core.dll` imports no `HeapAlloc` by that name, so it is not
+counted. The process heap and the big private blocks hold 4,788 MB: about 1.3 GB stays unnamed (the driver's own
+`VirtualAlloc`, other modules, the instrument's 64 MB table). Prediction partly right: the driver holds 1.5 GB, not
+2, and pipeline creation made most of it. By stack (`gellhorn-map --names`):
+
+| Holder | Alive | Made by |
+|---|---|---|
+| The shader table's translations | 842 MB in 17,208 blocks | `shader_cache::decode` from `pipeline::translate` |
+| The driver, graphics pipelines | 291 + 267 + 189 MB (the last in 3,574 blocks, one per graphics pipeline kept) | `pipeline::blobs::pipeline` from `unless_on_disk`, `Pending::make` |
+| The driver, mesh and other pipelines | 62 + 46 + 40 + 25 + 17 + 15 MB | `pipeline::host::mesh_pipeline`, `pipeline::host` |
+| The driver, at device creation | 256 + 128 MB in two blocks | `host::create` |
+| The title's audio memory | 251 MB in one block | `larp_hle::modules::audio::ApuAlloc` |
+| The pipelines' lists of shaders | 96 + 75 MB | `pipeline::created::ListedShaders::resolve` |
+| The title's `XMemAlloc` | 82 MB | `larp_hle::modules::xmem` |
+| The fed heap's written-back buffers | 45 + 9 MB | `heapfeed.rs:969` |
+
+So about 2.0 GB of the RAM larp holds are the 6,256 pipelines it keeps and their translations: the driver's
+pipelines about 0.95 GB, the translations 0.84 GB, the lists 0.17 GB. The translations are needed only to make a new
+pipeline from a shader already met, and the shader cache on disk holds them: dropping the decoded bytes once their
+pipelines exist and decoding again on need gives back 0.84 GB without changing the cache. Both live in
+`crates/larp-gpu/src/pipeline/` and `shader_cache.rs`, which the plan's rule 4 keeps for phase 4.
