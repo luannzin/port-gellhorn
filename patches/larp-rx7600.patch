@@ -501,10 +501,10 @@ index 00000000..2a382c4b
 +workspace = true
 diff --git a/crates/gellhorn-pc/src/bin/gellhorn-map.rs b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
 new file mode 100644
-index 00000000..f9cbd242
+index 00000000..727c6964
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
-@@ -0,0 +1,875 @@
+@@ -0,0 +1,901 @@
 +//! `gellhorn-map <prefix> [--log <larp log>] [--target <ms>]`: reads one
 +//! boot's `<prefix>.trace.bin` and `<prefix>.samples.bin` (`gellhorn_pc`'s
 +//! trace and sampler) and prints the frame's four numbers, its critical
@@ -913,7 +913,7 @@ index 00000000..f9cbd242
 +fn main() {
 +    let args: Vec<String> = std::env::args().skip(1).collect();
 +    let Some(prefix) = args.first() else {
-+        eprintln!("gellhorn-map <prefix> [--log <larp log>] [--target <ms>] [--who <function name text>] [--at <function name text>]");
++        eprintln!("gellhorn-map <prefix> [--log <larp log>] [--target <ms>] [--who <function name text>] [--at <function name text>] [--thread <id>]");
 +        std::process::exit(2);
 +    };
 +    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -1261,6 +1261,32 @@ index 00000000..f9cbd242
 +        calls.sort_by_key(|x| std::cmp::Reverse(x.1));
 +        for (k, c) in calls.into_iter().take(20) {
 +            writeln!(r, "  {:5.1}%  {}", share(c), if k == 0 { "(itself)".into() } else { name(k) }).ok();
++        }
++    }
++    // `--thread <id>`: all of a thread's samples, by the function on top and
++    // by the functions on the stack.
++    if let Some(id) = flag("--thread").and_then(|t| t.parse::<u32>().ok()) {
++        let (mut tops, mut total): (HashMap<u64, u64>, HashMap<u64, u64>) = (HashMap::new(), HashMap::new());
++        let list = s.by_thread.get(&id).map_or(&[][..], Vec::as_slice);
++        for (_, keys) in list {
++            if let Some(&k) = keys.first() {
++                *tops.entry(k).or_default() += 1;
++            }
++            let mut seen: Vec<u64> = keys.clone();
++            seen.sort_unstable();
++            seen.dedup();
++            for k in seen {
++                *total.entry(k).or_default() += 1;
++            }
++        }
++        let n = list.len().max(1) as f64;
++        for (title, map) in [("on top", tops), ("on the stack", total)] {
++            writeln!(r, "\n== thread {id}: {} samples, by the function {title}:", list.len()).ok();
++            let mut v: Vec<_> = map.into_iter().collect();
++            v.sort_by_key(|x| std::cmp::Reverse(x.1));
++            for (k, c) in v.into_iter().take(25) {
++                writeln!(r, "  {:5.1}%  {}", 100.0 * c as f64 / n, name(k)).ok();
++            }
 +        }
 +    }
 +    // `--at <text>`: of the path's samples whose top function is named with

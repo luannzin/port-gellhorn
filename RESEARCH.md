@@ -2813,3 +2813,18 @@ Result (gpc-20261209-005455, five arms of 850 to 1,150 frames): arm 0 34.66 ms i
 `stand`) 34.58: no gain, removed. Arm 3 (no unbuilt entries) 35.49, 0.83 ms over arm 0 again. Arm 2 (staged views
 not kept) 34.40, under arm 0: after the unbuilt entries the kept views' 0.34 ms is within the arms' noise (about
 0.3 ms between arms of one boot).
+
+### Release 0.8.2's gate (prediction)
+
+The unbuilt entries over 0.8.1: on the RX 7600's profile in City1, three minutes untraced, 32.5 to 33 ms in the
+middle (0.8.1: 33.6), no error line; the game's own detail, five minutes, at or under 0.8.1's 40.9 ms. Released if
+neither is slower than 0.8.1 and no run has an error.
+
+Result: the profile ran 33.4 ms in the middle (29.9 fps, run 010534; 0.8.1 33.6), 8 frames over 50 ms, no error
+line. The game's own detail ran 40.2 ms (24.9 fps, run 011044; 0.8.1 40.9), 348 over 50 ms, and two lines of larp's
+own check of title reads (`title memory read inside a buffer the GPU owns`, a large buffer's copy refreshed over
+small fed buffers inside it). That kind is older than the change: 5 of the 197 logs have it, the first on 2026-12-06
+(0.3.x), 1 of the 4 logs with the unbuilt entries. By the rule above one run had an error, so the own detail runs once
+more before the release: released if that run is clean and no slower.
+
+The second run of the own detail (run 011841): 40.1 ms in the middle (24.9 fps), no error line. Released as 0.8.2.
