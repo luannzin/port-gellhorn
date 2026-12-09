@@ -104,7 +104,7 @@ larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engin
 | Fewer people and cars | Not possible yet | The game has no setting for it, and the function that sets it every frame is not found |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0, and 0.4.x's cache serves 0.5.0 too (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
 | Launcher, English and Portuguese | [Version 0.7.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 50 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
-| 30 frames a second rendered | Open | The game's own job graph at this Xeon's speed per core holds the frame at about 40 ms ([RESEARCH.md](RESEARCH.md), section 13) |
+| 30 frames a second rendered | Open | Measured 2026-12-08 at the game's own world detail: 51 ms a frame, of which the card's own work is 17.6 ms. The frame is the recording of the command lists on the game's twelve render threads: about 24 ms of it larp's translation of each draw and its graphics heap feed, whose one lock makes those threads take turns about 200 times a frame; the game's own code about 11.5 ms ([RESEARCH.md](RESEARCH.md), section 14) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
 | Sound | Works | 97 to 100 % of real time in the cutscene (0.2.0's engine) |

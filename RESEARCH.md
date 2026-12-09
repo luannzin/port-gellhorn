@@ -2427,3 +2427,126 @@ What players cut in RDR2 that this game has no key for: the number of people and
 `<population>` section with only its version in it; the debug tunables named "Ped Population" belong to wildlife and
 relationships; the scripts set their density every frame, so holding a value as the LOD hold does would not stick. A
 hook into the title's population update would, and nobody has found that function yet.
+
+## 14. Port Gellhorn's own PC layer: the map (2026-12-08)
+
+The aim from here: 1440p, High, ray tracing on, a base of 30 frames locked (99 % of frames within 2 ms of the target
+over ten minutes, none over 100 ms), then 40, shown as 60 with frame generation; on every PC, no crash. Our own code
+goes into a crate of the larp fork, `crates/gellhorn-pc` on the branch `gellhorn-pc`. Every change is judged by four
+numbers: the CPU path a frame, the card's work a frame, frames off the target (with the 1 % low), crashes.
+
+### Phase 0: the instruments
+
+- **Trace** (`GELLHORN_TRACE=<start s>,<seconds>`, files `GELLHORN_OUT.*`): the title's waits (`WaitForSingleObject`,
+  `WaitForSingleObjectEx`, `WaitForMultipleObjects`, `Sleep`) and signals (`ReleaseSemaphore`, `SetEvent`, larp's
+  fence events), each with its thread, times and caller; each present and each frame-clock wait; and each job of the
+  title's job system. The jobs: the worker loop (`+0x221c1f0`) calls a job through its node (`mov rcx, rbx; call
+  [rbx]` at `+0x221c297`); a call there is redirected through a stub that times it. A node: `+0` its function, `+8`
+  the predecessors not yet done, `+0xA` its successor count, `+0xB` its queue, `+0x10` its successors. larp's own
+  waits too (`WaitOnAddress` and the wakes, through larp.exe's import slots): its locks block there. Records go into
+  a ring of 64-byte slots that writers never wait on; one thread drains it.
+- **Sampler**: every thread of the process that ran (the title's and larp's), aimed at 1 kHz, with its whole stack
+  (the images' `.pdata`), as functions; larp's by name from its PDB.
+- **gellhorn-map** reads them. For each frame it walks back from the present: a stretch of running leads to the wait
+  before it, the wait to the signal that ended it on another thread, and so on to the previous present. What is left
+  is the CPU path, split into running, waking, the card, polling (`Sleep` loops), pacing (the frame clock) and waits
+  whose signal was not traced. It prints the four numbers, the threads and jobs on the path, the top 30 functions
+  sampled on it with their callers, and writes one CSV line a frame.
+
+### First boot: the prediction
+
+City1, the title's own world detail (the High profile's), FSR quality at 1920x1080, 30 frames a second, the release
+preset's engine lines; 30 s traced after the world shows. Expected from section 13 (the frame follows the world's
+detail; 43 ms at `lod_scale` 0.35, 51 ms at 1.5): a frame of 44 to 50 ms, a CPU path of 40 to 48 ms, of which the
+title's own work (running in title functions and jobs) is 60 % or more; larp, the OS waits, page faults and the
+submission together under 25 %; the card 30 to 36 ms.
+
+- Title work 60 % or more of the path: the route holds; phases 1 to 5 as planned, in the order the map's top
+  functions and jobs give.
+- larp, OS waits, faults or submission 30 % or more: the route changes; the new route goes to the owner first.
+- The card's work at or above the CPU path: the card is the limit at High; dynamic resolution and the card's side
+  come before the CPU work.
+
+### First boot (gpc-20261208-202635): larp's own waits were not in the trace
+
+The frame: 50.5 ms in the middle (19.5 fps), 99th 62.9 ms, none over 100 ms; 8,273 draws. The card: larp's count of
+the graphics queue gives 34.4 ms a frame, but 16.9 ms of that is the queue between lists, waiting for a submission
+or for the copy queue; the card's own work is **17.5 ms a frame**. The card is far from the limit at this size.
+
+The path's walk found almost no wait it could follow (0.07 ms a frame of wakes), and only 24 % of its milliseconds
+had a sample: its threads were mostly blocked in waits the trace did not see. The samples it had name them. On the
+path: larp.exe 38 % of the samples' top frames, ntdll's waits 27 %, the title 19 %, the AMD driver 9 %. 21 % of the
+path's samples are in `std::sys::sync::mutex::futex::Mutex::lock_contended`, 97 % of those under
+`larp_gpu::heapfeed::written`: the lock of the fed heap, which every title thread takes to copy each range of the
+graphics heap the title announces (`larp::heap_events::written_back` and `drawpacket_built`, larp's hooks in the
+title's draw-packet jobs). Next: larp's draw translation (`larp_gpu::list::execute_indirect` into
+`draw::State::bind` and `stage_lists`, 27 to 30 % of the samples). The jobs on the path: 17.8 ms a frame, 13.1 of them
+one job, title `+0x25d7f80` (67 runs a frame, 67.5 ms of workers' time a frame), which builds draw packets.
+
+So larp's own locks block in `WaitOnAddress`, which the title does not import. The trace now takes those too: larp's
+import slots of `WaitOnAddress`, `WakeByAddressSingle` and `WakeByAddressAll` point at ours with a trace asked for
+(`gellhorn_pc::locks`), and the sampler takes larp's threads as well as the title's.
+
+Prediction for the second boot, the same scene: the samples cover 70 % or more of the path; the fed heap's lock is
+among the path's heaviest crossings; larp's code and its waits make 30 % or more of the path. If so, the route
+changes (larp's heap feed and draw translation first) and goes to the owner. If the coverage stays low, the sampler
+cannot keep its 1 kHz, and the path is read from its stretches alone.
+
+### Second and third boots (gpc-20261208-204114, gpc-20261208-205655): the map
+
+With larp's own waits traced the walk follows them. Two boots, 30 s and 20 s traced, the same scene:
+
+| | 204114 | 205655 |
+|---|---|---|
+| Base frame, middle | 50.4 ms (19.4 fps) | 51.4 ms (19.2 fps) |
+| 99th, 1 % low | 64.5 ms, 15.5 fps | 61.3 ms, 16.3 fps |
+| Frames off a 33.3 ms target | 100 % | 100 % |
+| Over 100 ms (in the window) | 0 | 0 |
+| Draws a frame | 8,595 | 8,389 |
+| The card's own work | 17.8 ms | 17.6 ms |
+| The graphics queue idle between lists | 16.7 ms | 17.0 ms |
+| The path's crossings of the fed heap's lock, a frame | 245 | 198 |
+| Its other crossings | under 5 | under 5 |
+| Jobs of the title's job graph on the path | 7.2 ms | 6.1 ms |
+
+The path spends its whole frame running (Run 49.6 and 50.5 ms; Wake 1.8 and 1.5 ms; nothing on the card's fences,
+the frame clock or sleep loops), passed from thread to thread through the fed heap's lock about 200 times a frame.
+It runs on the title's render threads (twelve of them, 1.6 to 6 ms each a frame, which record the command lists:
+`title+0x43c4140` and `+0x43c4370` are on 64 % of the path's stacks) and on one of larp's own threads (1.9 and 2.8
+ms); the job workers of the old sampler hold under 1.1 ms each. The samples cover only 9 to 10 % of the path's
+milliseconds: the sampler stops each thread for its stack, and with larp's threads added it falls far behind 1 kHz.
+So the shares below are of a sample, not of every millisecond.
+
+The path's samples, by the module of their top frame: larp 46 and 48 %, the title 22 and 23 %, the AMD driver and
+Direct3D 14 and 17 %, ntdll 10 and 11 %. Read as milliseconds of a 51 ms frame, larp's code is about 24 ms, the
+title's about 11.5 ms and the driver's about 8. larp's part, by function on the stack:
+
+- Draw translation, 32 %: the title's `ExecuteIndirect` and draws (`larp_gpu::list::execute_indirect`) into
+  `draw::State::bind`, `stage_lists`, `list_entry_read` and the descriptor staging (`descriptor::stage::quick`,
+  `take_entry_of`).
+- The fed heap, 12 %: `heapfeed::written` from the title's announcements (`heap_events::written_back` 73 %,
+  `drawpacket_built` 17 %, `record_rebuilt` 6 %), copying each range into upload memory under the feed's one lock
+  (`Feed::queue_from`, `larp_read_in_place`).
+
+So the frame on this PC is not the title's world work, as section 2 of the plan took from the old sampler (which saw
+the job workers only). It is the recording of the command lists on the title's render threads, and in it larp's
+translation of each draw and its heap feed, whose one lock makes those threads take turns.
+
+### The route check: the route changes
+
+The plan's rule: the route changes when larp's code, the OS layer's waits or the submission take a large share of
+the path. They take about two thirds: larp about 24 ms, the driver about 8, of 51. The title's own code on the path
+is about 11.5 ms. Phases 1 to 5 as written would cut world work that is not on the path; density and world detail
+moved the frame before only through the draws they make, each draw costing larp's translation.
+
+The new route, to put to the owner before anything is built (none of it touches the shader translator, so players'
+caches stay):
+
+1. **The fed heap without one lock** for every title thread: the range's place in upload memory reserved under the
+   lock, its bytes copied with the lock let go, so twelve render threads stop taking turns. Stop line: the frame
+   3 ms shorter, or the lock's crossings of the path under 20 a frame, in one boot with the change switched live.
+2. **Draw translation cheaper**: `bind` and `stage_lists` do work per draw that repeats from draw to draw (8,400
+   draws a frame); keep what did not change, as the title's own console driver would. Stop line: 3 ms of the frame.
+3. **The card fed sooner**: 17 ms a frame the graphics queue waits between lists, for a submission or for the copy
+   queue (9 ms behind the copy queue's fence). After 1 and 2 the card's own 17.6 ms has room under a 33 ms frame.
+4. Then the plan's phases from 1 (pacing, frame generation, the picture back up), with the CPU path measured again.

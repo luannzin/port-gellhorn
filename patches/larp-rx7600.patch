@@ -1,3 +1,71 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index d4f9cd7f..5549f085 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -169,6 +169,15 @@ version = "0.1.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+ 
++[[package]]
++name = "gellhorn-pc"
++version = "0.1.0"
++dependencies = [
++ "larp-loader",
++ "tracing",
++ "windows-sys",
++]
++
+ [[package]]
+ name = "generator"
+ version = "0.8.11"
+@@ -212,6 +221,7 @@ dependencies = [
+  "anyhow",
+  "blake3",
+  "clap",
++ "gellhorn-pc",
+  "iced-x86",
+  "larp-core",
+  "larp-game",
+@@ -261,6 +271,7 @@ dependencies = [
+  "anyhow",
+  "blake3",
+  "cc",
++ "gellhorn-pc",
+  "larp-core",
+  "larp-formats",
+  "larp-pipeline",
+@@ -277,6 +288,7 @@ name = "larp-hle"
+ version = "0.1.0"
+ dependencies = [
+  "blake3",
++ "gellhorn-pc",
+  "larp-core",
+  "larp-formats",
+  "larp-game",
+diff --git a/Cargo.toml b/Cargo.toml
+index 4fe95ae1..864f83f5 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -21,6 +21,7 @@ larp-formats = { path = "crates/larp-formats" }
+ larp-pipeline = { path = "crates/larp-pipeline" }
+ larp-game = { path = "crates/larp-game" }
+ larp-tracy = { path = "crates/larp-tracy" }
++gellhorn-pc = { path = "crates/gellhorn-pc" }
+ 
+ # External crates
+ anyhow = "1.0.104"
+diff --git a/apps/larp/Cargo.toml b/apps/larp/Cargo.toml
+index 8c1c2cf2..236e2271 100644
+--- a/apps/larp/Cargo.toml
++++ b/apps/larp/Cargo.toml
+@@ -21,6 +21,7 @@ memchr.workspace = true
+ clap.workspace = true
+ walkdir.workspace = true
+ larp-tracy.workspace = true
++gellhorn-pc.workspace = true
+ tracing.workspace = true
+ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
+ 
 diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
 index ca7492a6..693ed0a4 100644
 --- a/apps/larp/src/hooks.rs
@@ -213,7 +281,7 @@ index ca7492a6..693ed0a4 100644
 +    }
  }
 diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
-index ebc492ba..e9611635 100644
+index ebc492ba..799a88dd 100644
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
 @@ -23,6 +23,7 @@ pub fn run(
@@ -264,16 +332,18 @@ index ebc492ba..e9611635 100644
      // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
      // and PC Keyboard key-cap prompts:
      //   LARP_PROMPTS=auto (default), chosen once at start:
-@@ -223,6 +231,8 @@ pub fn run(
+@@ -223,6 +231,10 @@ pub fn run(
      larp_hle::runtime::use_console_timers();
      // Every thread's stack when the title stops for good (the stall observer).
      larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
 +    // Where the busiest thread spends its time (`LARP_SAMPLE`, off unless set).
 +    larp_loader::sample_on_env();
++    // Port Gellhorn's instruments (`GELLHORN_TRACE`, off unless set): the job hook before the title runs.
++    gellhorn_pc::start(image.base(), image.info().size_of_image as usize);
      #[cfg(feature = "diagnostics")]
      diagnostics();
      // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
-@@ -230,6 +240,7 @@ pub fn run(
+@@ -230,6 +242,7 @@ pub fn run(
      bvh_builder(&image, &hash)?;
      crate::hooks::constant_uploads(&hash, image.base());
      crate::hooks::audio_mix_unlock(&hash, image.base());
@@ -281,7 +351,7 @@ index ebc492ba..e9611635 100644
      crate::hooks::capacities(&hash, image.base());
      crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
      crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
-@@ -281,11 +292,16 @@ pub fn run(
+@@ -281,11 +294,16 @@ pub fn run(
      larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
          late.load(file, show).map_err(|e| format!("{e:#}"))
      }));
@@ -299,7 +369,7 @@ index ebc492ba..e9611635 100644
      println!("title exited with {code}");
      Ok(())
  }
-@@ -790,23 +806,86 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
+@@ -790,23 +808,86 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
  /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
  /// set again every half second, as the title may clear it while it starts.
  /// Off by default: with it a real hang stays a hang instead of ending.
@@ -399,6 +469,1386 @@ index ebc492ba..e9611635 100644
 +        assert!(finished.load(Ordering::Acquire));
      }
  }
+diff --git a/crates/gellhorn-pc/Cargo.toml b/crates/gellhorn-pc/Cargo.toml
+new file mode 100644
+index 00000000..2a382c4b
+--- /dev/null
++++ b/crates/gellhorn-pc/Cargo.toml
+@@ -0,0 +1,24 @@
++[package]
++name = "gellhorn-pc"
++description = "Port Gellhorn's PC layer over larp: the instruments (trace, sampler) and, later, the world, picture and pacing scaling."
++version.workspace = true
++edition.workspace = true
++rust-version.workspace = true
++license.workspace = true
++publish.workspace = true
++
++[dependencies]
++larp-loader.workspace = true
++tracing.workspace = true
++windows-sys = { workspace = true, features = [
++    "Win32_Foundation",
++    "Win32_System_Diagnostics_Debug",
++    "Win32_System_LibraryLoader",
++    "Win32_System_Performance",
++    "Win32_System_SystemInformation",
++    "Win32_System_Threading",
++    "Win32_System_WindowsProgramming",
++] }
++
++[lints]
++workspace = true
+diff --git a/crates/gellhorn-pc/src/bin/gellhorn-map.rs b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
+new file mode 100644
+index 00000000..9d591308
+--- /dev/null
++++ b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
+@@ -0,0 +1,727 @@
++//! `gellhorn-map <prefix> [--log <larp log>] [--target <ms>]`: reads one
++//! boot's `<prefix>.trace.bin` and `<prefix>.samples.bin` (`gellhorn_pc`'s
++//! trace and sampler) and prints the frame's four numbers, its critical
++//! path on the processor and what lies on it; writes `<prefix>.frames.csv`,
++//! a line per frame.
++//!
++//! The critical path of a frame: from its present back to the present
++//! before, on the presenting thread; on any thread, back from a moment to
++//! the end of its last wait before it (the thread ran in between: `run`);
++//! then to the signal that ended that wait, on the thread that signalled it
++//! (the time between is `wake`), or, for a wait no title thread ended, on
++//! the same thread before the wait: the card's fence (`card`), a sleep loop
++//! (`poll`, by its place), a frame event of the pacing clock (`pacing`), or
++//! a wait whose signal is not in the trace (`unresolved`). A wait under
++//! 20 µs did not block and counts as running. The stretches tile the frame:
++//! their sum is the time between the presents. The CPU path is `run` plus
++//! `wake`.
++
++use std::collections::{HashMap, HashSet};
++use std::fmt::Write as _;
++
++const WAIT: u64 = 1;
++const WAIT_MANY: u64 = 2;
++const SIGNAL: u64 = 3;
++const SLEEP: u64 = 4;
++const JOB: u64 = 5;
++const PRESENT: u64 = 7;
++const FRAME_WAIT: u64 = 8;
++const END: u64 = 10;
++
++fn u32_at(b: &[u8], at: usize) -> u32 {
++    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
++}
++fn u64_at(b: &[u8], at: usize) -> u64 {
++    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++enum Block {
++    Wait(u64),
++    Sleep(u64),
++    Frame(u64),
++}
++
++#[derive(Clone, Copy)]
++struct Blocked {
++    t0: u64,
++    t1: u64,
++    what: Block,
++}
++
++struct Job {
++    t0: u64,
++    t1: u64,
++    function: u64,
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++enum Part {
++    Run,
++    Wake,
++    Card,
++    Poll,
++    Pacing,
++    Unresolved,
++}
++const PARTS: [Part; 6] = [Part::Run, Part::Wake, Part::Card, Part::Poll, Part::Pacing, Part::Unresolved];
++
++struct Stretch {
++    thread: u32,
++    a: u64,
++    b: u64,
++    part: Part,
++    /// The wait's object or place, for the blocked parts.
++    what: u64,
++}
++
++struct Trace {
++    hz: f64,
++    base: u64,
++    size: u64,
++    begin: u64,
++    end: u64,
++    unix_ns: u64,
++    unix_at: u64,
++    blocks: HashMap<u32, Vec<Blocked>>,
++    /// Per object: (time, thread, from the card).
++    signals: HashMap<u64, Vec<(u64, u32, bool)>>,
++    presents: Vec<(u64, u32, u64, u64)>,
++    jobs: HashMap<u32, Vec<Job>>,
++    lost: u64,
++    short_waits: u64,
++}
++
++fn read_trace(path: &str) -> Trace {
++    let b = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
++    assert!(&b[..4] == b"GTRC", "{path}: not a trace");
++    let h = |i: usize| u64_at(&b, 8 + 8 * i);
++    let mut t = Trace {
++        hz: h(0) as f64,
++        base: h(1),
++        size: h(2),
++        begin: h(3),
++        end: h(4),
++        unix_ns: h(5),
++        unix_at: h(6),
++        blocks: HashMap::new(),
++        signals: HashMap::new(),
++        presents: Vec::new(),
++        jobs: HashMap::new(),
++        lost: 0,
++        short_waits: 0,
++    };
++    let short = (t.hz * 20e-6) as u64;
++    let mut sleeps: HashMap<u32, Vec<Blocked>> = HashMap::new();
++    for r in b[64..].chunks_exact(56) {
++        let w: [u64; 7] = std::array::from_fn(|i| u64_at(r, 8 * i));
++        let (kind, thread) = (w[0] & 0xff, (w[0] >> 32) as u32);
++        let (t0, t1, a, _b, c, _d) = (w[1], w[2], w[3], w[4], w[5], w[6]);
++        match kind {
++            WAIT | WAIT_MANY => {
++                if t1 - t0 < short {
++                    t.short_waits += 1;
++                } else {
++                    t.blocks.entry(thread).or_default().push(Blocked { t0, t1, what: Block::Wait(a) });
++                }
++            }
++            SIGNAL => t.signals.entry(a).or_default().push((t0, thread, c == 1)),
++            SLEEP => sleeps.entry(thread).or_default().push(Blocked { t0, t1, what: Block::Sleep(w[4]) }),
++            FRAME_WAIT => t.blocks.entry(thread).or_default().push(Blocked { t0, t1, what: Block::Frame(a) }),
++            PRESENT => t.presents.push((t0, thread, a, w[4])),
++            JOB => t.jobs.entry(thread).or_default().push(Job { t0, t1, function: a }),
++            END => t.lost = a,
++            _ => {}
++        }
++    }
++    // A sleep loop is one block: sleeps of one place on one thread less than
++    // 100 µs apart.
++    let gap = (t.hz * 100e-6) as u64;
++    for (thread, mut list) in sleeps {
++        list.sort_by_key(|s| s.t0);
++        let mut merged: Vec<Blocked> = Vec::new();
++        for s in list {
++            match merged.last_mut() {
++                Some(m) if m.what == s.what && s.t0 <= m.t1 + gap => m.t1 = m.t1.max(s.t1),
++                _ => merged.push(s),
++            }
++        }
++        t.blocks.entry(thread).or_default().extend(merged);
++    }
++    for list in t.blocks.values_mut() {
++        list.sort_by_key(|b| b.t1);
++    }
++    for list in t.signals.values_mut() {
++        list.sort_by_key(|s| s.0);
++    }
++    for list in t.jobs.values_mut() {
++        list.sort_by_key(|j| j.t0);
++    }
++    t.presents.sort_by_key(|p| p.0);
++    t
++}
++
++impl Trace {
++    fn ms(&self, ticks: u64) -> f64 {
++        ticks as f64 * 1e3 / self.hz
++    }
++
++    /// The last signal of `object` in `[t0, t1]` from a thread other than
++    /// `thread`.
++    fn waker(&self, object: u64, t0: u64, t1: u64, thread: u32) -> Option<(u64, u32, bool)> {
++        let list = self.signals.get(&object)?;
++        let end = list.partition_point(|s| s.0 <= t1);
++        list[..end].iter().rev().take_while(|s| s.0 >= t0).find(|s| s.1 != thread).copied()
++    }
++
++    /// The frame's stretches, back from `t` on `thread` to `stop`.
++    fn walk(&self, mut thread: u32, mut t: u64, stop: u64) -> Vec<Stretch> {
++        let mut out = Vec::new();
++        let empty = Vec::new();
++        for _ in 0..1_000_000 {
++            if t <= stop {
++                break;
++            }
++            let blocks = self.blocks.get(&thread).unwrap_or(&empty);
++            let i = blocks.partition_point(|b| b.t1 <= t);
++            let Some(b) = i.checked_sub(1).map(|i| blocks[i]).filter(|b| b.t1 > stop) else {
++                out.push(Stretch { thread, a: stop, b: t, part: Part::Run, what: 0 });
++                break;
++            };
++            if t > b.t1 {
++                out.push(Stretch { thread, a: b.t1, b: t, part: Part::Run, what: 0 });
++            }
++            let from = b.t0.max(stop);
++            let mut blocked = |part, what| out.push(Stretch { thread, a: from, b: b.t1, part, what });
++            match b.what {
++                Block::Wait(object) => match self.waker(object, b.t0, b.t1, thread) {
++                    Some((_, _, true)) => blocked(Part::Card, object),
++                    Some((at, by, false)) => {
++                        out.push(Stretch { thread, a: at.max(stop), b: b.t1, part: Part::Wake, what: object });
++                        thread = by;
++                        t = at;
++                        continue;
++                    }
++                    None => blocked(Part::Unresolved, object),
++                },
++                Block::Sleep(place) => blocked(Part::Poll, place),
++                Block::Frame(kind) => blocked(Part::Pacing, kind),
++            }
++            t = b.t0;
++        }
++        out
++    }
++}
++
++struct Samples {
++    /// Per thread, by time: the functions on the stack, top first.
++    by_thread: HashMap<u32, Vec<(u64, Vec<u64>)>>,
++    starts: HashMap<u32, u64>,
++    names: HashMap<u64, String>,
++    /// larp.exe's base in the process (0 when no sample fell in it).
++    larp: u64,
++}
++
++fn read_samples(path: &str) -> Samples {
++    let mut s = Samples { by_thread: HashMap::new(), starts: HashMap::new(), names: HashMap::new(), larp: 0 };
++    let Ok(b) = std::fs::read(path) else {
++        eprintln!("{path}: no samples");
++        return s;
++    };
++    let mut at = 16;
++    while at + 4 <= b.len() {
++        let tag = u32_at(&b, at);
++        at += 4;
++        match tag {
++            1 => {
++                let (thread, t, n) = (u32_at(&b, at), u64_at(&b, at + 4), u32_at(&b, at + 12) as usize);
++                at += 16;
++                let keys = (0..n).map(|i| u64_at(&b, at + 8 * i)).collect();
++                at += 8 * n;
++                s.by_thread.entry(thread).or_default().push((t, keys));
++            }
++            2 => {
++                s.starts.insert(u32_at(&b, at), u64_at(&b, at + 4));
++                at += 12;
++            }
++            3 => {
++                let key = u64_at(&b, at);
++                let len = usize::from(u16::from_le_bytes([b[at + 8], b[at + 9]]));
++                s.names.insert(key, String::from_utf8_lossy(&b[at + 10..at + 10 + len]).into_owned());
++                at += 10 + len;
++            }
++            _ => break,
++        }
++    }
++    for list in s.by_thread.values_mut() {
++        list.sort_by_key(|x| x.0);
++    }
++    // larp's functions by name, and where larp.exe lay in the process.
++    for (&key, name) in &mut s.names {
++        let Some(offset) = name.strip_prefix("larp.exe+0x").and_then(|h| u64::from_str_radix(h.trim(), 16).ok()) else {
++            continue;
++        };
++        s.larp = key - offset;
++        if let Some(symbol) = larp_symbol(offset) {
++            write!(name, " {symbol}").ok();
++        }
++    }
++    s
++}
++
++/// The symbol at `offset` in the `larp.exe` beside this program (the build
++/// that ran; the sampler has no PDB beside the copy it runs), from its PDB:
++/// larp's functions and statics (a lock's name).
++fn larp_symbol(offset: u64) -> Option<String> {
++    use std::os::windows::ffi::OsStrExt;
++    use windows_sys::Win32::System::Diagnostics::Debug::{
++        SYMBOL_INFOW, SYMOPT_UNDNAME, SymFromAddrW, SymInitializeW, SymLoadModuleExW, SymSetOptions,
++    };
++    use windows_sys::Win32::System::Threading::GetCurrentProcess;
++    const BASE: u64 = 0x1_4000_0000;
++    const NAME: usize = 256;
++    static LOADED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    // SAFETY: dbghelp on this process, from the main thread only; `exe` ends in a 0.
++    let loaded = *LOADED.get_or_init(|| unsafe {
++        let Ok(exe) = std::env::current_exe() else { return false };
++        let exe: Vec<u16> = exe.with_file_name("larp.exe").as_os_str().encode_wide().chain([0]).collect();
++        SymSetOptions(SYMOPT_UNDNAME);
++        let p = GetCurrentProcess();
++        SymInitializeW(p, std::ptr::null(), 0) != 0
++            && SymLoadModuleExW(p, std::ptr::null_mut(), exe.as_ptr(), std::ptr::null(), BASE, 0, std::ptr::null(), 0) != 0
++    });
++    if !loaded || offset >= 0x1000_0000 {
++        return None;
++    }
++    let mut buffer = [0u64; (size_of::<SYMBOL_INFOW>() + NAME * 2).div_ceil(8)];
++    let info = buffer.as_mut_ptr().cast::<SYMBOL_INFOW>();
++    let mut displacement = 0u64;
++    // SAFETY: `info` is a zeroed SYMBOL_INFOW with NAME characters of room after it.
++    unsafe {
++        (*info).SizeOfStruct = size_of::<SYMBOL_INFOW>() as u32;
++        (*info).MaxNameLen = NAME as u32;
++        if SymFromAddrW(GetCurrentProcess(), BASE + offset, &mut displacement, info) == 0 || displacement > 0x1000 {
++            return None;
++        }
++        let len = ((*info).NameLen as usize).min(NAME - 1);
++        let symbol = String::from_utf16_lossy(std::slice::from_raw_parts((*info).Name.as_ptr(), len));
++        Some(if displacement == 0 { symbol } else { format!("{symbol}+{displacement:#x}") })
++    }
++}
++
++/// The card's work and the draws, from the larp log's lines in the window.
++fn card_from_log(path: &str, t: &Trace) -> Option<String> {
++    let text = std::fs::read_to_string(path).ok()?;
++    let from = t.unix_ns as i128 + ((t.begin as i128 - t.unix_at as i128) as f64 * 1e9 / t.hz) as i128;
++    let to = from + ((t.end - t.begin) as f64 * 1e9 / t.hz) as i128;
++    let (mut graphics, mut compute, mut idle, mut busy) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
++    for line in text.lines() {
++        let Some(ns) = line.get(..27).and_then(unix_of) else { continue };
++        if ns < from || ns > to {
++            continue;
++        }
++        if let Some(rest) = line.split("per frame over").nth(1).filter(|_| line.contains("the card's time by what ran")) {
++            let num = |key: &str| rest.split(key).nth(1)?.split_whitespace().next()?.parse::<f64>().ok();
++            graphics.extend(num("graphics queue "));
++            compute.extend(num("compute queue "));
++            // The queue's stretches with no list running: waiting for a submission or a copy.
++            idle.extend(num("): between lists "));
++        }
++        if let Some(rest) = line.split("the card about ").nth(1).filter(|_| line.contains(" draws/frame;")) {
++            busy.extend(rest.split('%').next().and_then(|v| v.trim().parse::<f64>().ok()));
++        }
++    }
++    let mean = |v: &Vec<f64>| if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 };
++    Some(format!(
++        "card work {:.2} ms a frame on the graphics queue ({:.2} timed, less {:.2} between lists: waiting for a submission or a copy), {:.2} on compute ({} card-time lines; LARP_CARD_TIMES), card busy {:.0} % by larp's count ({} frame lines)",
++        mean(&graphics) - mean(&idle),
++        mean(&graphics),
++        mean(&idle),
++        mean(&compute),
++        graphics.len(),
++        mean(&busy),
++        busy.len()
++    ))
++}
++
++/// `2026-12-07T02:51:44.640628Z` as Unix nanoseconds.
++fn unix_of(s: &str) -> Option<i128> {
++    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
++    let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
++    let (h, mi, sec, us) = (n(11..13)?, n(14..16)?, n(17..19)?, n(20..26)?);
++    // Days from the civil date (Howard Hinnant's algorithm).
++    let y2 = if mo <= 2 { y - 1 } else { y };
++    let era = y2.div_euclid(400);
++    let yoe = y2 - era * 400;
++    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
++    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++    let days = era * 146_097 + doe - 719_468;
++    Some(((days * 86400 + h * 3600 + mi * 60 + sec) as i128) * 1_000_000_000 + us as i128 * 1000)
++}
++
++fn percentile(sorted: &[f64], p: f64) -> f64 {
++    if sorted.is_empty() {
++        return f64::NAN;
++    }
++    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
++}
++
++fn main() {
++    let args: Vec<String> = std::env::args().skip(1).collect();
++    let Some(prefix) = args.first() else {
++        eprintln!("gellhorn-map <prefix> [--log <larp log>] [--target <ms>]");
++        std::process::exit(2);
++    };
++    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
++    let target: f64 = flag("--target").and_then(|v| v.parse().ok()).unwrap_or(1000.0 / 30.0);
++    let t = read_trace(&format!("{prefix}.trace.bin"));
++    let s = read_samples(&format!("{prefix}.samples.bin"));
++    let title = |k: u64| k >= t.base && k < t.base + t.size;
++    let name = |k: u64| -> String {
++        if title(k) {
++            format!("title+{:#x}", k - t.base)
++        } else {
++            s.names.get(&k).cloned().unwrap_or_else(|| format!("{k:#x}"))
++        }
++    };
++    let mut report = String::new();
++    let r = &mut report;
++    let window = t.ms(t.end - t.begin) / 1e3;
++    writeln!(r, "window {window:.1} s; events lost {}; waits under 20 us {}", t.lost, t.short_waits).ok();
++
++    // Frames: present to present.
++    let presents = &t.presents;
++    if presents.len() < 3 {
++        writeln!(r, "fewer than 3 presents in the window: no frames").ok();
++        print!("{report}");
++        return;
++    }
++    let workers: HashSet<u32> = t.jobs.keys().copied().collect();
++    let mut csv = String::from("frame,start_ms,present_ms,base_ms,cpu_path_ms,run_ms,wake_ms,card_ms,poll_ms,pacing_ms,unresolved_ms,draws\n");
++    let mut parts_sum: HashMap<Part, f64> = HashMap::new();
++    let mut base_ms = Vec::new();
++    let mut cpu_ms = Vec::new();
++    let mut run_by_thread: HashMap<u32, f64> = HashMap::new();
++    // Per part and object or place: ms, and times the path met it.
++    let mut blocked_by: HashMap<(Part, u64), (f64, u64)> = HashMap::new();
++    let mut path: Vec<Stretch> = Vec::new();
++    for pair in presents.windows(2) {
++        let (start, end, thread) = (pair[0].0, pair[1].0, pair[1].1);
++        let stretches = t.walk(thread, end, start);
++        let mut parts: HashMap<Part, f64> = HashMap::new();
++        for st in &stretches {
++            let ms = t.ms(st.b - st.a);
++            *parts.entry(st.part).or_default() += ms;
++            match st.part {
++                Part::Run => *run_by_thread.entry(st.thread).or_default() += ms,
++                p => {
++                    let e = blocked_by.entry((p, st.what)).or_default();
++                    e.0 += ms;
++                    e.1 += 1;
++                }
++            }
++        }
++        let p = |part| parts.get(&part).copied().unwrap_or(0.0);
++        let cpu = p(Part::Run) + p(Part::Wake);
++        let base = t.ms(end - start);
++        writeln!(
++            csv,
++            "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{}",
++            pair[1].2,
++            t.ms(start - t.begin),
++            t.ms(end - t.begin),
++            base,
++            cpu,
++            p(Part::Run),
++            p(Part::Wake),
++            p(Part::Card),
++            p(Part::Poll),
++            p(Part::Pacing),
++            p(Part::Unresolved),
++            pair[1].3
++        )
++        .ok();
++        for part in PARTS {
++            *parts_sum.entry(part).or_default() += p(part);
++        }
++        base_ms.push(base);
++        cpu_ms.push(cpu);
++        path.extend(stretches);
++    }
++    let frames = base_ms.len() as f64;
++    let mut sorted = base_ms.clone();
++    sorted.sort_by(f64::total_cmp);
++    let mut cpu_sorted = cpu_ms.clone();
++    cpu_sorted.sort_by(f64::total_cmp);
++    let off = base_ms.iter().filter(|&&m| (m - target).abs() > 2.0).count();
++    let over100 = base_ms.iter().filter(|&&m| m > 100.0).count();
++    let draws: f64 = presents[1..].iter().map(|p| p.3 as f64).sum::<f64>() / frames;
++    writeln!(r, "\n== the four numbers ({} frames)", base_ms.len()).ok();
++    writeln!(
++        r,
++        "base frame: median {:.2} ms, mean {:.2}, 99th {:.2} (1% low {:.1} fps), longest {:.1}; {:.1} fps",
++        percentile(&sorted, 0.5),
++        base_ms.iter().sum::<f64>() / frames,
++        percentile(&sorted, 0.99),
++        1000.0 / percentile(&sorted, 0.99),
++        sorted.last().unwrap(),
++        1000.0 * frames / base_ms.iter().sum::<f64>()
++    )
++    .ok();
++    writeln!(
++        r,
++        "frames off a {target:.2} ms target by more than 2 ms: {off} ({:.1} %); over 100 ms: {over100}",
++        100.0 * off as f64 / frames
++    )
++    .ok();
++    writeln!(
++        r,
++        "CPU path: median {:.2} ms, mean {:.2}, 90th {:.2}",
++        percentile(&cpu_sorted, 0.5),
++        cpu_ms.iter().sum::<f64>() / frames,
++        percentile(&cpu_sorted, 0.9)
++    )
++    .ok();
++    let parts_line: Vec<String> = PARTS
++        .iter()
++        .map(|p| format!("{p:?} {:.2}", parts_sum.get(p).copied().unwrap_or(0.0) / frames))
++        .collect();
++    writeln!(r, "the frame's parts, ms a frame: {}", parts_line.join(", ")).ok();
++    writeln!(r, "draws {draws:.0} a frame").ok();
++    if let Some(log) = flag("--log") {
++        writeln!(r, "{}", card_from_log(&log, &t).unwrap_or_else(|| format!("{log}: not read"))).ok();
++    }
++
++    // Who runs on the path.
++    writeln!(r, "\n== threads on the path, ms a frame of `run`").ok();
++    let mut threads: Vec<_> = run_by_thread.iter().collect();
++    threads.sort_by(|a, b| b.1.total_cmp(a.1));
++    for &(&thread, &ms) in threads.iter().take(16) {
++        let start = s.starts.get(&thread).map_or("?".into(), |&a| name(a));
++        let role = if workers.contains(&thread) { "job worker" } else { "" };
++        writeln!(r, "  {:6.2}  thread {thread} start {start} {role}", ms / frames).ok();
++    }
++    writeln!(
++        r,
++        "\n== where the path waits or passes between threads, by object or place: ms a frame, times a frame (the heaviest 16; Wake: to the thread that signalled)"
++    )
++    .ok();
++    let mut blocked: Vec<_> = blocked_by.iter().collect();
++    blocked.sort_by(|a, b| b.1.0.total_cmp(&a.1.0).then(b.1.1.cmp(&a.1.1)));
++    for ((part, what), (ms, n)) in blocked.into_iter().take(16) {
++        let what = if *part == Part::Poll {
++            format!("title+{what:#x}")
++        } else {
++            // A lock of larp's is a static of its own, by name.
++            let named = what.checked_sub(s.larp).filter(|_| s.larp != 0).and_then(larp_symbol);
++            named.map_or(format!("{what:#x}"), |n| format!("{what:#x} larp.exe {n}"))
++        };
++        writeln!(r, "  {:6.2}  {:6.1}  {part:?} {what}", ms / frames, *n as f64 / frames).ok();
++    }
++
++    // The path's running stretches per thread, by time, for the lookups below.
++    let mut runs: HashMap<u32, Vec<(u64, u64)>> = HashMap::new();
++    for st in path.iter().filter(|st| st.part == Part::Run) {
++        runs.entry(st.thread).or_default().push((st.a, st.b));
++    }
++    for list in runs.values_mut() {
++        list.sort();
++    }
++    let inside = |thread: u32, at: u64| {
++        runs.get(&thread).is_some_and(|list| {
++            let i = list.partition_point(|r| r.0 <= at);
++            i > 0 && at < list[i - 1].1
++        })
++    };
++
++    // Jobs on the path: their overlap with its running stretches.
++    let mut job_path: HashMap<u64, f64> = HashMap::new();
++    let mut job_all: HashMap<u64, (f64, u64)> = HashMap::new();
++    for (&thread, jobs) in &t.jobs {
++        for j in jobs {
++            let e = job_all.entry(j.function).or_default();
++            e.0 += t.ms(j.t1 - j.t0);
++            e.1 += 1;
++            if let Some(list) = runs.get(&thread) {
++                let mut i = list.partition_point(|r| r.1 <= j.t0);
++                while i < list.len() && list[i].0 < j.t1 {
++                    let (a, b) = (list[i].0.max(j.t0), list[i].1.min(j.t1));
++                    if b > a {
++                        *job_path.entry(j.function).or_default() += t.ms(b - a);
++                    }
++                    i += 1;
++                }
++            }
++        }
++    }
++    let job_total: f64 = job_all.values().map(|v| v.0).sum::<f64>() / frames;
++    let jobs_count: u64 = job_all.values().map(|v| v.1).sum();
++    writeln!(
++        r,
++        "\n== jobs: {:.0} a frame, {job_total:.2} ms of workers a frame; on the path {:.2} ms a frame. The heaviest on the path (ms a frame on it, all their ms a frame, runs a frame):",
++        jobs_count as f64 / frames,
++        job_path.values().sum::<f64>() / frames
++    )
++    .ok();
++    let mut jp: Vec<_> = job_path.iter().collect();
++    jp.sort_by(|a, b| b.1.total_cmp(a.1));
++    for (&f, &ms) in jp.into_iter().take(30) {
++        let (all, n) = job_all[&f];
++        writeln!(r, "  {:6.2}  {:6.2}  {:5.1}  {}", ms / frames, all / frames, n as f64 / frames, name(f)).ok();
++    }
++
++    // Functions on the path, from the samples that fall in its running stretches.
++    let (mut on_path, mut all_samples) = (0u64, 0u64);
++    let mut own: HashMap<u64, u64> = HashMap::new();
++    let mut total: HashMap<u64, u64> = HashMap::new();
++    let mut callers: HashMap<u64, HashMap<u64, u64>> = HashMap::new();
++    let mut module: HashMap<String, u64> = HashMap::new();
++    for (&thread, list) in &s.by_thread {
++        for (at, keys) in list {
++            all_samples += 1;
++            if !inside(thread, *at) || keys.is_empty() {
++                continue;
++            }
++            on_path += 1;
++            *own.entry(keys[0]).or_default() += 1;
++            if let Some(&up) = keys.get(1) {
++                *callers.entry(keys[0]).or_default().entry(up).or_default() += 1;
++            }
++            let mut seen = HashSet::new();
++            for &k in keys {
++                if seen.insert(k) {
++                    *total.entry(k).or_default() += 1;
++                }
++            }
++            let m = if title(keys[0]) {
++                "title".to_string()
++            } else {
++                name(keys[0]).split('+').next().unwrap_or("?").to_string()
++            };
++            *module.entry(m).or_default() += 1;
++        }
++    }
++    let n = on_path.max(1) as f64;
++    // At 1 kHz a running stretch of n ms has n samples; a thread blocked in a
++    // wait the trace does not see (larp's own, a lock) leaves none.
++    let run_ms = parts_sum.get(&Part::Run).copied().unwrap_or(0.0);
++    writeln!(
++        r,
++        "\n== samples: {all_samples} in the window, {on_path} on the path's running stretches ({:.0} % of their ms: the rest blocked in waits not traced, or not sampled)",
++        100.0 * on_path as f64 / run_ms.max(1.0)
++    )
++    .ok();
++    let mut mods: Vec<_> = module.into_iter().collect();
++    mods.sort_by_key(|m| std::cmp::Reverse(m.1));
++    let mods: Vec<String> = mods.iter().take(8).map(|(m, c)| format!("{m} {:.1}%", 100.0 * *c as f64 / n)).collect();
++    writeln!(r, "top frame's module on the path: {}", mods.join(", ")).ok();
++    writeln!(r, "\n== the path's top 30 functions, self (share of the path's samples; its callers):").ok();
++    let mut top: Vec<_> = own.iter().collect();
++    top.sort_by_key(|x| std::cmp::Reverse(*x.1));
++    for (&k, &c) in top.into_iter().take(30) {
++        let mut up: Vec<_> = callers.get(&k).map(|m| m.iter().collect()).unwrap_or_default();
++        up.sort_by_key(|x| std::cmp::Reverse(*x.1));
++        let up: Vec<String> =
++            up.iter().take(3).map(|&(&u, &uc)| format!("{} {:.0}%", name(u), 100.0 * uc as f64 / c as f64)).collect();
++        writeln!(r, "  {:5.1}%  {}  <- {}", 100.0 * c as f64 / n, name(k), up.join(", ")).ok();
++    }
++    writeln!(r, "\n== the path's top 30 functions, total (on the stack anywhere):").ok();
++    let mut top: Vec<_> = total.iter().collect();
++    top.sort_by_key(|x| std::cmp::Reverse(*x.1));
++    for (&k, &c) in top.into_iter().take(30) {
++        writeln!(r, "  {:5.1}%  {}", 100.0 * c as f64 / n, name(k)).ok();
++    }
++    print!("{report}");
++    let out = format!("{prefix}.frames.csv");
++    if let Err(e) = std::fs::write(&out, csv) {
++        eprintln!("{out}: {e}");
++    }
++    let _ = std::fs::write(format!("{prefix}.map.txt"), &report);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn trace(blocks: Vec<(u32, Blocked)>, signals: Vec<(u64, u64, u32, bool)>) -> Trace {
++        let mut t = Trace {
++            hz: 1e6,
++            base: 0,
++            size: 0,
++            begin: 0,
++            end: 0,
++            unix_ns: 0,
++            unix_at: 0,
++            blocks: HashMap::new(),
++            signals: HashMap::new(),
++            presents: Vec::new(),
++            jobs: HashMap::new(),
++            lost: 0,
++            short_waits: 0,
++        };
++        for (thread, b) in blocks {
++            t.blocks.entry(thread).or_default().push(b);
++        }
++        for (object, at, thread, card) in signals {
++            t.signals.entry(object).or_default().push((at, thread, card));
++        }
++        for l in t.blocks.values_mut() {
++            l.sort_by_key(|b| b.t1);
++        }
++        t
++    }
++
++    #[test]
++    fn walk_follows_the_waker_and_tiles_the_frame() {
++        // Thread 1 presents at 1000 after waiting on object 7 from 300 to
++        // 600; thread 2 signalled 7 at 550 after its own pacing wait 0..200.
++        let t = trace(
++            vec![
++                (1, Blocked { t0: 300, t1: 600, what: Block::Wait(7) }),
++                (2, Blocked { t0: 0, t1: 200, what: Block::Frame(0) }),
++            ],
++            vec![(7, 550, 2, false)],
++        );
++        let path = t.walk(1, 1000, 100);
++        let parts: Vec<_> = path.iter().map(|s| (s.thread, s.a, s.b, s.part)).collect();
++        assert_eq!(
++            parts,
++            vec![
++                (1, 600, 1000, Part::Run),
++                (1, 550, 600, Part::Wake),
++                (2, 200, 550, Part::Run),
++                (2, 100, 200, Part::Pacing),
++            ]
++        );
++        assert_eq!(path.iter().map(|s| s.b - s.a).sum::<u64>(), 900);
++    }
++
++    #[test]
++    fn a_card_signal_or_none_stays_on_the_thread() {
++        let t = trace(
++            vec![
++                (1, Blocked { t0: 100, t1: 300, what: Block::Wait(5) }),
++                (1, Blocked { t0: 400, t1: 500, what: Block::Wait(6) }),
++            ],
++            vec![(6, 450, 9, true)],
++        );
++        let path = t.walk(1, 600, 0);
++        let parts: Vec<_> = path.iter().map(|s| (s.a, s.b, s.part)).collect();
++        assert_eq!(
++            parts,
++            vec![
++                (500, 600, Part::Run),
++                (400, 500, Part::Card),
++                (300, 400, Part::Run),
++                (100, 300, Part::Unresolved),
++                (0, 100, Part::Run),
++            ]
++        );
++    }
++
++    #[test]
++    fn log_time() {
++        assert_eq!(unix_of("1970-01-01T00:00:01.000002Z"), Some(1_000_002_000));
++        assert_eq!(unix_of("2026-12-07T02:51:44.640628Z"), Some(1_796_611_904_640_628_000));
++    }
++}
+diff --git a/crates/gellhorn-pc/src/jobs.rs b/crates/gellhorn-pc/src/jobs.rs
+new file mode 100644
+index 00000000..0633193b
+--- /dev/null
++++ b/crates/gellhorn-pc/src/jobs.rs
+@@ -0,0 +1,66 @@
++//! The title's job workers, seen job by job for the trace
++//! ([`crate::trace`], [`Kind::Job`](crate::trace::Kind::Job)).
++//!
++//! Every job of the title runs at one place: the workers' loop (title
++//! +0x221c1f0, the function of the threads started at +0x2215ea0) pops a
++//! node from its queues (+0x4d9d9f0, its only caller) and calls the node's
++//! function with the node, `mov rcx, rbx; call [rbx]` at +0x221c297. A
++//! node: +0 the function, +8 the count of predecessors not yet done (a
++//! word), +0xA the count of its successors, +0xB its queue, +0x10 the
++//! successors. The function returns in `al` whether the job is done; done,
++//! the loop counts each successor down and queues those that reach zero,
++//! waking idle workers (+0x4da4200); not done, the node goes back on its queue.
++//!
++//! With a trace asked for, those five bytes become a call to a stub of ours
++//! that runs the job through [`run_job`]: the job's time, its function and
++//! its node.
++
++use crate::trace::{self, Kind};
++
++/// The call site's offset in the image and its bytes, the nine before it
++/// checked too (the loads of the node's +0xD and +0xB).
++const SITE: usize = 0x221c297;
++const BEFORE: [u8; 9] = [0x0f, 0xb6, 0x6b, 0x0d, 0x44, 0x0f, 0xb6, 0x6b, 0x0b];
++const CALL: [u8; 5] = [0x48, 0x89, 0xd9, 0xff, 0x13];
++
++/// Places the hook when a trace is asked for; logs and leaves the title as
++/// it is when its bytes are not the ones this was read from.
++pub fn install(base: usize) {
++    if !trace::requested() {
++        return;
++    }
++    let at = base + SITE;
++    // SAFETY: the image is mapped; 14 bytes of its code.
++    let here = unsafe { std::slice::from_raw_parts((at - BEFORE.len()) as *const u8, BEFORE.len() + CALL.len()) };
++    if here[..BEFORE.len()] != BEFORE || here[BEFORE.len()..] != CALL {
++        tracing::warn!("gellhorn: the job workers' call is not where it was read; jobs are not traced");
++        return;
++    }
++    // mov rcx, rbx; mov rax, run_job; jmp rax
++    let mut stub = vec![0x48, 0x89, 0xd9, 0x48, 0xb8];
++    stub.extend_from_slice(&(run_job as *const () as usize as u64).to_le_bytes());
++    stub.extend_from_slice(&[0xff, 0xe0]);
++    // SAFETY: whole instructions no branch enters but at the first (the
++    // loop's code read above); the stub leaves the registers as the call
++    // would; the title does not run yet.
++    match unsafe { larp_loader::call_stub(at, &CALL, &stub) } {
++        Ok(()) => tracing::info!("gellhorn: the title's jobs are traced"),
++        Err(e) => tracing::warn!("gellhorn: jobs are not traced: {e}"),
++    }
++}
++
++type JobFn = unsafe extern "system" fn(*const u8) -> u64;
++
++/// Runs one job as the workers' loop would, timed while the trace is on.
++/// The whole of `rax` goes back; the loop reads `al`.
++extern "system" fn run_job(node: *const u8) -> u64 {
++    // SAFETY: the loop passes a live node whose first qword is its function.
++    let function: JobFn = unsafe { std::mem::transmute::<usize, JobFn>(*(node as *const usize)) };
++    let t0 = trace::stamp();
++    // SAFETY: the call the loop makes.
++    let done = unsafe { function(node) };
++    if t0 != 0 {
++        trace::record(Kind::Job, t0, trace::now(), function as usize as u64, node as u64, done & 0xff, 0);
++    }
++    done
++}
+diff --git a/crates/gellhorn-pc/src/lib.rs b/crates/gellhorn-pc/src/lib.rs
+new file mode 100644
+index 00000000..fc6fb16a
+--- /dev/null
++++ b/crates/gellhorn-pc/src/lib.rs
+@@ -0,0 +1,25 @@
++//! Port Gellhorn's PC layer over larp: what a native PC version of the
++//! title would have, kept apart from larp's own code and wired in through
++//! larp's hook points.
++//!
++//! Phase 0, the instruments: a trace of the title's waits, signals, jobs,
++//! frame events and presents and of larp's own waits ([`trace`], [`jobs`],
++//! [`locks`]) and a sampler of the process's threads on the same time line
++//! ([`sampler`]), for a window set by `GELLHORN_TRACE=<start s>,<seconds>`;
++//! `gellhorn-map` reads both and gives the frame's critical path on the
++//! processor and what lies on it.
++
++pub mod jobs;
++pub mod locks;
++pub mod sampler;
++pub mod trace;
++
++/// Starts the instruments a run asks for; `base` and `size` are the title
++/// image's. Call once, before the title runs.
++pub fn start(base: usize, size: usize) {
++    trace::set_image(base, size);
++    jobs::install(base);
++    locks::install();
++    trace::start();
++    sampler::start();
++}
+diff --git a/crates/gellhorn-pc/src/locks.rs b/crates/gellhorn-pc/src/locks.rs
+new file mode 100644
+index 00000000..5b736405
+--- /dev/null
++++ b/crates/gellhorn-pc/src/locks.rs
+@@ -0,0 +1,82 @@
++//! larp's own waits, for the trace ([`crate::trace`]): its locks, condition
++//! variables and parked threads (Rust's std on Windows) all block in
++//! `WaitOnAddress` and are woken through `WakeByAddressSingle` or
++//! `WakeByAddressAll`. With a trace asked for, larp.exe's import slots of
++//! the three point at ours, which record a wait or a signal on the address
++//! as the title's waits on handles are recorded: the frame's path then
++//! follows a contended lock to the thread that let it go.
++
++use std::ffi::c_void;
++use std::sync::atomic::{AtomicUsize, Ordering};
++
++use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
++
++use crate::trace::{self, Kind};
++
++type WaitFn = unsafe extern "system" fn(*const c_void, *const c_void, usize, u32) -> i32;
++type WakeFn = unsafe extern "system" fn(*const c_void);
++
++/// The real `WaitOnAddress`, `WakeByAddressSingle`, `WakeByAddressAll`.
++static REAL: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
++
++/// Points larp.exe's import slots of the three at ours when a trace is asked for.
++pub fn install() {
++    if !trace::requested() {
++        return;
++    }
++    let names: [&[u8]; 3] = [b"WaitOnAddress\0", b"WakeByAddressSingle\0", b"WakeByAddressAll\0"];
++    let ours = [wait as *const () as usize, wake_single as *const () as usize, wake_all as *const () as usize];
++    let kernelbase: Vec<u16> = "kernelbase.dll\0".encode_utf16().collect();
++    // SAFETY: loaded system modules; larp.exe's own headers, mapped.
++    unsafe {
++        let module = GetModuleHandleW(kernelbase.as_ptr());
++        for (real, name) in REAL.iter().zip(names) {
++            // What the loader put in the slots: the export, forwarders followed.
++            real.store(GetProcAddress(module, name.as_ptr()).map_or(0, |f| f as usize), Ordering::Relaxed);
++        }
++        let exe = GetModuleHandleW(std::ptr::null()) as usize;
++        let optional = exe + *((exe + 0x3c) as *const u32) as usize + 24;
++        // PE32+: the data directories at +112; the import address table is the 13th.
++        let (rva, size) = (*((optional + 112 + 12 * 8) as *const u32), *((optional + 112 + 12 * 8 + 4) as *const u32));
++        let mut patched = 0;
++        for slot in (exe + rva as usize..exe + (rva + size) as usize).step_by(8) {
++            let value = *(slot as *const usize);
++            if let Some(i) = REAL.iter().position(|r| value != 0 && r.load(Ordering::Relaxed) == value)
++                && larp_loader::patch(slot, &value.to_le_bytes(), &ours[i].to_le_bytes()).is_ok()
++            {
++                patched += 1;
++            }
++        }
++        tracing::info!(patched, "gellhorn: larp's own waits are traced");
++    }
++}
++
++extern "system" fn wait(address: *const c_void, compare: *const c_void, size: usize, ms: u32) -> i32 {
++    // SAFETY: set before the slot pointed here.
++    let real: WaitFn = unsafe { std::mem::transmute::<usize, WaitFn>(REAL[0].load(Ordering::Relaxed)) };
++    let t0 = trace::stamp();
++    // SAFETY: the caller's arguments, passed on.
++    let result = unsafe { real(address, compare, size, ms) };
++    if trace::on() {
++        trace::record(Kind::Wait, t0, trace::now(), address as u64, u64::from(ms), result as u64, 0);
++    }
++    result
++}
++
++/// A wake, timed before the call: the waiter it wakes returns after it.
++fn wake(which: usize, address: *const c_void) {
++    let t = trace::stamp();
++    // SAFETY: set before the slot pointed here.
++    let real: WakeFn = unsafe { std::mem::transmute::<usize, WakeFn>(REAL[which].load(Ordering::Relaxed)) };
++    // SAFETY: the caller's argument, passed on.
++    unsafe { real(address) };
++    trace::record(Kind::Signal, t, t, address as u64, which as u64, 0, 0);
++}
++
++extern "system" fn wake_single(address: *const c_void) {
++    wake(1, address);
++}
++
++extern "system" fn wake_all(address: *const c_void) {
++    wake(2, address);
++}
+diff --git a/crates/gellhorn-pc/src/sampler.rs b/crates/gellhorn-pc/src/sampler.rs
+new file mode 100644
+index 00000000..86c8b55a
+--- /dev/null
++++ b/crates/gellhorn-pc/src/sampler.rs
+@@ -0,0 +1,132 @@
++//! The sampler of the process's threads, in the trace's window
++//! ([`crate::trace`]): every millisecond, each thread (the title's and
++//! larp's, but this one) that ran since its last sample (its cycle count
++//! moved) is stopped for a copy
++//! of its stack, unwound through the images' unwind tables
++//! (`larp_loader::thread_frames`), and written as the start of each
++//! function on it, top first, with the time on the trace's counter. So the
++//! samples fall on the trace's time line, and `gellhorn-map` can count only
++//! those inside the stretches that make the frame's critical path.
++//!
++//! `<GELLHORN_OUT>.samples.bin`: `b"GSMP"`, version, the counter's
++//! frequency; then records, each a u32 tag: 1 a sample (thread id u32, time
++//! u64, frames u32, the functions u64 each), 2 a thread (id u32, its start
++//! u64), 3 a name (function u64, length u16, UTF-8: `module+offset` and the
++//! symbol where there is one), the names last.
++
++use std::collections::{HashMap, HashSet};
++use std::io::Write;
++use std::time::Duration;
++
++use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
++use windows_sys::Win32::System::Threading::{
++    GetCurrentThreadId, OpenThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
++};
++use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
++
++use crate::trace;
++
++/// Starts the sampler if a trace window is set.
++pub fn start() {
++    let Some((begin, end)) = trace::window() else {
++        return;
++    };
++    let path = trace::out_path("samples.bin");
++    std::thread::Builder::new()
++        .name("gellhorn sampler".into())
++        .spawn(move || {
++            if let Err(e) = sample(&path, begin, end) {
++                tracing::warn!("gellhorn: the samples could not be written: {e}");
++            }
++        })
++        .ok();
++}
++
++struct Watched {
++    handle: HANDLE,
++    cycles: u64,
++}
++
++fn sample(path: &std::path::Path, begin: u64, end: u64) -> std::io::Result<()> {
++    let hz = trace::frequency();
++    let tick = hz / 1000;
++    while trace::now() < begin {
++        std::thread::sleep(Duration::from_millis(5));
++    }
++    let mut out = std::io::BufWriter::with_capacity(4 << 20, std::fs::File::create(path)?);
++    out.write_all(b"GSMP")?;
++    out.write_all(&1u32.to_le_bytes())?;
++    out.write_all(&hz.to_le_bytes())?;
++    let mut watched: HashMap<u32, Watched> = HashMap::new();
++    // SAFETY: no state.
++    let others: HashSet<u32> = HashSet::from([unsafe { GetCurrentThreadId() }]);
++    let mut names: HashSet<u64> = HashSet::new();
++    let (mut next, mut refresh, mut samples) = (trace::now(), 0u64, 0u64);
++    while trace::now() < end {
++        if trace::now() >= refresh {
++            refresh = trace::now() + hz / 4;
++            for id in larp_loader::thread_ids() {
++                if watched.contains_key(&id) || others.contains(&id) {
++                    continue;
++                }
++                // SAFETY: a thread of this process, kept open while watched.
++                let handle =
++                    unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, id) };
++                if handle.is_null() {
++                    continue;
++                }
++                let start = larp_loader::thread_start(handle) as u64;
++                names.insert(start);
++                out.write_all(&2u32.to_le_bytes())?;
++                out.write_all(&id.to_le_bytes())?;
++                out.write_all(&start.to_le_bytes())?;
++                watched.insert(id, Watched { handle, cycles: 0 });
++            }
++        }
++        next += tick;
++        let now = trace::now();
++        if next > now {
++            std::thread::sleep(Duration::from_micros((next - now) * 1_000_000 / hz));
++        } else {
++            next = now; // behind: no catching up
++        }
++        for (&id, w) in &mut watched {
++            let mut cycles = 0u64;
++            // SAFETY: an open handle with query rights.
++            unsafe { QueryThreadCycleTime(w.handle, &mut cycles) };
++            if cycles == w.cycles {
++                continue;
++            }
++            w.cycles = cycles;
++            let t = trace::now();
++            let frames = larp_loader::thread_frames(w.handle);
++            if frames.is_empty() {
++                continue;
++            }
++            out.write_all(&1u32.to_le_bytes())?;
++            out.write_all(&id.to_le_bytes())?;
++            out.write_all(&t.to_le_bytes())?;
++            out.write_all(&(frames.len() as u32).to_le_bytes())?;
++            for pc in frames {
++                let key = larp_loader::function_of(pc).0;
++                names.insert(key);
++                out.write_all(&key.to_le_bytes())?;
++            }
++            samples += 1;
++        }
++    }
++    for (_, w) in watched {
++        // SAFETY: opened above.
++        unsafe { CloseHandle(w.handle) };
++    }
++    for key in names {
++        let name = format!("{}{}", larp_loader::locate(key as usize), larp_loader::symbol(key));
++        out.write_all(&3u32.to_le_bytes())?;
++        out.write_all(&key.to_le_bytes())?;
++        out.write_all(&(name.len() as u16).to_le_bytes())?;
++        out.write_all(name.as_bytes())?;
++    }
++    out.flush()?;
++    tracing::info!(samples, "gellhorn: samples written");
++    Ok(())
++}
+diff --git a/crates/gellhorn-pc/src/trace.rs b/crates/gellhorn-pc/src/trace.rs
+new file mode 100644
+index 00000000..70383018
+--- /dev/null
++++ b/crates/gellhorn-pc/src/trace.rs
+@@ -0,0 +1,282 @@
++//! The trace of the title's frame (`GELLHORN_TRACE=<start s>,<seconds>`):
++//! every wait, signal, sleep and job of the title's threads, and every
++//! frame event and present, timed with the performance counter, for the
++//! seconds of a window after the process started. Off unless set; off, each
++//! instrumented call pays one relaxed load.
++//!
++//! The title's threads write into one ring of 64-byte slots without a lock
++//! and without allocating ([`record`]); a thread of ours drains the ring to
++//! `<GELLHORN_OUT>.trace.bin` every 20 ms. A writer never waits: when the
++//! drain falls a whole ring behind, the oldest events are lost and counted.
++//!
++//! The file: a header (`b"GTRC"`, version, the counter's frequency, the
++//! title image's base and size, the window's start and end on the counter,
++//! the wall clock in Unix nanoseconds and the counter read with it), then
++//! records of seven u64: `kind | thread << 32`, `t0`, `t1`, `a`, `b`, `c`,
++//! `d`, as [`Kind`] says. The last record is [`Kind::End`].
++//! `gellhorn-map` reads it.
++
++use std::io::Write;
++use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering, fence};
++use std::time::Duration;
++
++use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
++use windows_sys::Win32::System::Threading::GetCurrentThreadId;
++
++/// What a record is, and what its fields hold (`t0`, `t1`, `a`, `b`, `c`, `d`).
++#[repr(u8)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Kind {
++    /// A wait on one object: entry, return, the handle, the time-out in ms,
++    /// the result, the caller's address.
++    Wait = 1,
++    /// A wait on several: entry, return, the handle that ended it (the
++    /// first when none did), the time-out, `result | count << 32 | all << 48`, 0.
++    WaitMany = 2,
++    /// `ReleaseSemaphore` or `SetEvent`: the call's entry twice, the
++    /// handle, the count (0 for an event), 1 when larp sets the event for a
++    /// fence the card reached (else 0), the caller's address.
++    Signal = 3,
++    /// `Sleep`: entry, return, the ms, the place (offset in the image), 0, 0.
++    Sleep = 4,
++    /// One job run by a worker: start, end, the job's function, its node,
++    /// its result (`al`: done), 0.
++    Job = 5,
++    /// The title's present (the D3D12.X call's entry): the time twice,
++    /// the frame number, the draws since the present before, 0, 0.
++    Present = 7,
++    /// A wait for a frame event of larp's clock: entry, return, the kind
++    /// (0 origin, 1 vblank, 2 flip), the time-out in ms, the frame, 0.
++    FrameWait = 8,
++    /// The last record: the drain's end twice, events lost, events written, 0, 0.
++    End = 10,
++}
++
++const SLOTS: usize = 1 << 19;
++const MASK: u64 = SLOTS as u64 - 1;
++
++/// A slot: its sequence (`2 * index + 1` while written, `+ 2` once
++/// written) and the record.
++#[repr(C, align(64))]
++struct Slot {
++    seq: AtomicU64,
++    words: [AtomicU64; 7],
++}
++
++static RING: AtomicPtr<Slot> = AtomicPtr::new(std::ptr::null_mut());
++static HEAD: AtomicU64 = AtomicU64::new(0);
++static ON: AtomicBool = AtomicBool::new(false);
++static IMAGE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++/// The window on the counter, once [`start`] has read it (0 until then).
++static WINDOW: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++
++/// Whether events are recorded now.
++#[inline(always)]
++pub fn on() -> bool {
++    ON.load(Ordering::Relaxed)
++}
++
++/// The performance counter.
++#[inline(always)]
++pub fn now() -> u64 {
++    let mut t = 0i64;
++    // SAFETY: writes one i64.
++    unsafe { QueryPerformanceCounter(&mut t) };
++    t as u64
++}
++
++/// The counter while recording, else 0 with no read: for a start time taken
++/// on a path that runs with the trace off ([`record`] drops a record whose
++/// start is 0).
++#[inline(always)]
++pub fn stamp() -> u64 {
++    if on() { now() } else { 0 }
++}
++
++/// The counter's ticks a second.
++pub fn frequency() -> u64 {
++    let mut f = 0i64;
++    // SAFETY: writes one i64.
++    unsafe { QueryPerformanceFrequency(&mut f) };
++    f.max(1) as u64
++}
++
++/// The window on the counter, `(start, end)`, if one is set.
++pub fn window() -> Option<(u64, u64)> {
++    let start = WINDOW[0].load(Ordering::Acquire);
++    (start != 0).then(|| (start, WINDOW[1].load(Ordering::Acquire)))
++}
++
++/// Whether `GELLHORN_TRACE` asks for a trace (read before anything starts:
++/// what is installed only for the trace looks here).
++pub fn requested() -> bool {
++    parse(std::env::var("GELLHORN_TRACE").ok().as_deref()).is_some()
++}
++
++/// `<start s>,<seconds>`: both positive, the start at most an hour.
++fn parse(raw: Option<&str>) -> Option<(f64, f64)> {
++    let (start, length) = raw?.split_once(',')?;
++    let (start, length) = (start.trim().parse::<f64>().ok()?, length.trim().parse::<f64>().ok()?);
++    ((0.0..=3600.0).contains(&start) && length > 0.0 && length <= 600.0).then_some((start, length))
++}
++
++/// The title image's place, for the readers of the trace.
++pub fn set_image(base: usize, size: usize) {
++    IMAGE[0].store(base as u64, Ordering::Relaxed);
++    IMAGE[1].store(size as u64, Ordering::Relaxed);
++}
++
++/// The title image's base and size (0 before [`set_image`]).
++pub fn image() -> (u64, u64) {
++    (IMAGE[0].load(Ordering::Relaxed), IMAGE[1].load(Ordering::Relaxed))
++}
++
++/// Where the instruments write: `<GELLHORN_OUT>.<what>`, `gellhorn.<what>`
++/// in the working folder without it.
++pub fn out_path(what: &str) -> std::path::PathBuf {
++    let prefix = std::env::var("GELLHORN_OUT").unwrap_or_else(|_| "gellhorn".into());
++    format!("{prefix}.{what}").into()
++}
++
++/// One event of this thread; none for a start of 0 (a [`stamp`] taken
++/// before the window opened).
++#[inline]
++pub fn record(kind: Kind, t0: u64, t1: u64, a: u64, b: u64, c: u64, d: u64) {
++    if !on() || t0 == 0 {
++        return;
++    }
++    let ring = RING.load(Ordering::Acquire);
++    if ring.is_null() {
++        return;
++    }
++    // SAFETY: no state.
++    let thread = u64::from(unsafe { GetCurrentThreadId() });
++    let index = HEAD.fetch_add(1, Ordering::Relaxed);
++    // SAFETY: the ring is SLOTS slots, leaked, never freed.
++    let slot = unsafe { &*ring.add((index & MASK) as usize) };
++    slot.seq.store(2 * index + 1, Ordering::Relaxed);
++    fence(Ordering::Release);
++    for (word, value) in slot.words.iter().zip([kind as u64 | thread << 32, t0, t1, a, b, c, d]) {
++        word.store(value, Ordering::Relaxed);
++    }
++    slot.seq.store(2 * index + 2, Ordering::Release);
++}
++
++/// Reads `GELLHORN_TRACE` and, if set, makes the ring and starts the
++/// drain: recording from `start` seconds after now for `seconds`.
++pub fn start() {
++    let Some((start, length)) = parse(std::env::var("GELLHORN_TRACE").ok().as_deref()) else {
++        return;
++    };
++    let hz = frequency();
++    let begin = now() + (start * hz as f64) as u64;
++    let end = begin + (length * hz as f64) as u64;
++    WINDOW[1].store(end, Ordering::Release);
++    WINDOW[0].store(begin, Ordering::Release);
++    let slots: Vec<Slot> = (0..SLOTS as u64)
++        .map(|i| Slot { seq: AtomicU64::new(2 * i), words: Default::default() })
++        .collect();
++    RING.store(Box::leak(slots.into_boxed_slice()).as_mut_ptr(), Ordering::Release);
++    let path = out_path("trace.bin");
++    tracing::info!(start, length, path = %path.display(), "gellhorn: trace window set (GELLHORN_TRACE)");
++    std::thread::Builder::new()
++        .name("gellhorn trace".into())
++        .spawn(move || {
++            if let Err(e) = drain(&path, begin, end, hz) {
++                tracing::warn!("gellhorn: the trace could not be written: {e}");
++            }
++        })
++        .ok();
++}
++
++fn wait_until(t: u64, hz: u64) {
++    loop {
++        let n = now();
++        if n >= t {
++            return;
++        }
++        std::thread::sleep(Duration::from_micros(((t - n) * 1_000_000 / hz).clamp(100, 50_000)));
++    }
++}
++
++fn drain(path: &std::path::Path, begin: u64, end: u64, hz: u64) -> std::io::Result<()> {
++    wait_until(begin, hz);
++    let mut out = std::io::BufWriter::with_capacity(4 << 20, std::fs::File::create(path)?);
++    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
++    let (base, size) = image();
++    out.write_all(b"GTRC")?;
++    out.write_all(&1u32.to_le_bytes())?;
++    for v in [hz, base, size, begin, end, unix.as_nanos() as u64, now()] {
++        out.write_all(&v.to_le_bytes())?;
++    }
++    let ring = RING.load(Ordering::Acquire);
++    let mut tail = HEAD.load(Ordering::Relaxed);
++    let (mut lost, mut written) = (0u64, 0u64);
++    ON.store(true, Ordering::Release);
++    tracing::info!("gellhorn: trace on");
++    let (mut closing, mut passes) = (false, 0u32);
++    loop {
++        if !closing && now() >= end {
++            ON.store(false, Ordering::Release);
++            closing = true;
++            // Writers that read `on` just before finish their slot.
++            std::thread::sleep(Duration::from_millis(20));
++        }
++        let head = HEAD.load(Ordering::Acquire);
++        if head - tail > SLOTS as u64 {
++            lost += head - tail - SLOTS as u64;
++            tail = head - SLOTS as u64;
++        }
++        while tail < head {
++            // SAFETY: as in `record`.
++            let slot = unsafe { &*ring.add((tail & MASK) as usize) };
++            let seq = slot.seq.load(Ordering::Acquire);
++            if seq < 2 * tail + 2 {
++                break; // still being written: next pass
++            }
++            let words: [u64; 7] = std::array::from_fn(|i| slot.words[i].load(Ordering::Relaxed));
++            fence(Ordering::Acquire);
++            if seq != 2 * tail + 2 || slot.seq.load(Ordering::Relaxed) != seq {
++                lost += 1; // overwritten by a writer a ring ahead
++            } else {
++                for w in words {
++                    out.write_all(&w.to_le_bytes())?;
++                }
++                written += 1;
++            }
++            tail += 1;
++        }
++        if closing {
++            passes += 1;
++            // A slot still unwritten after a second belongs to a writer that
++            // is gone; what follows it is lost.
++            if tail >= HEAD.load(Ordering::Acquire) || passes > 50 {
++                lost += HEAD.load(Ordering::Acquire).saturating_sub(tail);
++                break;
++            }
++        }
++        std::thread::sleep(Duration::from_millis(20));
++    }
++    let t = now();
++    for w in [Kind::End as u64, t, t, lost, written, 0, 0] {
++        out.write_all(&w.to_le_bytes())?;
++    }
++    out.flush()?;
++    tracing::info!(written, lost, "gellhorn: trace off and written");
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn window_setting() {
++        assert_eq!(parse(None), None);
++        assert_eq!(parse(Some("120,20")), Some((120.0, 20.0)));
++        assert_eq!(parse(Some(" 90.5 , 5 ")), Some((90.5, 5.0)));
++        assert_eq!(parse(Some("120")), None);
++        assert_eq!(parse(Some("-1,5")), None);
++        assert_eq!(parse(Some("10,0")), None);
++    }
++}
 diff --git a/crates/larp-game/src/hooks.rs b/crates/larp-game/src/hooks.rs
 index ad2bc54a..a6c076ef 100644
 --- a/crates/larp-game/src/hooks.rs
@@ -680,6 +2130,18 @@ index 792e76d1..8e000ebd 100644
 -    untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 +    untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("6", 6.0)], When::Now),
  ];
+diff --git a/crates/larp-gpu/Cargo.toml b/crates/larp-gpu/Cargo.toml
+index a5fa043f..28ddcddf 100644
+--- a/crates/larp-gpu/Cargo.toml
++++ b/crates/larp-gpu/Cargo.toml
+@@ -13,6 +13,7 @@ zlib-rs.workspace = true
+ tracing.workspace = true
+ larp-core.workspace = true
+ larp-tracy.workspace = true
++gellhorn-pc.workspace = true
+ anyhow.workspace = true
+ larp-formats.workspace = true
+ larp-pipeline.workspace = true
 diff --git a/crates/larp-gpu/src/allocators.rs b/crates/larp-gpu/src/allocators.rs
 index 3026c294..f60fcaf6 100644
 --- a/crates/larp-gpu/src/allocators.rs
@@ -6179,7 +7641,7 @@ index 787cff5a..74e3a473 100644
      }
  }
 diff --git a/crates/larp-gpu/src/fence.rs b/crates/larp-gpu/src/fence.rs
-index 37486d08..dab28015 100644
+index 37486d08..6f495f40 100644
 --- a/crates/larp-gpu/src/fence.rs
 +++ b/crates/larp-gpu/src/fence.rs
 @@ -3,8 +3,8 @@
@@ -6204,7 +7666,7 @@ index 37486d08..dab28015 100644
  }
  
  fn fence<'a>(this: This) -> &'a Fence {
-@@ -50,6 +54,7 @@ pub(crate) extern "system" fn create(
+@@ -50,13 +54,17 @@ pub(crate) extern "system" fn create(
          value: AtomicU64::new(initial),
          flags,
          waiters: Mutex::new(Vec::new()),
@@ -6212,7 +7674,17 @@ index 37486d08..dab28015 100644
      });
      object::hand_out(FENCE, fence, iid, &FENCE_IIDS, out)
  }
-@@ -79,6 +84,19 @@ extern "system" fn completed(this: This) -> u64 {
+ 
+ fn set_event(event: usize) {
++    // A fence's value reached: for the trace, a signal of the card's (`c` 1).
++    let t = gellhorn_pc::trace::stamp();
+     // SAFETY: the title passed an event handle.
+     unsafe { windows_sys::Win32::System::Threading::SetEvent(event as *mut c_void) };
++    gellhorn_pc::trace::record(gellhorn_pc::trace::Kind::Signal, t, t, event as u64, 0, 1, 0);
+ }
+ 
+ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
+@@ -79,6 +87,19 @@ extern "system" fn completed(this: This) -> u64 {
  pub(crate) fn value(this: This) -> u64 {
      fence(this).value.load(Ordering::Acquire)
  }
@@ -6232,7 +7704,7 @@ index 37486d08..dab28015 100644
  extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c_void) -> HRESULT {
      let _zone = larp_tracy::zone!("fence: SetEventOnCompletion");
      let fence = fence(this);
-@@ -116,8 +134,18 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
+@@ -116,8 +137,18 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
  pub(crate) fn set(this: This, value: u64) {
      let fence = fence(this);
      let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
@@ -6251,6 +7723,30 @@ index 37486d08..dab28015 100644
      waiters.retain(|&(wanted, event)| {
          let reached = wanted <= value;
          if reached {
+diff --git a/crates/larp-gpu/src/frame.rs b/crates/larp-gpu/src/frame.rs
+index 3a0a3a0c..b82982f1 100644
+--- a/crates/larp-gpu/src/frame.rs
++++ b/crates/larp-gpu/src/frame.rs
+@@ -189,6 +189,7 @@ pub(crate) extern "system" fn wait(
+     token: *mut u64,
+ ) -> HRESULT {
+     larp_tracy::title_thread_name("title: waits for frame events");
++    let entered = gellhorn_pc::trace::stamp();
+     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
+     let origin = kind == ORIGIN;
+     let (mut tick, mut wait) = next_tick(kind);
+@@ -267,6 +268,11 @@ pub(crate) extern "system" fn wait(
+         frame = current(),
+         "frame wait: returned"
+     );
++    if entered != 0 {
++        let t = gellhorn_pc::trace::now();
++        let (kind, ms) = (u64::from(kind), u64::from(timeout_ms));
++        gellhorn_pc::trace::record(gellhorn_pc::trace::Kind::FrameWait, entered, t, kind, ms, current(), 0);
++    }
+     hr
+ }
+ 
 diff --git a/crates/larp-gpu/src/heapfeed.rs b/crates/larp-gpu/src/heapfeed.rs
 index da3a9c08..b34cf31d 100644
 --- a/crates/larp-gpu/src/heapfeed.rs
@@ -9986,7 +11482,7 @@ index fd0b51a9..d6cdab89 100644
          assert_eq!(hold_workers_for(64, Some(255)), 24);
          assert_eq!(hold_workers_for(1, None), 2);
 diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
-index 5f65ad9b..1bc3262c 100644
+index 5f65ad9b..2ddde005 100644
 --- a/crates/larp-gpu/src/queue.rs
 +++ b/crates/larp-gpu/src/queue.rs
 @@ -2,7 +2,8 @@
@@ -10205,19 +11701,30 @@ index 5f65ad9b..1bc3262c 100644
                  }
              }
              // The fence may have got there meanwhile.
-@@ -1032,6 +1063,12 @@ extern "system" fn present(
+@@ -1002,6 +1033,7 @@ extern "system" fn present(
+     _parameters: *const u8,
+ ) -> HRESULT {
+     larp_tracy::title_thread_name("title: presents");
++    let entered = gellhorn_pc::trace::stamp();
+     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
+     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+     #[cfg(feature = "diagnostics")]
+@@ -1032,7 +1064,15 @@ extern "system" fn present(
      // met at a present" (each wait passed so, the first 16) and "a queue
      // still held a submission at a present" (once).
      release_held_at_present(crate::host::late());
-+    {
++    let drawn = {
 +        static PREV_DRAWN: AtomicU64 = AtomicU64::new(0);
 +        let now_drawn = crate::draw::drawn();
 +        let prev = PREV_DRAWN.swap(now_drawn, Ordering::Relaxed);
 +        crate::pipeline::note_present(now_drawn.saturating_sub(prev));
-+    }
++        now_drawn.saturating_sub(prev)
++    };
      let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
++    gellhorn_pc::trace::record(gellhorn_pc::trace::Kind::Present, entered, entered, frame, drawn, 0, 0);
      if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
          let (draws, dispatches) = crate::list::take_counts();
+         let (drawn, dispatched) = {
 diff --git a/crates/larp-gpu/src/reflex.rs b/crates/larp-gpu/src/reflex.rs
 index d7332488..9d7e841d 100644
 --- a/crates/larp-gpu/src/reflex.rs
@@ -11527,6 +13034,18 @@ index 81185525..6df84cbc 100644
      }
  }
  
+diff --git a/crates/larp-hle/Cargo.toml b/crates/larp-hle/Cargo.toml
+index 004299d2..36d038ea 100644
+--- a/crates/larp-hle/Cargo.toml
++++ b/crates/larp-hle/Cargo.toml
+@@ -19,6 +19,7 @@ zlib-rs.workspace = true
+ blake3.workspace = true
+ tracing.workspace = true
+ larp-tracy.workspace = true
++gellhorn-pc.workspace = true
+ # File dialog (`settings/share.rs`) and DualSense audio/haptics (`gameinput/haptics.rs`).
+ windows = { workspace = true, features = [
+     "Win32_Foundation",
 diff --git a/crates/larp-hle/src/modules/apu.rs b/crates/larp-hle/src/modules/apu.rs
 index 7ccd5be9..94168258 100644
 --- a/crates/larp-hle/src/modules/apu.rs
@@ -12629,24 +14148,41 @@ index 0fb70923..8925e376 100644
          return 0;
      }
 diff --git a/crates/larp-hle/src/modules/waits.rs b/crates/larp-hle/src/modules/waits.rs
-index 88724a6d..5fb79dc6 100644
+index 88724a6d..64778cc6 100644
 --- a/crates/larp-hle/src/modules/waits.rs
 +++ b/crates/larp-hle/src/modules/waits.rs
-@@ -9,6 +9,7 @@
+@@ -5,10 +5,17 @@
+ //!
+ //! The optional `LARP_WAIT_SPIN_US` setting lets all title-imported non-alertable single-object waits poll briefly
+ //! before blocking; it has no caller-RVA filter. It is off by default; see the FAQ before enabling it.
++//!
++//! port-gellhorn: with a trace asked for (`GELLHORN_TRACE`, `gellhorn_pc::trace`), the title's waits on
++//! objects, its semaphore releases and event sets are ours too, each timed with its caller, for the
++//! frame's critical path: a wait's end follows the last signal of its object.
+ #![allow(non_snake_case)]
  
++use gellhorn_pc::trace::{self, Kind};
++
  use std::hint::spin_loop;
  use std::sync::OnceLock;
 +use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
  use std::time::{Duration, Instant};
  
  use windows_sys::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
-@@ -39,9 +40,46 @@ extern "system" fn sleep_from(ms: u32, caller: usize) {
+@@ -33,15 +40,56 @@ extern "system" fn sleep_from(ms: u32, caller: usize) {
+     let place = runtime::main_image()
+         .and_then(|base| caller.checked_sub(base))
+         .unwrap_or(0);
++    let t0 = trace::stamp();
+     // SAFETY: plain wait.
+     larp_gpu::framewaits::title_sleep(place, ms, || unsafe {
+         windows_sys::Win32::System::Threading::Sleep(ms)
      });
- }
- 
--/// Maximum spin window accepted from the environment. Longer windows
--/// have already shown diminishing returns and can steal time from workers.
--const MAX_WAIT_SPIN_US: u32 = 200;
++    if trace::on() {
++        trace::record(Kind::Sleep, t0, trace::now(), u64::from(ms), place as u64, 0, 0);
++    }
++}
++
 +/// Maximum spin window accepted from the environment. port-gellhorn: 5 ms,
 +/// not 200 µs: a Xeon core in a deep C-state takes ~100 µs to wake, and the
 +/// title's job workers idle half the time with cores to spare.
@@ -12672,8 +14208,11 @@ index 88724a6d..5fb79dc6 100644
 +        .filter_map(|v| v.trim().parse::<u32>().ok().map(|v| v.min(MAX_WAIT_SPIN_US)))
 +        .collect();
 +    (!list.is_empty()).then_some(list)
-+}
-+
+ }
+ 
+-/// Maximum spin window accepted from the environment. Longer windows
+-/// have already shown diminishing returns and can steal time from workers.
+-const MAX_WAIT_SPIN_US: u32 = 200;
 +fn start_spin_ab(list: Vec<u32>) {
 +    std::thread::spawn(move || {
 +        for (step, &us) in list.iter().cycle().enumerate() {
@@ -12690,7 +14229,7 @@ index 88724a6d..5fb79dc6 100644
  
  /// Poll cadence while the title's wait is in its short spin window.
  const WAIT_POLL_INTERVAL: Duration = Duration::from_micros(1);
-@@ -56,7 +94,7 @@ fn parse_wait_spin_us(raw: Option<&str>) -> u32 {
+@@ -56,7 +104,7 @@ fn parse_wait_spin_us(raw: Option<&str>) -> u32 {
  /// The spin window is fixed at module initialization, before title imports are resolved.
  fn wait_spin_us() -> u32 {
      static SPIN_US: OnceLock<u32> = OnceLock::new();
@@ -12699,7 +14238,7 @@ index 88724a6d..5fb79dc6 100644
          let raw = std::env::var("LARP_WAIT_SPIN_US").ok();
          let requested = raw
              .as_deref()
-@@ -81,8 +119,11 @@ fn wait_spin_us() -> u32 {
+@@ -81,8 +129,11 @@ fn wait_spin_us() -> u32 {
                  "opt-in title wait polling enabled (non-alertable single-object waits)"
              );
          }
@@ -12712,7 +14251,7 @@ index 88724a6d..5fb79dc6 100644
  }
  
  /// Poll a waitable object briefly before making the requested blocking wait.
-@@ -110,6 +151,7 @@ fn wait_with_spin(timeout_ms: u32, spin_us: u32, mut wait: impl FnMut(u32) -> u3
+@@ -110,6 +161,7 @@ fn wait_with_spin(timeout_ms: u32, spin_us: u32, mut wait: impl FnMut(u32) -> u3
  
          let result = wait(0);
          if result != WAIT_TIMEOUT {
@@ -12720,7 +14259,7 @@ index 88724a6d..5fb79dc6 100644
              return result;
          }
  
-@@ -139,8 +181,12 @@ fn wait_ex_with_spin(
+@@ -139,38 +191,123 @@ fn wait_ex_with_spin(
      alertable: i32,
      mut wait: impl FnMut(u32, i32) -> u32,
  ) -> u32 {
@@ -12734,31 +14273,126 @@ index 88724a6d..5fb79dc6 100644
      }
  
      wait_with_spin(timeout_ms, spin_us, |timeout| wait(timeout, alertable))
-@@ -148,6 +194,7 @@ fn wait_ex_with_spin(
+ }
  
- /// The title's WaitForSingleObject, with the optional poll-before-block path.
- extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
+-/// The title's WaitForSingleObject, with the optional poll-before-block path.
+-extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
+-    wait_with_spin(timeout_ms, wait_spin_us(), |timeout| unsafe {
++/// The title's WaitForSingleObject, with the optional poll-before-block
++/// path; the caller's address goes to the trace.
++#[unsafe(naked)]
++extern "system" fn WaitForSingleObject(_handle: HANDLE, _timeout_ms: u32) -> u32 {
++    core::arch::naked_asm!("mov r8, [rsp]", "jmp {from}", from = sym wait_from)
++}
++
++extern "system" fn wait_from(handle: HANDLE, timeout_ms: u32, caller: usize) -> u32 {
 +    WAIT_STATS[0].fetch_add(1, Ordering::Relaxed);
-     wait_with_spin(timeout_ms, wait_spin_us(), |timeout| unsafe {
++    let t0 = trace::stamp();
++    let result = wait_with_spin(timeout_ms, wait_spin_us(), |timeout| unsafe {
          host_wait_for_single_object(handle, timeout)
-     })
-@@ -167,10 +214,14 @@ pub(crate) fn module() -> HleModule {
+-    })
++    });
++    if trace::on() {
++        let r = u64::from(result);
++        trace::record(Kind::Wait, t0, trace::now(), handle as u64, u64::from(timeout_ms), r, caller as u64);
++    }
++    result
+ }
+ 
+ /// The title's WaitForSingleObjectEx; alertable waits are never polled.
+-extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
+-    wait_ex_with_spin(
++#[unsafe(naked)]
++extern "system" fn WaitForSingleObjectEx(_handle: HANDLE, _timeout_ms: u32, _alertable: i32) -> u32 {
++    core::arch::naked_asm!("mov r9, [rsp]", "jmp {from}", from = sym wait_ex_from)
++}
++
++extern "system" fn wait_ex_from(handle: HANDLE, timeout_ms: u32, alertable: i32, caller: usize) -> u32 {
++    let t0 = trace::stamp();
++    let result = wait_ex_with_spin(
+         timeout_ms,
+         wait_spin_us(),
+         alertable,
+         |timeout, alertable| unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) },
+-    )
++    );
++    if trace::on() {
++        let r = u64::from(result);
++        trace::record(Kind::Wait, t0, trace::now(), handle as u64, u64::from(timeout_ms), r, caller as u64);
++    }
++    result
++}
++
++/// The title's WaitForMultipleObjects, traced (no caller: its fifth
++/// argument's place on the stack is the caller's).
++extern "system" fn WaitForMultipleObjects(count: u32, handles: *const HANDLE, all: i32, timeout_ms: u32) -> u32 {
++    let t0 = trace::stamp();
++    // SAFETY: the title's arguments, passed on.
++    let result = unsafe {
++        windows_sys::Win32::System::Threading::WaitForMultipleObjects(count, handles, all, timeout_ms)
++    };
++    if trace::on() && count > 0 && !handles.is_null() {
++        let which = result.wrapping_sub(windows_sys::Win32::Foundation::WAIT_OBJECT_0);
++        // SAFETY: the title passes `count` handles.
++        let handle = unsafe { *handles.add(if which < count { which as usize } else { 0 }) };
++        let packed = u64::from(result) | u64::from(count) << 32 | u64::from(all != 0) << 48;
++        trace::record(Kind::WaitMany, t0, trace::now(), handle as u64, u64::from(timeout_ms), packed, 0);
++    }
++    result
++}
++
++/// The title's ReleaseSemaphore, its time taken before the release (a
++/// waiter it wakes returns after it).
++#[unsafe(naked)]
++extern "system" fn ReleaseSemaphore(_handle: HANDLE, _count: i32, _previous: *mut i32) -> i32 {
++    core::arch::naked_asm!("mov r9, [rsp]", "jmp {from}", from = sym release_from)
++}
++
++extern "system" fn release_from(handle: HANDLE, count: i32, previous: *mut i32, caller: usize) -> i32 {
++    let t = trace::stamp();
++    // SAFETY: the title's arguments, passed on.
++    let ok = unsafe { windows_sys::Win32::System::Threading::ReleaseSemaphore(handle, count, previous) };
++    trace::record(Kind::Signal, t, t, handle as u64, count as u64, 0, caller as u64);
++    ok
++}
++
++/// The title's SetEvent, timed as [`ReleaseSemaphore`].
++#[unsafe(naked)]
++extern "system" fn SetEvent(_handle: HANDLE) -> i32 {
++    core::arch::naked_asm!("mov rdx, [rsp]", "jmp {from}", from = sym set_event_from)
++}
++
++extern "system" fn set_event_from(handle: HANDLE, caller: usize) -> i32 {
++    let t = trace::stamp();
++    // SAFETY: the title's argument, passed on.
++    let ok = unsafe { windows_sys::Win32::System::Threading::SetEvent(handle) };
++    trace::record(Kind::Signal, t, t, handle as u64, 0, 0, caller as u64);
++    ok
+ }
+ 
+ pub(crate) fn module() -> HleModule {
      let mut exports = vec![hle_export!(Sleep)];
      // Do not install wait hooks at all unless explicitly enabled. The default
      // path therefore adds no per-wait branch or atomic read.
 -    if wait_spin_us() != 0 {
 +    let ab = spin_ab();
-+    if wait_spin_us() != 0 || ab.is_some() {
++    let traced = trace::requested();
++    if wait_spin_us() != 0 || ab.is_some() || traced {
          exports.push(hle_export!(WaitForSingleObject));
          exports.push(hle_export!(WaitForSingleObjectEx));
      }
++    if traced {
++        exports.push(hle_export!(WaitForMultipleObjects));
++        exports.push(hle_export!(ReleaseSemaphore));
++        exports.push(hle_export!(SetEvent));
++    }
 +    if let Some(list) = ab {
 +        start_spin_ab(list);
 +    }
  
      HleModule {
          name: "waits",
-@@ -193,7 +244,7 @@ mod tests {
+@@ -193,7 +330,7 @@ mod tests {
          assert_eq!(parse_wait_spin_us(Some("0")), 0);
          assert_eq!(parse_wait_spin_us(Some(" 50 ")), 50);
          assert_eq!(parse_wait_spin_us(Some("200")), 200);
@@ -14364,20 +15998,22 @@ index 8afdd466..74caa181 100644
      // given; the title's own filter, once it sets one, takes the place of
      // ours and calls `report_unhandled` first.
 diff --git a/crates/larp-loader/src/lib.rs b/crates/larp-loader/src/lib.rs
-index d4b44fbd..fdbaf1b1 100644
+index d4b44fbd..f6b11ccb 100644
 --- a/crates/larp-loader/src/lib.rs
 +++ b/crates/larp-loader/src/lib.rs
-@@ -51,7 +51,7 @@ pub use relocate::{MoveError, Moved, function_ends, move_data};
+@@ -51,7 +51,9 @@ pub use relocate::{MoveError, Moved, function_ends, move_data};
  pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
  pub use hooks::{watchdog_heartbeat, watchdog_quit_flag};
  pub use resolve::{ImportResolver, Provenance, Resolution};
 -pub use stacks::{dump_stacks, dump_stacks_on_schedule};
-+pub use stacks::{dump_stacks, dump_stacks_on_schedule, sample_on_env};
++pub use stacks::{
++    dump_stacks, dump_stacks_on_schedule, function_of, sample_on_env, symbol, thread_frames, thread_ids, thread_start,
++};
  pub use threads::disable_thread_calls;
  pub use thunks::UnimplementedPolicy;
  pub use tls::title_tls_index;
 diff --git a/crates/larp-loader/src/stacks.rs b/crates/larp-loader/src/stacks.rs
-index 6ea75bc8..1f4a935a 100644
+index 6ea75bc8..2839a0a5 100644
 --- a/crates/larp-loader/src/stacks.rs
 +++ b/crates/larp-loader/src/stacks.rs
 @@ -66,10 +66,8 @@ struct BasicInfo {
@@ -14389,7 +16025,7 @@ index 6ea75bc8..1f4a935a 100644
 -/// beforehand (it may hold the heap lock).
 -pub fn dump_stacks() {
 +/// The ids of this process's threads but the calling one.
-+fn thread_ids() -> Vec<u32> {
++pub fn thread_ids() -> Vec<u32> {
      // SAFETY: plain queries and a snapshot of this process's threads.
      let (me, process, snapshot) = unsafe {
          (
@@ -14625,9 +16261,9 @@ index 6ea75bc8..1f4a935a 100644
 +}
 +
 +/// ` name` of the symbol at `address` (larp's own from its PDB, the system's
-+/// from their exports), or nothing; the title has no symbols. Only the
++/// from their exports), or nothing; the title has no symbols. Only one
 +/// sampler's thread calls it (dbghelp is single-threaded).
-+fn symbol(address: u64) -> String {
++pub fn symbol(address: u64) -> String {
 +    use windows_sys::Win32::System::Diagnostics::Debug::{
 +        SYMBOL_INFOW, SYMOPT_DEFERRED_LOADS, SYMOPT_UNDNAME, SymFromAddrW, SymInitializeW, SymSetOptions,
 +    };
@@ -14659,7 +16295,7 @@ index 6ea75bc8..1f4a935a 100644
 +
 +/// The start of the function holding `pc` (its unwind table entry), else
 +/// `pc`'s 64-byte line; and the base of its image (0 without an entry).
-+fn function_of(pc: u64) -> (u64, u64) {
++pub fn function_of(pc: u64) -> (u64, u64) {
 +    use windows_sys::Win32::System::Diagnostics::Debug::RtlLookupFunctionEntry;
 +    let mut image = 0;
 +    // SAFETY: looks up the function table entry covering `pc`, if any.
@@ -14689,19 +16325,26 @@ index 6ea75bc8..1f4a935a 100644
          eprintln!(
              "  thread {id} \"{}\" start {} priority {priority} (base {base})",
              name_of(thread),
-@@ -123,8 +388,9 @@ pub fn dump_stacks() {
+@@ -123,8 +388,16 @@ pub fn dump_stacks() {
      }
  }
  
 -/// The thread's frames and its current and base scheduling priority (0-31).
 -fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
++/// The return addresses of a thread of this process (its program counter
++/// first), the thread suspended only while its stack is copied. `thread`
++/// needs suspend, get-context and query rights. Empty if it could not be read.
++pub fn thread_frames(thread: HANDLE) -> Vec<u64> {
++    frames_of(thread).0
++}
++
 +/// The thread's frames, its current and base scheduling priority (0-31) and
 +/// its MXCSR (0 if the context could not be read).
 +fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32), u32) {
      let mut frames = Vec::with_capacity(MAX_FRAMES);
      // The copy's buffer is made now, before the suspend below (a suspended
      // thread may hold the heap's lock).
-@@ -148,7 +414,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
+@@ -148,7 +421,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
          )
      };
      if status != 0 || info.teb.is_null() {
@@ -14710,7 +16353,7 @@ index 6ea75bc8..1f4a935a 100644
      }
      // SAFETY: the TEB of a live thread of this process: its NT_TIB holds
      // the stack base at +8 and the stack limit at +0x10.
-@@ -156,6 +422,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
+@@ -156,6 +429,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
      // SAFETY: zeroed is a valid CONTEXT.
      let mut context = Aligned(unsafe { std::mem::zeroed() });
      context.0.ContextFlags = CONTEXT_FULL_AMD64;
@@ -14718,7 +16361,7 @@ index 6ea75bc8..1f4a935a 100644
      // The stack is copied while the thread is suspended and unwound after
      // the resume, in the copy (`unwind_copy`): unwinding the live stack can
      // read pages the thread never committed and fault. The read goes through
-@@ -172,6 +439,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
+@@ -172,6 +446,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
                  return;
              }
              if GetThreadContext(thread, &mut context.0) != 0 {
@@ -14726,7 +16369,7 @@ index 6ea75bc8..1f4a935a 100644
                  let rsp = context.0.Rsp as usize;
                  let want = high.saturating_sub(rsp).min(COPY_BYTES);
                  let mut read = 0usize;
-@@ -193,7 +461,44 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
+@@ -193,7 +468,49 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
              unwind_copy(context.0, &copy, len, &mut frames);
          }
      });
@@ -14769,6 +16412,11 @@ index 6ea75bc8..1f4a935a 100644
 +        CloseHandle(h);
 +        own
 +    }
++}
++
++/// Where a thread started (`thread` with query rights).
++pub fn thread_start(thread: HANDLE) -> usize {
++    start_of(thread)
  }
  
  fn start_of(thread: HANDLE) -> usize {
@@ -16223,6 +17871,22 @@ index 00000000..2e9b6aca
 +$out | Select-String -Pattern '^(error|warning)' -Context 0, 14 | ForEach-Object { $_.ToString() } | Select-Object -First 200
 +$out | Select-String -Pattern 'Finished|Compiling larp' | ForEach-Object { $_.Line }
 +"BUILD EXIT $code after $([int]((Get-Date) - $started).TotalSeconds) s"
+diff --git a/gellhorn/build-pc.ps1 b/gellhorn/build-pc.ps1
+new file mode 100644
+index 00000000..3f37ecec
+--- /dev/null
++++ b/gellhorn/build-pc.ps1
+@@ -0,0 +1,10 @@
++param([string]$What = '-p larp --release')
++# port-gellhorn: builds the gellhorn-pc branch (C:\vt-pr\larp-pc) into C:\vt-pr\larp-pc-target. Run it through
++# C:\vt-pr\tools\locked.ps1 (Idle priority, the game-run lock). Prints the build's last lines and its exit code.
++$env:CARGO_TARGET_DIR = 'C:\vt-pr\larp-pc-target'
++Set-Location (Split-Path $PSScriptRoot)
++$t = Get-Date
++cmd /c "cargo build $What 2>&1" | Select-Object -Last 60
++$code = $LASTEXITCODE
++"BUILD $What EXIT $code in $([int]((Get-Date) - $t).TotalSeconds) s"
++exit $code
 diff --git a/gellhorn/build.ps1 b/gellhorn/build.ps1
 new file mode 100644
 index 00000000..f9f2bd84
@@ -16413,6 +18077,39 @@ index 00000000..70abb0cf
 +        ($r | Measure-Object { [int]$_.avail_mb } -Minimum).Minimum, (& $avg pages_in_s), (& $max pages_in_s), (& $avg pages_out_s),
 +        (& $max card_mb), (& $max shared_mb)
 +}
+diff --git a/gellhorn/run-pc.ps1 b/gellhorn/run-pc.ps1
+new file mode 100644
+index 00000000..2bdd4c6c
+--- /dev/null
++++ b/gellhorn/run-pc.ps1
+@@ -0,0 +1,27 @@
++param(
++    [string]$Save = 'City1',     # a save copy in C:\vt-pr\updata\7952987A\save-profiles
++    [int]$InWorld = 150,         # seconds from the world's first frame line to the end
++    [string]$Trace = '100,30',   # GELLHORN_TRACE: start seconds after larp starts, seconds traced ('' for none)
++    [hashtable]$More = @{}       # more variables, set last
++)
++# port-gellhorn: one boot of the gellhorn-pc build (C:\vt-pr\larp-pc-target) through C:\vt-pr\tools\run-larp.ps1,
++# with the release preset's engine lines (presets\larp-rx7600.txt, the processor and memory ones), the card's time
++# by what ran, and phase 0's trace and sampler written beside the log as gpc-<stamp>.*; then gellhorn-map reads them.
++$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
++$out = "C:\vt-pr\larp-run\logs\gpc-$stamp"
++$vars = @{
++    LARP_UPSCALER = 'fsr'; LARP_FRAME_GENERATION = 'off'; LARP_FRAME_RATE = '30'
++    LARP_SSE4A_PATCH = '1'; LARP_AUDIO_DECODE_THREAD = '1'; LARP_FRAME_THREAD_PRIORITY = '1'
++    LARP_CLZERO_PTR_LOOP = '1'; LARP_CLZERO_PATCH = '1'; LARP_MWAITX_PATCH = '1'; LARP_WAIT_SPIN_US = '50'
++    LARP_OPT_ASYNC_COPY = '1'; LARP_OPT_FAST_BIND = '1'; LARP_OPT_FAST_STAND = '1'; LARP_OPT_FAST_VIEWS = '1'
++    LARP_OPT_ASYNC_RESET = '1'; LARP_OPT_TEX_POOL = '1'; LARP_COPY_RUNS_ORDERED = '1'; LARP_HEAP_DEDUP = '1'
++    LARP_KEPT_MIPS_MB = '512'; LARP_LOD_HOLD = '1'; LARP_PIPELINE_WAIT_MS = '8'; LARP_FSR_VERSION = '3'
++    LARP_CARD_TIMES = '1'; GELLHORN_OUT = $out
++}
++if ($Trace) { $vars.GELLHORN_TRACE = $Trace }
++foreach ($k in $More.Keys) { $vars[$k] = $More[$k] }
++& C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-pc-target' -Source 'C:\vt-pr\larp-050' -Save $Save -InWorld $InWorld -More $vars
++"GELLHORN $out"
++$map = 'C:\vt-pr\larp-pc-target\release\gellhorn-map.exe'
++$log = (Get-ChildItem 'C:\vt-pr\larp-run\logs\larp-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
++if ($Trace -and (Test-Path $map) -and (Test-Path "$out.trace.bin")) { & $map $out --log $log }
 diff --git a/gellhorn/score-larp.ps1 b/gellhorn/score-larp.ps1
 new file mode 100644
 index 00000000..a29e6084
