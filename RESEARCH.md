@@ -3074,3 +3074,118 @@ misses the cap's interval. 0.8.2's gate runs drew the lighter scene. Against the
 ahead are 1.4 ms better in the middle; at the own detail 0.3 ms better in the middle and 2.2 ms at the 90th. Kept and
 released in 0.8.3. The stretch itself is the next target: the card's 6 ms between lists, waiting for a submission or
 a copy.
+
+### The copy queue in the heavy stretch
+
+In the traced stretch (gpc-20261209-045731) the card waits 3.9 ms a frame with a submission sent and held behind the
+copy queue (7.9 times a frame, the longest 7.7 ms), of 6.6 ms between lists. The copy queue carries 42.8 MB a frame:
+the fed heap 15.6 MB in 118 copies, of which dedup's large ranges are 1.4 MB, buffer objects 22.7 MB in 73 copies,
+taken buffers 4.3 MB, pieces 0.3 MB. A buffer object goes up whole at every close of a write lock on it, 311 KB a
+close on average, whatever the lock covered: a ring the title fills piece by piece under no-overwrite locks goes up
+whole once per piece.
+
+Change: a close sends only the bytes the lock covers (its pointer and size, cut to the object), and the whole object
+where the lock lies outside it, at the open-use upload of a submission, in diagnostics builds and with the stepper's
+arm 5 (larp-pc shadow.rs `object_written`).
+
+Prediction, one boot of the profile, stepper 20 s between arms 0 (parts) and 5 (whole), five pictures in the last
+minute: buffer objects' megabytes on the copy queue fall from about 23 to under 6 a frame in arm 0, the card's wait
+behind the copy queue falls by about half in the heavy stretch, and the frame there by 1 to 2 ms; the light scene is
+at the cap either way. Bytes that do not fall: the locks cover their objects, the change goes. A picture with wrong
+geometry or flicker in arm 0 only, or an error line: the title writes outside its locks, the change goes. Otherwise
+kept and released.
+
+Result (larp-20261209-053727, the profile, arms by 20 s): buffer objects' bytes on the copy queue did not move with
+the arms, 20 to 26 MB a frame through the heavy stretch and 17 MB after it, about 70 closes a frame of whole objects:
+the title's locks cover their objects. Removed.
+
+### The copy queue's waits for tile mappings (prediction)
+
+The long stretches behind the copy queue come about 0.4 times a frame and last up to 7.7 ms, where a submission was
+sent late. The copy worker puts a batch's wait for tile mappings (the streamed geometry's pieces, mapped on the
+graphics queue behind every flight sent before them) ahead of the whole batch: the buffer objects' and fed heap's
+megabytes of that batch then start only once the graphics queue has drained up to the mappings, and the submission
+behind the batch waits for all of them on an idle card. Change: only the pieces' copies go behind the wait, the rest
+ahead of it (larp-pc host.rs `run_copy_batch`; the stepper's arm 5 as before), and the copy line counts the waits
+and the megabytes on either side.
+
+Prediction, the profile, traced from 145 s for 110 s, arms 0 and 5 by 20 s: waits for tile mappings 0.2 or more a
+frame in the heavy stretch with several MB each behind them in arm 5; in arm 0 under 0.1 MB behind them, the card's
+wait behind the copy queue down by 1.5 ms or more and arm 0's frame 1 ms or more shorter in the middle or at the
+90th. Fewer than 0.05 waits a frame: the stretches come from elsewhere, the change goes and the next measure is the
+copy batches' own times. Kept and released if arm 0 is not slower and no error line.
+
+Result (gpc-20261209-055059, traced from 145 s, arms by 20 s): the copy queue was told to wait for tile mappings 0.03
+times a frame in two seconds of the run and never in the heavy stretch; arm 0 34.55 ms in the middle (90th 40.21),
+arm 5 34.76 (40.35), the same. The late stretches behind the copy queue (2.2 to 2.6 ms a frame in 0.4 to 0.5
+stretches) come from elsewhere. Removed.
+
+### The copy worker's batches, timed (prediction)
+
+Each batch the copy worker sends (`larp-copy`, at normal priority among the title's busy threads) is timed in three
+stretches: from the submission handing it over to the worker taking it, to its signal on the copy queue, to the
+copy fence reaching it (a thread of its own waits on the fence), with the batches over 3 ms counted apart. One
+boot of the profile, untraced. What the slow batches spend their time on names the cut: the worker taking it late
+(its priority), its recording, or the copy queue running it (its bytes, or a backlog of batches before it).
+
+Result (larp-20261209-060023, the profile, untraced): the worker takes a batch 12 microseconds after the
+submission hands it over and has its signal on the copy queue 100 later; the copy queue then needs 2.2 ms on
+average (7 ms at most) to run it. In City1's light first minute the copy queue carries 0.13 MB a frame in one batch;
+from the scene's event on (normal play: traffic and people) 43 MB a frame in 8.3 batches of 5.2 MB, 2.5 to 3 of them
+a frame over 3 ms (9.5 MB, 4.5 ms on the copy queue). The copy queue moves about 2.2 GB a second, a third of the
+bus, and runs some 18 ms of every 33 ms frame; the heavy stretch is that load. The worker and its priority are not
+the cut; the bytes are.
+
+### How many of the copy queue's bytes changed (prediction)
+
+A measurement (`GELLHORN_COPY_DIFF=1`, larp-pc `copydiff.rs`): a copy in the PC's memory of every region that goes
+up (the fed heap's 174 MB range, each buffer object and taken buffer), and each send compared with it by 256-byte
+lines and 4 KiB pages. One boot of the profile past the event. Dedup's large ranges of the fed heap are 90 %
+unchanged; if the threads' ranges and the buffer objects are near that too (over half unchanged by pages), sending
+only the changed pages cuts the copy queue's load by as much, and that is built next. If most bytes change, the
+bytes are real and the next cut is where they go (the bus).
+
+Result (larp-20261209-061039, the profile, 150 s in the world, after the event): of the bytes that go up a frame,
+buffer objects 20 to 23.7 MB, of them 0.5 MB in changed 256-byte lines and 0.55 MB in changed 4 KiB pages;
+taken buffers 4.4 MB, 0.24 and 0.41 changed; the fed heap's blocks 14.9 MB, 6.7 and 8.0 changed. Buffer objects are
+97 % the bytes they were the last time they went up: the title closes a write lock on a whole object and writes a
+few pages of it. The measurement's copies of every region cost about 570 MB of the process's memory (17.0 GB
+private against 16.5 GB without it), so a cut cannot keep the bytes themselves. The measurement is removed.
+
+### Buffer objects' closes send their changed pages (prediction)
+
+Change (larp-pc shadow.rs `owned_upload`, `changed_pages`, `fingerprint`): a buffer object's first close sends it
+whole and keeps a 256-bit fingerprint of each of its 4 KiB pages (32 bytes a page, under a megabyte for all); every
+later close reads the object page by page, fingerprints each, and sends only the pages whose fingerprint changed,
+one copy per run of them, into their place in the object's copy. Objects are written by the CPU only (the GPU reads
+them), so the card's copy is what was last sent. Taken buffers and the fed heap are not cut: shaders may write them.
+Whole as before in diagnostics builds (the check hashes whole objects) and with the stepper's arm 5.
+
+Prediction, two untraced boots of the profile back to back, three minutes in the world, one arm held each: arm 5
+(whole) then arm 0 (pages). In the heavy stretch, buffer objects on the copy queue fall from about 21 MB to under
+1.5 MB a frame, the copy queue from about 43 to 23 MB, the time submissions stand sent and not begun behind it by
+about half, and the frame's middle by 1 to 2 ms with fewer frames over 50 ms. Pictures with wrong geometry or
+flicker in arm 0 only, or an error line: a page went unseen, the change goes. Bytes that fall with the frame equal:
+kept by the copy queue's own counter. Otherwise kept and released.
+
+Result (the profile, three minutes in the world each, one arm held, LARP_CARD_TIMES on): arm 5 (whole,
+larp-20261209-062738) then arm 0 (pages, larp-20261209-063220), the heavy stretch in both from the event on.
+
+| In the stretch (three minutes) | arm 5, whole | arm 0, pages |
+|---|---|---|
+| Buffer objects on the copy queue, MB a frame | 22.8 | **0.58** |
+| The copy queue's batches | 8.5 a frame, 5.2 MB each | 7.3, 2.9 MB each |
+| The card's time between lists, ms a frame | 6.6 | **4.2** |
+| Of it, a submission sent and not begun | 3.9 | **2.8** |
+| Frame, middle of the 5 s medians | 36.5 to 37.4 ms | **33.3 (the cap)** |
+| 95th percentile of the 5 s windows | 38.5 to 40.9 ms | **34.0 to 34.3** most windows |
+| Whole run: middle; frames over 50 ms | 36.7 ms; 14 | **33.3 ms, 30.0 fps**; 18 |
+
+The heavy stretch is gone at the profile: the frame holds the cap of 30 through it. The pictures of arm 0 show
+the porch and the street as arm 5's do; no error line in either boot. The frames over 50 ms are the event's first
+seconds and a few loading hitches, in both arms.
+
+Result at the game's own detail (five minutes each, one arm held, back to back): arm 0 (pages,
+larp-20261209-063938) 40.3 ms in the middle, 24.8 fps, 347 frames over 50 ms; arm 5 (whole, larp-20261209-064622)
+42.6 ms, 23.5 fps, 485 over 50 ms and 3 over 100. No error line in either. The pages are 2.3 ms better in the middle
+there too, the same evening (0.8.3's 39.8 ms was another evening's run). Kept, on by default, and released in 0.8.4.
