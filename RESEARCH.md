@@ -3217,3 +3217,21 @@ copies rose from about 140 to 205 a frame, and the submission thread now reads e
 fingerprints it and copies what goes twice: the frames it sends late are the long ones. Removed. The blocks' bytes
 are cut only where the work is not on the submission thread's path (read where they are announced, or by a thread
 of their own ahead of the send).
+
+### The game's own detail after 0.8.4, traced (prediction)
+
+One traced boot of the game's own detail (two minutes traced, card times on), to choose the next cut. Expected: the
+frame about 39 ms, the card's work about 26 ms a frame and its time between lists down from 8 ms (0.8.3's map) to
+about 5; larp about 44 % of the path's samples, `stage_lists` its top function. If the card's work and gaps fill
+90 % of the frame or more, the next cut is on the card's side (what it waits for between lists); if not, it is the
+binding of each draw on the render threads.
+
+Result (gpc-20261209-073137, two minutes traced, 2,840 frames): the frame 41.1 ms on the traced path (39.9 untraced
+over the run), the card's work 25.6 ms a frame and 8.3 ms between lists, the card about 34 of 41 ms busy or waiting
+between lists. Between lists: 3.9 ms a submission not yet sent (the card idle for the processor, one stretch a frame,
+up to 12 ms), 2.2 ms a submission behind the copy queue, 1.3 ms behind the layer's copies back. The copy queue's
+batches run near the bus's speed (about 5 GB/s once begun); at the own detail it carries 19 MB of the fed heap's
+blocks, 4.5 MB of taken buffers and 0.3 to 5 MB of pieces a frame, about 4.4 ms of its time, so the copy queue has
+at most about 2 ms left to give here. `stage_lists` stays the path's top function of larp's (6.3 % of its samples),
+`larp_read_in_place` next (3.8 %, a third of it the blocks' reading on the submission thread). Next: the
+processor's path, the render threads' binding of each draw.
