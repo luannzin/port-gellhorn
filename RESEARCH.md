@@ -2776,3 +2776,13 @@ middle, 0.39 at the 90th, no error lines: kept. Of the path's samples (10,978), 
 driver 12 %; `State::bind` 36 %, inside it `stage_lists` 64 % (its own loop 19 % of `bind`, `list_entry_read` 42 %
 of `stage_lists`). The owned buffers' copy into upload memory (`shadow::owned_upload_held`, `larp_read_in_place`)
 is 5 % of the path; the heap pass's lock (`HEAP_PICKS`) under 0.1 ms.
+
+### Release 0.8.1's gate (prediction)
+
+The fed heap in blocks (card wait 6.5 to 4.1 ms) and the staged views kept: on the RX 7600's profile in City1, three
+minutes untraced, 33.5 to 34 ms in the middle (0.8.0: 34.6), no device error, no error line; the game's own detail,
+five minutes, under 41.4 ms. Released if neither is slower than 0.8.0 and no run has an error.
+
+Result: RX 7600's profile 33.6 ms in the middle, 29.8 fps (larp-20261209-000723: 10 frames over 50 ms, one over 100,
+no error line); the game's own detail 40.9 ms, 24.4 fps over five minutes (larp-20261209-001232: no error line).
+Both under 0.8.0's: released as 0.8.1.
