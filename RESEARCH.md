@@ -2688,3 +2688,38 @@ What bounds it now, from the same boot. The processor is not full: larp used 13.
 processor. The card: larp counts it 96 % busy, and its graphics queue's time is 25.5 ms a frame, of which 9.4 ms lie
 between lists in 220 stretches a frame, 7.0 ms of them a submission sent and not yet begun. The card's own work is
 about 16 ms; what holds it is waiting, stretch by stretch, for submissions to begin.
+
+### The fed heap by blocks: the prediction
+
+The copy queue carried 5,570 copies of the fed heap a frame on the RX 7600's profile (6,641 at the game's own detail),
+2.6 KB each, and every one of the 9.6 submissions a frame waited for it, 6.5 ms a frame of the graphics queue. Sorted
+by where they go, the copies of a send lie mostly within 4 KiB of each other: joined over the bytes between, 129
+blocks a frame, for about 1 MB more. Whether a copy queue's copy costs by its count (recording on the copy thread, the
+engine's packets) or by its bytes (a PCIe 3.0 x8 bus, about 6.5 GB/s, under 42 MB a frame) is the question.
+
+So the threads stop reading bytes when they announce: each notes its range, numbered, and a submission joins the
+ranges numbered before it into blocks (4 KiB apart or nearer, never over a range the card writes or dedup keeps) and
+reads each block from title memory then, after the feed's own copies. The title writes a heap range only where no
+work not yet run reads it, so bytes read later are as right as bytes read at the announcement.
+
+The boot: City1 with the RX 7600's profile, 180 s, untraced, against 34.6 ms (28.9 fps) the same evening.
+Prediction: the heap's copies from 5,570 to under 400 a frame, its megabytes 15 to 17, the wait behind the copy queue
+from 6.5 ms to under 3, the frame 31 to 33.3 ms. If the wait does not fall, the bus's bytes are the cost and the next
+step is fewer bytes (the buffer objects' 23 MB a frame); if the wait falls and the frame does not, the processor's path
+holds it. An error or a wrong picture: the change goes.
+
+### The fed heap by blocks: 133 copies a frame, the frame the same (larp-20261208-224837)
+
+City1, the RX 7600's profile, 180 s: 34.5 ms in the middle, 29.0 fps (28.7 on average), against 34.6 the same evening.
+11 frames over 50 ms, 1 over 100 ms, no error, the pictures the same scene drawn the same. The heap's copies: 133 a
+frame (5,570 before), 16.0 to 16.2 MB (14.7). The graphics queue's wait behind the copy queue: 4.1 ms a frame (6.5),
+its time between lists 8.6 ms (9.4); larp counts the card 91 % busy (96).
+
+So both: the copies' count cost 2.4 ms of the card's wait, and the bus's bytes the rest, 46 MB a frame now (the buffer
+objects' 25.5, the heap's 16, the taken buffers' 4.3). And the frame did not move: on this profile the processor's
+path holds it at 34.5 ms, as on the game's own detail. Kept: the card's time is lower, which a PC that waits for its
+card gets.
+
+The next boot traces the same profile with the blocks (100 s), for what the path is made of there. Prediction: as on
+the game's own detail, running on the render threads, larp's draw translation the largest share of the samples; the
+title's jobs about 5 ms on the path. Whatever share is largest is the next step.

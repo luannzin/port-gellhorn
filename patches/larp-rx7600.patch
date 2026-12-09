@@ -7881,24 +7881,26 @@ index 3a0a3a0c..b82982f1 100644
  }
  
 diff --git a/crates/larp-gpu/src/heapfeed.rs b/crates/larp-gpu/src/heapfeed.rs
-index da3a9c08..0b6f069d 100644
+index da3a9c08..4fb7de93 100644
 --- a/crates/larp-gpu/src/heapfeed.rs
 +++ b/crates/larp-gpu/src/heapfeed.rs
-@@ -24,6 +24,13 @@
+@@ -24,6 +24,15 @@
  //! was made for is worked out again under the lock before it is cut
  //! (`Feed`).
  //!
-+//! port-gellhorn: without the check, an announcing thread queues
-+//! its copies on a queue of its own, cut from upload memory of its own
-+//! ([`written_own`]), and takes no lock of the feed's (dedup's large and kept
-+//! ranges excepted); every copy is
-+//! numbered ([`SEQ`]) and a submission takes them in number order
-+//! ([`take_for_send`]).
++//! port-gellhorn: without the check, an announcing thread notes the range on
++//! a list of its own, numbered ([`SEQ`]), and reads no bytes and takes no lock
++//! of the feed's (dedup's large and kept ranges excepted; [`written_own`]). A
++//! submission takes the ranges numbered before it, joins those less than 4
++//! KiB apart into blocks and reads each block's bytes from title memory then,
++//! after the feed's own copies ([`take_for_send`]): some 6,600 copies a frame
++//! become some 130, and title memory, which the title writes only where no
++//! work not yet run reads, is read once.
 +//!
  //! Diagnostics builds, `LARP_HEAP_CHECK=1`: the feed keeps a model in
  //! the PC's memory of every byte it queued, the first fill's included, and
  //! at each flip ([`flipped`]) compares title memory with it over the heap's
-@@ -52,7 +59,7 @@
+@@ -52,7 +61,7 @@
  //! list was sent beside, or never within [`FOLLOW_FLIPS`] flips.
  
  use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -7907,7 +7909,7 @@ index da3a9c08..0b6f069d 100644
  
  use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
  
-@@ -192,6 +199,8 @@ pub(crate) struct Queued {
+@@ -192,6 +201,8 @@ pub(crate) struct Queued {
      pub(crate) arena: Option<usize>,
      pub(crate) at: u64,
      pub(crate) len: u64,
@@ -7916,7 +7918,7 @@ index da3a9c08..0b6f069d 100644
  }
  
  /// The card buffer and what it is of.
-@@ -216,9 +225,15 @@ struct Feed {
+@@ -216,9 +227,15 @@ struct Feed {
      heap: Option<Heap>,
      queued: Vec<Queued>,
      staging: Staging,
@@ -7935,7 +7937,7 @@ index da3a9c08..0b6f069d 100644
      /// The heap's named parts ([`regions`]), for the check's report.
      #[cfg(feature = "diagnostics")]
      regions: Vec<Region>,
-@@ -232,11 +247,24 @@ struct Feed {
+@@ -232,11 +249,24 @@ struct Feed {
      follow: Follow,
  }
  
@@ -7945,7 +7947,7 @@ index da3a9c08..0b6f069d 100644
 +
 +/// port-gellhorn: with dedup, the title ranges whose card bytes it keeps or
 +/// is comparing (`Feed::last_sent`, `Feed::reserving`), set under the
-+/// feed's lock (`Feed::spans_now`): a thread's own copies keep out of them
++/// feed's lock (`Feed::spans_now`): a thread's own ranges keep out of them
 +/// ([`written_own`]).
 +static DEDUP_SPANS: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
 +
@@ -7961,7 +7963,7 @@ index da3a9c08..0b6f069d 100644
      #[cfg(feature = "diagnostics")]
      regions: Vec::new(),
      #[cfg(feature = "diagnostics")]
-@@ -268,10 +296,17 @@ fn feed() -> std::sync::MutexGuard<'static, Feed> {
+@@ -268,10 +298,13 @@ fn feed() -> std::sync::MutexGuard<'static, Feed> {
  }
  
  pub(crate) fn trim_uploads(finished: u64, now: u64) {
@@ -7970,17 +7972,13 @@ index da3a9c08..0b6f069d 100644
          Ok(mut feed) => feed.staging.trim(finished, now),
          Err(_) => return,
      };
-+    if let Ok(locals) = LOCALS.try_lock() {
-+        for local in locals.iter() {
-+            if let Ok(mut local) = local.try_lock() {
-+                released.extend(local.staging.trim(finished, now));
-+            }
-+        }
++    if let Ok(mut blocks) = BLOCKS.try_lock() {
++        released.extend(blocks.trim(finished, now));
 +    }
      if !released.is_empty() {
          tracing::debug!(arenas = released.len(), "fed graphics heap: released idle upload arenas");
      }
-@@ -320,14 +355,43 @@ fn take(src: usize, dst: *mut u8, len: usize) {
+@@ -320,14 +353,44 @@ fn take(src: usize, dst: *mut u8, len: usize) {
          return;
      }
      count(FAULTED, 1);
@@ -7994,11 +7992,12 @@ index da3a9c08..0b6f069d 100644
      }
  }
  
-+/// port-gellhorn: every copy's number, the feed's and the threads' own
-+/// ([`Local`]): a send takes those numbered below the count at its start,
-+/// in number order ([`take_for_send`]). A copy is numbered before its bytes are
-+/// read, so of two copies of the same bytes the later numbered one read
-+/// them after the announcement of the other.
++/// port-gellhorn: every copy's number, the feed's, and the threads' ranges
++/// ([`Local`]): a send takes those numbered below the count at its start
++/// ([`take_for_send`]). A copy of the feed's is numbered before its bytes
++/// are read, so of two copies of the same bytes the later numbered one read
++/// them after the announcement of the other; a range's bytes are read at
++/// the send, after the feed's copies.
 +static SEQ: AtomicU64 = AtomicU64::new(0);
 +
 +/// Upload memory for a copy of `len` bytes to offset `at` of the card
@@ -8026,7 +8025,7 @@ index da3a9c08..0b6f069d 100644
  impl Feed {
      /// Title bytes `[from, to)` of the heap into upload memory, and their
      /// copy queued, in this one section of the feed's lock. `made`: upload
-@@ -336,28 +400,366 @@ impl Feed {
+@@ -336,28 +399,351 @@ impl Feed {
      /// with the lock let go. `Err`: the range needs upload memory not yet
      /// made, and nothing was taken or queued.
      fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
@@ -8075,32 +8074,40 @@ index da3a9c08..0b6f069d 100644
      }
  }
  
-+/// port-gellhorn: a thread's own copies of the fed heap and the upload
-+/// memory they are cut from, behind a lock only the thread and a send take
-+/// ([`written_own`], [`take_for_send`]).
-+struct Local {
-+    queued: Vec<Queued>,
-+    staging: Staging,
++/// port-gellhorn: a range of the card buffer `[at, at + len)` a thread
++/// announced, numbered ([`SEQ`]); its bytes are read at the send
++/// ([`take_for_send`]).
++struct Announced {
++    at: u64,
++    len: u64,
++    seq: u64,
 +}
 +
-+/// Each thread's [`Local`], once it announced, for the sends.
-+static LOCALS: Mutex<Vec<Arc<Mutex<Local>>>> = Mutex::new(Vec::new());
++/// A thread's announced ranges in number order, behind a lock only the
++/// thread and a send take ([`written_own`]).
++type Local = Mutex<Vec<Announced>>;
 +
-+/// A thread's arenas: 17 MB a frame go up between about twenty threads.
-+const THREAD_ARENA: u64 = 4 << 20;
++/// Each thread's [`Local`], once it announced, for the sends.
++static LOCALS: Mutex<Vec<Arc<Local>>> = Mutex::new(Vec::new());
 +
 +thread_local! {
-+    static MINE: Arc<Mutex<Local>> = {
-+        let staging = Staging::new("upload memory of the fed graphics heap (a thread's)", uploads_made);
-+        let local = Arc::new(Mutex::new(Local { queued: Vec::new(), staging: staging.with_arena(THREAD_ARENA) }));
++    static MINE: Arc<Local> = {
++        let local = Arc::new(Mutex::new(Vec::new()));
 +        LOCALS.lock().unwrap_or_else(|e| e.into_inner()).push(local.clone());
 +        local
 +    };
 +}
 +
-+/// port-gellhorn: whether an announcement queues its copies on its own
-+/// thread ([`written_own`]). The render threads announce about 9,500 ranges
-+/// a frame; under the feed's one lock they waited 33 ms a frame for it
++/// Upload memory of the sends' blocks ([`take_for_send`]).
++static BLOCKS: Mutex<Staging> = Mutex::new(Staging::new("upload memory of the fed graphics heap's blocks", uploads_made));
++
++/// Announced ranges this far apart or nearer go up as one block, the bytes
++/// between included (a copy queue's copy costs more than 4 KiB of bytes).
++const BLOCK_GAP: u64 = 4096;
++
++/// port-gellhorn: whether an announcement goes on its thread's own list
++/// ([`written_own`]). The render threads announce about 9,500 ranges a
++/// frame; under the feed's one lock they waited 33 ms a frame for it
 +/// between them, most of it in handing the lock on (RESEARCH.md, section
 +/// 14). Not with the check, whose model is the feed's; off in the
 +/// stepper's arm 1, for a measure in one boot.
@@ -8118,64 +8125,41 @@ index da3a9c08..0b6f069d 100644
 +    false
 +}
 +
-+/// [`written`] on the announcing thread's own queue, with no lock of the
++/// [`written`] on the announcing thread's own list, with no lock of the
 +/// feed's: what of `[address, end)` lies in the heap, outside the card's
-+/// own ranges, is taken into the thread's upload memory and its copy queued.
-+/// With dedup, a range it keeps or compares and a large one go through the
-+/// feed's lock: `Some(at)`, where [`written`] goes on from with it.
-+fn written_own(mine: &Mutex<Local>, address: usize, end: usize, event: Event) -> Option<usize> {
++/// own ranges, is noted and numbered. With dedup, a range it keeps or
++/// compares and a large one go through the feed's lock: `Some(at)`, where
++/// [`written`] goes on from with it.
++fn written_own(mine: &Local, address: usize, end: usize, event: Event) -> Option<usize> {
 +    let (start, stop) = (RANGE[0].load(Ordering::Acquire) as usize, RANGE[1].load(Ordering::Acquire) as usize);
 +    let (from, to) = (address.max(start), end.min(stop));
 +    if from >= to {
 +        return None;
 +    }
 +    let pieces = outside(from, to, &CARDS_OWN.read().unwrap_or_else(|e| e.into_inner()));
-+    let dedup = dedup_on();
-+    let mut counted = false;
-+    let mut made: Option<Made> = None;
-+    let mut next = 0;
-+    loop {
-+        let want = {
-+            // Read-locked till this section's copies are queued: no range is
-+            // kept or compared anew meanwhile (`Feed::spans_now`).
-+            let spans = DEDUP_SPANS.read().unwrap_or_else(|e| e.into_inner());
-+            if dedup && pieces[next..].iter().any(|&(a, b)| b - a >= BIG || spans.iter().any(|&(s, e)| s < b && a < e)) {
-+                return Some(pieces[next].0);
-+            }
-+            if !counted {
-+                counted = true;
-+                let kept: usize = pieces.iter().map(|&(a, b)| b - a).sum();
-+                if kept < to - from {
-+                    count(REFUSED, 1);
-+                    count(REFUSED + 1, (to - from - kept) as u64);
-+                }
-+            }
-+            let mut local = mine.lock().unwrap_or_else(|e| e.into_inner());
-+            let Local { queued, staging } = &mut *local;
-+            loop {
-+                let Some(&(a, b)) = pieces.get(next) else { break None };
-+                match place(queued, staging, (a - start) as u64, (b - a) as u64, &mut made) {
-+                    Ok(data) => {
-+                        take(a, data, b - a);
-+                        QUEUED.store(true, Ordering::Release);
-+                        count(2 * event as usize, 1);
-+                        count(2 * event as usize + 1, (b - a) as u64);
-+                        next += 1;
-+                    }
-+                    Err(want) => break Some(want),
-+                }
-+            }
-+        };
-+        drop(made.take());
-+        let want = want?;
-+        match want.make() {
-+            Some(m) => made = Some(m),
-+            None => {
-+                no_upload_memory();
-+                return None;
-+            }
-+        }
++    // Read-locked till the ranges are numbered: no range is kept or compared
++    // anew meanwhile (`Feed::spans_now`).
++    let spans = DEDUP_SPANS.read().unwrap_or_else(|e| e.into_inner());
++    if dedup_on() && pieces.iter().any(|&(a, b)| b - a >= BIG || spans.iter().any(|&(s, e)| s < b && a < e)) {
++        return Some(from);
 +    }
++    let kept: usize = pieces.iter().map(|&(a, b)| b - a).sum();
++    if kept < to - from {
++        count(REFUSED, 1);
++        count(REFUSED + 1, (to - from - kept) as u64);
++    }
++    let mut mine = mine.lock().unwrap_or_else(|e| e.into_inner());
++    for (a, b) in pieces {
++        let (at, len) = ((a - start) as u64, (b - a) as u64);
++        match mine.last_mut() {
++            Some(last) if last.at + last.len == at => last.len += len,
++            _ => mine.push(Announced { at, len, seq: SEQ.fetch_add(1, Ordering::AcqRel) }),
++        }
++        count(2 * event as usize, 1);
++        count(2 * event as usize + 1, len);
++    }
++    QUEUED.store(true, Ordering::Release);
++    None
 +}
 +
 +// `LARP_HEAP_DEDUP=1` (off unless set): a range of [`BIG`] bytes or more
@@ -8401,13 +8385,13 @@ index da3a9c08..0b6f069d 100644
  /// No upload memory could be made for a range of the heap: it did not go
  /// up (said once).
  fn no_upload_memory() {
-@@ -501,9 +903,16 @@ pub fn written(address: usize, len: usize, event: Event) {
+@@ -501,9 +887,16 @@ pub fn written(address: usize, len: usize, event: Event) {
      if stop != 0 && (address >= stop || end <= start) {
          return;
      }
 -    // Where the bytes not yet queued begin, and upload memory made for the
 -    // range there.
-+    // Where the bytes not yet queued begin (on the thread's own queue up to
++    // Where the bytes not yet queued begin (on the thread's own list up to
 +    // there), and upload memory made for the range there.
      let mut at = address;
 +    if own_copies() {
@@ -8420,7 +8404,7 @@ index da3a9c08..0b6f069d 100644
      let mut made: Option<Made> = None;
      // Whether this announcement is counted among those refused in part.
      let mut refused = false;
-@@ -520,11 +929,30 @@ pub fn written(address: usize, len: usize, event: Event) {
+@@ -520,11 +913,30 @@ pub fn written(address: usize, len: usize, event: Event) {
          let (start, from, to) = (heap.start, at.max(heap.start), end.min(heap.end));
          // The range that wants upload memory, and where it begins.
          let mut wanted: Option<(Want, usize)> = None;
@@ -8453,7 +8437,7 @@ index da3a9c08..0b6f069d 100644
                      Ok(()) => {
                          kept += b - a;
                          count(2 * event as usize, 1);
-@@ -542,7 +970,7 @@ pub fn written(address: usize, len: usize, event: Event) {
+@@ -542,7 +954,7 @@ pub fn written(address: usize, len: usize, event: Event) {
                  }
              }
              // The card's own bytes passed over in this section.
@@ -8462,7 +8446,7 @@ index da3a9c08..0b6f069d 100644
              if kept < passed {
                  if !refused {
                      count(REFUSED, 1);
-@@ -553,6 +981,21 @@ pub fn written(address: usize, len: usize, event: Event) {
+@@ -553,6 +965,21 @@ pub fn written(address: usize, len: usize, event: Event) {
          }
          drop(feed);
          count(HELD_US, held.elapsed().as_micros() as u64);
@@ -8484,7 +8468,7 @@ index da3a9c08..0b6f069d 100644
          // Made for a range that came out otherwise: dropped unlocked.
          drop(made.take());
          let Some((want, a)) = wanted else { return };
-@@ -593,7 +1036,15 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
+@@ -593,7 +1020,15 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
              _ => joined.push((a, b)),
          }
      }
@@ -8501,7 +8485,7 @@ index da3a9c08..0b6f069d 100644
  }
  
  /// The heap's named parts are now `named` (the title's frame heaps' buffers
-@@ -654,9 +1105,10 @@ fn check() {
+@@ -654,9 +1089,10 @@ fn check() {
      // The bytes that differ, by named part; the last count is of those in
      // none.
      let mut by_part = vec![0u64; feed.regions.len() + 1];
@@ -8514,7 +8498,7 @@ index da3a9c08..0b6f069d 100644
      };
      let mut now = vec![0u8; CHUNK];
      let (mut bytes, mut pages, mut in_own, mut unread) = (0u64, 0u64, 0u64, 0u64);
-@@ -1288,7 +1740,8 @@ fn compare(ranges: &[(u64, u64, Asker)], sent: Sent) {
+@@ -1288,7 +1724,8 @@ fn compare(ranges: &[(u64, u64, Asker)], sent: Sent) {
          READS[at].fetch_add(n, Ordering::Relaxed);
      };
      let mut feed = feed();
@@ -8524,7 +8508,7 @@ index da3a9c08..0b6f069d 100644
      let (Some(heap), Some(model)) = (heap.as_ref(), model.as_ref()) else { return };
      let transient = (TRANSIENT[0].load(Ordering::Relaxed) as usize, TRANSIENT[1].load(Ordering::Relaxed) as usize);
      let late = FLIPS.load(Ordering::Relaxed).saturating_sub(sent.recorded);
-@@ -1536,9 +1989,66 @@ pub(crate) fn line(frames: f64) {
+@@ -1536,9 +1973,76 @@ pub(crate) fn line(frames: f64) {
          n(c[HELD_US]),
          n(c[FAULTED]),
      );
@@ -8534,7 +8518,17 @@ index da3a9c08..0b6f069d 100644
  
 +#[cfg(test)]
 +mod dedup_tests {
-+    use super::changed_runs;
++    use super::{changed_runs, joined};
++
++    #[test]
++    fn ranges_join_into_blocks_but_over_what_they_skip() {
++        let own = [(0, 10), (5, 20), (20, 30), (30 + 4096, 5000), (9200, 9300), (13000, 13010), (16900, 17000)];
++        // Joined: overlapping, touching, 4096 apart; apart: 4200 bytes, and a
++        // gap over a skipped span (not one that ends where the gap begins).
++        assert_eq!(joined(&own, &[(9100, 9300), (14000, 14010)]), [(0, 5000), (9200, 13010), (16900, 17000)]);
++        assert_eq!(joined(&own, &[]), [(0, 5000), (9200, 17000)]);
++        assert_eq!(joined(&own, &[(100, 200)]), [(0, 30), (4126, 5000), (9200, 17000)]);
++    }
 +
 +    #[test]
 +    fn unchanged_sends_nothing() {
@@ -8591,18 +8585,109 @@ index da3a9c08..0b6f069d 100644
  /// How the copies of the sends since the last line lie in the card buffer
  /// ([`lie`]): sends, their copies; of the copies, sorted by where they go
  /// in their send and each held against the furthest byte those before it
-@@ -1613,18 +2123,39 @@ pub(crate) fn queued() -> bool {
+@@ -1612,19 +2116,124 @@ pub(crate) fn queued() -> bool {
+     QUEUED.load(Ordering::Acquire)
  }
  
++impl Feed {
++    /// port-gellhorn: the blocks the threads' announced ranges `own` (card
++    /// buffer offsets, heap start `start`) go up as: sorted, and joined where
++    /// they meet or lie [`BLOCK_GAP`] apart or nearer, unless the bytes
++    /// between hold a range the card alone writes or, with dedup, one it keeps
++    /// or compares. A range that meets one of those does what an announcement
++    /// through the feed does ([`written`]): the kept bytes it meets are
++    /// forgotten, a compare it meets sends whole.
++    fn blocks(&mut self, start: usize, mut own: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
++        own.sort_unstable_by_key(|r| r.0);
++        let offsets = |(a, b): (usize, usize)| (a.saturating_sub(start) as u64, b.saturating_sub(start) as u64);
++        let dedup = dedup_on() && !(self.last_sent.is_empty() && self.reserving.is_empty());
++        if dedup {
++            for &(a, b) in &own {
++                let (a, b) = (start + a as usize, start + b as usize);
++                self.forget_sent(a, b);
++                self.mark_conflicts(a, b, None);
++            }
++        }
++        // What the bytes between two ranges may not hold, sorted by start.
++        let mut skip: Vec<(u64, u64)> = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner()).iter().map(|&r| offsets(r)).collect();
++        if dedup {
++            skip.extend(self.last_sent.iter().map(|s| offsets((s.at, s.at + s.bytes.len()))));
++            skip.extend(self.reserving.iter().map(|r| offsets((r.from, r.to))));
++            skip.sort_unstable_by_key(|s| s.0);
++        }
++        joined(&own, &skip)
++    }
++}
++
++/// Ranges `own`, sorted by start, joined where they meet or lie
++/// [`BLOCK_GAP`] apart or nearer with no span of `skip` (sorted by start)
++/// in the bytes between.
++fn joined(own: &[(u64, u64)], skip: &[(u64, u64)]) -> Vec<(u64, u64)> {
++    // The furthest end of the spans up to each: a gap `[a, b)` meets a span
++    // if one starting before `b` ends past `a`.
++    let reach: Vec<u64> = skip.iter().scan(0, |far, s| { *far = s.1.max(*far); Some(*far) }).collect();
++    let meets = |a: u64, b: u64| {
++        let n = skip.partition_point(|s| s.0 < b);
++        n > 0 && reach[n - 1] > a
++    };
++    let mut blocks: Vec<(u64, u64)> = Vec::new();
++    for &(a, b) in own {
++        if let Some(last) = blocks.last_mut()
++            && (a <= last.1 || a - last.1 <= BLOCK_GAP && !meets(last.1, a))
++        {
++            last.1 = last.1.max(b);
++            continue;
++        }
++        blocks.push((a, b));
++    }
++    blocks
++}
++
++/// port-gellhorn: each block `[a, b)` of the card buffer (heap start
++/// `start`) read from title memory into upload memory cut for send `number`
++/// and its copy put after `queued`: the bytes as they are now, at least as
++/// late as any copy before it holds.
++fn read_blocks(blocks: &[(u64, u64)], start: usize, number: u64, queued: &mut Vec<Queued>) {
++    let mut made: Option<Made> = None;
++    let mut next = 0;
++    while next < blocks.len() {
++        let want = {
++            let mut staging = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
++            loop {
++                let Some(&(a, b)) = blocks.get(next) else { break None };
++                match staging.cut_from(b - a, &mut made) {
++                    Ok(Piece { buffer, offset, data, arena }) => {
++                        staging.taken(arena, number);
++                        take(start + a as usize, data, (b - a) as usize);
++                        queued.push(Queued { buffer, offset, arena, at: a, len: b - a, seq: u64::MAX });
++                        next += 1;
++                    }
++                    Err(want) => break Some(want),
++                }
++            }
++        };
++        drop(made.take());
++        let Some(want) = want else { break };
++        match want.make() {
++            Some(m) => made = Some(m),
++            None => {
++                no_upload_memory();
++                break;
++            }
++        }
++    }
++}
++
  /// Drains queued fed-heap copies for submission `number` so `Host::submit`
 -/// can batch them with disjoint `small_send` copies in one `copy_send` call.
 +/// can batch them with disjoint `small_send` copies in one `copy_send` call:
-+/// the feed's and those the threads numbered before this ([`SEQ`]; one
-+/// numbered after goes with a later submission), in number order, their
-+/// pieces taken by `number`.
++/// the feed's in number order, then the blocks of the ranges the threads
++/// numbered before this ([`SEQ`]; one numbered after goes with a later
++/// submission, [`Feed::blocks`], [`read_blocks`]), their pieces taken by
++/// `number`.
  pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
 -    let (queued, buffer) = {
-+    let (mut queued, buffer, below) = {
++    let (mut queued, buffer, start, blocks) = {
          let mut feed = feed();
          QUEUED.store(false, Ordering::Release);
 +        // Every copy of the feed's is numbered under its lock, so below this.
@@ -8611,30 +8696,25 @@ index da3a9c08..0b6f069d 100644
          for q in &queued {
              feed.staging.taken(q.arena, number);
          }
-         let heap = feed.heap.as_ref()?;
+-        let heap = feed.heap.as_ref()?;
 -        (queued, heap.shadow.buffer.clone())
-+        (queued, heap.shadow.buffer.clone(), below)
-     };
-+    // A thread numbers a copy under its own lock and holds it till the bytes
-+    // are in: one numbered below `below` is in its queue once its lock is had.
-+    let feed_copies = queued.len();
-+    let locals = LOCALS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-+    for local in locals {
-+        let mut local = local.lock().unwrap_or_else(|e| e.into_inner());
-+        let Local { queued: own, staging } = &mut *local;
-+        let n = own.partition_point(|q| q.seq < below);
-+        for q in own.drain(..n) {
-+            staging.taken(q.arena, number);
-+            queued.push(q);
++        let (buffer, start) = feed.heap.as_ref().map(|h| (h.shadow.buffer.clone(), h.start))?;
++        // A thread numbers a range under its own lock: one numbered below
++        // `below` is on its list once its lock is had.
++        let mut own = Vec::new();
++        for local in LOCALS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
++            let mut local = local.lock().unwrap_or_else(|e| e.into_inner());
++            let n = local.partition_point(|r| r.seq < below);
++            own.extend(local.drain(..n).map(|r| (r.at, r.at + r.len)));
 +        }
-+    }
-+    if queued.len() > feed_copies {
-+        queued.sort_unstable_by_key(|q| q.seq);
-+    }
++        let blocks = feed.blocks(start, own);
++        (queued, buffer, start, blocks)
+     };
++    read_blocks(&blocks, start, number, &mut queued);
      if queued.is_empty() {
          return None;
      }
-@@ -1639,22 +2170,7 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
+@@ -1639,22 +2248,7 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
  /// pieces taken by `number`. The submission's queue goes behind them where
  /// its lists are sent (`Host::behind_copies`).
  pub(crate) fn send(host: &crate::host::Host, number: u64) {
@@ -13074,30 +13154,10 @@ index a8babf83..511d416a 100644
          }
          let width = size.max(1).next_multiple_of(chunk);
 diff --git a/crates/larp-gpu/src/staging.rs b/crates/larp-gpu/src/staging.rs
-index 1b5cdbe0..e4d55918 100644
+index 1b5cdbe0..ebdc6fba 100644
 --- a/crates/larp-gpu/src/staging.rs
 +++ b/crates/larp-gpu/src/staging.rs
-@@ -8,8 +8,8 @@
- //! caller retires once its copy is on a queue.
- //!
- //! Each user keeps its own [`Staging`] behind its own lock (the buffer
--//! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`): the
--//! arenas are written only under it.
-+//! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`, and
-+//! each thread that announces to it): the arenas are written only under it.
- //!
- //! The lock protects the arenas; the host's call that makes upload memory is
- //! made with no lock held, since the submitting thread waits for the users'
-@@ -84,6 +84,8 @@ pub(crate) struct Staging {
-     current: Option<usize>,
-     /// The name its arenas are given on the host.
-     name: &'static str,
-+    /// Bytes of each of its arenas ([`ARENA`] unless [`Staging::with_arena`]).
-+    arena: u64,
-     /// Told of every upload buffer made: whether an arena, and its bytes.
-     made: fn(bool, u64),
- }
-@@ -93,11 +95,23 @@ pub(crate) struct Staging {
+@@ -93,6 +93,13 @@ pub(crate) struct Staging {
  // free-threaded.
  unsafe impl Send for Staging {}
  
@@ -13111,25 +13171,7 @@ index 1b5cdbe0..e4d55918 100644
  impl Staging {
      /// No arenas yet. `name`: what its arenas are called on the host;
      /// `made`: told of each upload buffer made (whether an arena, bytes).
-     pub(crate) const fn new(name: &'static str, made: fn(bool, u64)) -> Staging {
--        Staging { arenas: Vec::new(), current: None, name, made }
-+        Staging { arenas: Vec::new(), current: None, name, made, arena: ARENA }
-+    }
-+
-+    /// The same, with arenas of `arena` bytes (at least [`ARENA_PIECE_MOST`]).
-+    pub(crate) fn with_arena(self, arena: u64) -> Staging {
-+        Staging { arena: arena.max(ARENA_PIECE_MOST), ..self }
-     }
- 
-     /// Upload memory for `len` bytes: from an arena, or a buffer of its own
-@@ -105,12 +119,12 @@ impl Staging {
-     /// memory not yet made, what is wanted, which the caller makes with its
-     /// lock let go and cuts from with [`Staging::cut_with`].
-     pub(crate) fn cut(&mut self, len: u64) -> Result<Piece, Want> {
--        let (name, made) = (self.name, self.made);
--        let want = |own| Want { len, own, name, made };
-+        let (name, made, arena) = (self.name, self.made, self.arena);
-+        let want = |own| Want { len, own, name, made, arena };
+@@ -110,7 +117,7 @@ impl Staging {
          if len > ARENA_PIECE_MOST {
              return Err(want(true));
          }
@@ -13138,7 +13180,7 @@ index 1b5cdbe0..e4d55918 100644
          if !self.has_room(piece) {
              let finished = crate::host::finished();
              let free = self
-@@ -151,7 +165,7 @@ impl Staging {
+@@ -151,7 +158,7 @@ impl Staging {
          } else {
              self.arenas[i] = arena;
          }
@@ -13147,14 +13189,11 @@ index 1b5cdbe0..e4d55918 100644
          if !self.has_room(piece) {
              self.current = Some(i);
          }
-@@ -173,10 +187,28 @@ impl Staging {
+@@ -176,7 +183,25 @@ impl Staging {
+         self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
      }
  
-     fn has_room(&self, piece: u64) -> bool {
--        self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
-+        self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= self.arena)
-+    }
-+
+-    /// A piece of `piece` bytes (on 16) from the current arena, which has
 +    /// Extends the previous cut from `arena` in-place by `len` bytes if
 +    /// `arena` is still the current arena, its cursor is at `expected_offset`,
 +    /// and it has room for `len` more bytes. Does not count another waiting
@@ -13164,46 +13203,19 @@ index 1b5cdbe0..e4d55918 100644
 +            return None;
 +        }
 +        let a = self.arenas.get_mut(arena)?.as_mut()?;
-+        if a.used != expected_offset || a.used + len > self.arena {
++        if a.used != expected_offset || a.used + len > ARENA {
 +            return None;
 +        }
 +        let at = a.used;
 +        a.used += len;
 +        // SAFETY: inside the arena's mapping (`ARENA` bytes).
 +        Some(unsafe { a.data.add(at as usize) })
-     }
- 
--    /// A piece of `piece` bytes (on 16) from the current arena, which has
++    }
++
 +    /// A piece of `piece` bytes from the current arena, which has
      /// room for it.
      fn cut_current(&mut self, piece: u64) -> Piece {
          let i = self.current.expect("an arena with room is current");
-@@ -221,6 +253,7 @@ pub(crate) struct Want {
-     own: bool,
-     name: &'static str,
-     made: fn(bool, u64),
-+    arena: u64,
- }
- 
- impl Want {
-@@ -228,7 +261,7 @@ impl Want {
-     /// call may wait). `None` if the host made no upload buffer.
-     pub(crate) fn make(self) -> Option<Made> {
-         let host = host()?;
--        let bytes = if self.own { self.len } else { ARENA };
-+        let bytes = if self.own { self.len } else { self.arena };
-         let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, bytes)?;
-         if !self.own {
-             let name = self.name;
-@@ -269,7 +302,7 @@ mod tests {
-     #[ignore = "requires D3D12 upload buffers"]
-     fn trimming_a_spare_preserves_the_indices_of_queued_uploads() {
-         let mut staging = Staging::new("test upload", |_, _| {});
--        let make = || Want { len: ARENA_PIECE_MOST, own: false, name: "test upload", made: |_, _| {} }.make().unwrap();
-+        let make = || Want { len: ARENA_PIECE_MOST, own: false, name: "test upload", made: |_, _| {}, arena: ARENA }.make().unwrap();
-         let first = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
-         for _ in 1..ARENA / ARENA_PIECE_MOST {
-             let piece = staging.cut(ARENA_PIECE_MOST).ok().unwrap();
 diff --git a/crates/larp-gpu/src/tablefill.rs b/crates/larp-gpu/src/tablefill.rs
 index b7b0c659..551135d9 100644
 --- a/crates/larp-gpu/src/tablefill.rs
