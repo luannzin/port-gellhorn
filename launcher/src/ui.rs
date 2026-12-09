@@ -1319,7 +1319,9 @@ impl App {
                         self.bring_in(&dir, &name);
                     }
                 });
-                ui.label(muted(dir.display().to_string()));
+                // Below the user's folder, which says nothing new and names their account.
+                let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+                ui.label(muted(dir.strip_prefix(&home).unwrap_or(&dir).display().to_string()));
                 ui.add_space(8.0);
             }
             if look::button(ui, !locked, t("Pick the other port's folder")).clicked() {
