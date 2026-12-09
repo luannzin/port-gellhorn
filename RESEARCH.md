@@ -2828,3 +2828,67 @@ small fed buffers inside it). That kind is older than the change: 5 of the 197 l
 more before the release: released if that run is clean and no slower.
 
 The second run of the own detail (run 011841): 40.1 ms in the middle (24.9 fps), no error line. Released as 0.8.2.
+
+### What holds the bind after 0.8.2 (prediction)
+
+A traced boot of 0.8.2's engine on the RX 7600's profile, no stepper: the path about 34.5 ms in the middle, `State::bind`
+still the largest of larp's parts. No change rides on it; it picks the next cut: the largest item of larp's own on the
+path, by function and by source line.
+
+Result (gpc-20261209-014544, 75 s traced; the first try, gpc-20261209-013748, quit at 200 s while the sampler wrote
+and lost its names, so `gellhorn-map` now stops at a record cut by the file's end): 34.61 ms in the middle. Of the
+path's samples larp is 48.9 %, the title 22.1 %, the driver 13.5 %. `State::bind` is on the stack in 37.8 %;
+the title's indirect executions (`list::execute_indirect`) in 32.2 %, its main way of drawing: 62 % of them is
+`prepare_with` and its bind, 9 % the host's own call. Self: `stage_lists` 7.9 %, `larp_read_in_place` 4.4 %
+(the owned uploads' copies, 87 % from `safecopy::read`), `bind` 3.4 %, `list_entry_read` 1.9 %.
+
+### The recording threads against the job workers (prediction)
+
+The title runs its job workers at "highest" (larp's frame-thread note); its recording threads, on which larp's
+translation and the whole path run, lie lower, and on this Xeon each recording thread shares its core with another
+hardware thread most of its time. The job workers' 240 ms of work a frame is off the path (2.8 ms on it). Three arms
+of the stepper (`GELLHORN_STEP=10,0,4,5,6`, a new list form of it), each thread following at its next operation:
+arm 4 the recording threads at least "highest", arm 5 the job workers at most "normal", arm 6 the recording threads
+on the first nine cores' hardware threads and the job workers on the other five cores'. Prediction: if the path's
+running stretches lose time to preemption or to a busy sibling, arm 4 or 6 is 1 to 4 ms shorter than arm 0; arm 5
+the same or shorter; a job-bound frame would show as a longer arm 6. Kept (as the default, with the cores from
+larp's placement) at 1 ms or more in the middle with no new error lines.
+
+Result (gpc-20261209-015425, four arms of 1,200 to 1,460 frames): arm 0 33.78 ms in the middle, 90th 36.92; arm 4
+(recording threads "highest") 33.84 and 36.76; arm 5 (job workers "normal") 33.90 and 37.09; arm 6 (cores apart)
+33.28 and **33.94**, 30.1 fps. The title runs its recording threads at "normal" (one "above normal") and its job
+workers at "highest" (one "time critical"): priority changes nothing, the shared cores do. In arm 6 the profile holds
+its 30 cap at the 90th percentile, so the cap hides how much shorter the path got. The next boot runs the game's own
+detail (about 40 ms, no cap reached) with splits of 8, 9 and 10 cores, and one with each recording thread on a core
+of its own but sharing it (even hardware threads; job workers on the odd ones).
+
+Prediction for that boot (the game's own detail, `GELLHORN_STEP=8,0,6,7,8,9`): arm 6 2 to 5 ms shorter than arm 0
+in the middle; the best split kept as the default with cores counted from the host's topology. If arm 9 (a core of
+its own, shared) matches arm 6, a busy sibling is not the cause and only the job workers' crowding is.
+
+Result (gpc-20261209-020245, the game's own detail, 750 to 990 frames an arm): arm 0 40.44 ms in the middle, 90th
+45.78; arm 6 (nine cores) 39.59 and 45.34; arm 7 (ten) 40.43 and 46.74; arm 8 (eight) 39.92 and 45.50; arm 9 (each
+recording thread beside a job worker on one core) 41.15 and 47.46. Nine cores is the best split, 0.85 ms here; a
+recording thread with a job worker on its core's other hardware thread is slower. At the heavier detail the job
+workers' five cores are fuller, so the gain is smaller than on the profile. One more boot: the profile without its
+cap (`LARP_FRAME_RATE=60`), arms 0, 6 and 8. Prediction: arm 6 1.5 to 3 ms shorter than arm 0 in the middle; kept
+as the default if 1 ms or more there.
+
+Result (gpc-20261209-020928, the profile without its cap, 1,770 to 1,995 frames an arm): arm 0 34.27 ms in the
+middle, 90th 37.68; arm 6 (nine cores) **32.68** and 36.12, 30.1 fps; arm 8 (eight) 33.45 and 36.68. 1.59 ms in the
+middle: kept. It is now the default where the host has one processor group, all its cores of one class, twelve or
+more: the recording threads on the first `cores - 5` cores (nine at most), the job workers on the others, each bound
+at its first operation; the job workers' hook (`gellhorn_pc::jobs`) is placed for it, trace or not. Fewer cores, a
+hybrid processor, or `LARP_CORES=title`/`free` are left as they were. The stepper's arm 6 now turns it off.
+
+The default's check (prediction): untraced, the profile holds its 30 cap (33.3 to 33.4 ms in the middle) with fewer
+frames over 50 ms than 0.8.2's 8; the game's own detail 39 to 39.5 ms (0.8.2: 40.1), no error line, the log saying
+the cores are split and the job workers hooked.
+
+Result: the profile held its cap, 33.3 ms in the middle, 30.0 fps, 4 frames over 50 ms (larp-20261209-021857; 0.8.2:
+33.4, 8). But the game's own detail ran **41.1 ms** in the middle (24.3 fps) with 1,100 frames over 50 ms in five
+minutes (larp-20261209-022343; 0.8.2: 40.1 and 40.2, 348 and 494), and three lines of the title-read check. Ten
+seconds an arm hid it: at the heavier detail the job workers need more than five cores for minutes at a time, and
+then they hold the frame. The split moves the wait from one side to the other; it does not shorten the work. Set
+aside: the default is removed (the stepper's list form and the map's reader stay). What is left is less work on the
+path itself.

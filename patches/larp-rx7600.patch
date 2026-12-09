@@ -501,10 +501,10 @@ index 00000000..2a382c4b
 +workspace = true
 diff --git a/crates/gellhorn-pc/src/bin/gellhorn-map.rs b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
 new file mode 100644
-index 00000000..727c6964
+index 00000000..34c5c160
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
-@@ -0,0 +1,901 @@
+@@ -0,0 +1,903 @@
 +//! `gellhorn-map <prefix> [--log <larp log>] [--target <ms>]`: reads one
 +//! boot's `<prefix>.trace.bin` and `<prefix>.samples.bin` (`gellhorn_pc`'s
 +//! trace and sampler) and prints the frame's four numbers, its critical
@@ -744,8 +744,10 @@ index 00000000..727c6964
 +    while at + 4 <= b.len() {
 +        let tag = u32_at(&b, at);
 +        at += 4;
++        // A record cut by the file's end (the run stopped while the sampler
++        // wrote) ends the read.
 +        match tag {
-+            1 => {
++            1 if at + 16 <= b.len() && at + 16 + 8 * u32_at(&b, at + 12) as usize <= b.len() => {
 +                let (thread, t, n) = (u32_at(&b, at), u64_at(&b, at + 4), u32_at(&b, at + 12) as usize);
 +                at += 16;
 +                let keys = (0..n).map(|i| u64_at(&b, at + 8 * i)).collect();
@@ -753,15 +755,15 @@ index 00000000..727c6964
 +                s.by_thread.entry(thread).or_default().push((t, keys));
 +                last = (thread, t);
 +            }
-+            4 => {
++            4 if at + 8 <= b.len() => {
 +                s.tops.insert(last, u64_at(&b, at));
 +                at += 8;
 +            }
-+            2 => {
++            2 if at + 12 <= b.len() => {
 +                s.starts.insert(u32_at(&b, at), u64_at(&b, at + 4));
 +                at += 12;
 +            }
-+            3 => {
++            3 if at + 10 <= b.len() && at + 10 + usize::from(u16::from_le_bytes([b[at + 8], b[at + 9]])) <= b.len() => {
 +                let key = u64_at(&b, at);
 +                let len = usize::from(u16::from_le_bytes([b[at + 8], b[at + 9]]));
 +                s.names.insert(key, String::from_utf8_lossy(&b[at + 10..at + 10 + len]).into_owned());
@@ -1745,10 +1747,10 @@ index 00000000..78e16c9e
 +}
 diff --git a/crates/gellhorn-pc/src/trace.rs b/crates/gellhorn-pc/src/trace.rs
 new file mode 100644
-index 00000000..78d40abb
+index 00000000..416f4b48
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/trace.rs
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,338 @@
 +//! The trace of the title's frame (`GELLHORN_TRACE=<start s>,<seconds>`):
 +//! every wait, signal, sleep and job of the title's threads, and every
 +//! frame event and present, timed with the performance counter, for the
@@ -1819,9 +1821,11 @@ index 00000000..78d40abb
 +static HEAD: AtomicU64 = AtomicU64::new(0);
 +static ON: AtomicBool = AtomicBool::new(false);
 +static IMAGE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-+/// The stepper (`GELLHORN_STEP=<seconds>[,<arms>]`): its period on the
-+/// counter (0 without it), its arms, and the arm now.
++/// The stepper (`GELLHORN_STEP=<seconds>[,<arms>]`, or `<seconds>,<arm>,<arm>,...`
++/// for chosen arms, up to eight): its period on the counter (0 without it),
++/// its count of arms, the arms, and the arm now.
 +static STEP: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(2)];
++static ARMS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 +static ARM: AtomicU64 = AtomicU64::new(0);
 +/// 20 µs on the counter: a wait that short did not block (`gellhorn-map`
 +/// counts it as running), so the busiest waits leave it out ([`short`]).
@@ -1888,7 +1892,7 @@ index 00000000..78d40abb
 +    if period == 0 || t < begin || t == 0 {
 +        return;
 +    }
-+    let arm = (t - begin) / period % STEP[1].load(Ordering::Relaxed);
++    let arm = ARMS[((t - begin) / period % STEP[1].load(Ordering::Relaxed)) as usize].load(Ordering::Relaxed);
 +    if ARM.swap(arm, Ordering::Relaxed) != arm {
 +        tracing::info!(arm, "gellhorn: stepper arm");
 +    }
@@ -1962,14 +1966,21 @@ index 00000000..78d40abb
 +    WINDOW[1].store(end, Ordering::Release);
 +    WINDOW[0].store(begin, Ordering::Release);
 +    if let Some((seconds, arms)) = std::env::var("GELLHORN_STEP").ok().and_then(|v| {
-+        let mut it = v.split(',').map(|x| x.trim().parse::<u64>().ok());
-+        Some((it.next()??, it.next().flatten().unwrap_or(2)))
++        let n: Vec<u64> = v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
++        let arms: Vec<u64> = match n.len() {
++            1 | 2 => (0..n.get(1).copied().unwrap_or(2).min(8)).collect(),
++            _ => n[1..].iter().copied().take(8).collect(),
++        };
++        Some((n[0], arms))
 +    }) && seconds > 0
-+        && arms > 1
++        && arms.len() > 1
 +    {
-+        STEP[1].store(arms, Ordering::Relaxed);
++        for (slot, &arm) in ARMS.iter().zip(&arms) {
++            slot.store(arm, Ordering::Relaxed);
++        }
++        STEP[1].store(arms.len() as u64, Ordering::Relaxed);
 +        STEP[0].store(seconds * hz, Ordering::Relaxed);
-+        tracing::info!(seconds, arms, "gellhorn: stepper set (GELLHORN_STEP)");
++        tracing::info!(seconds, ?arms, "gellhorn: stepper set (GELLHORN_STEP)");
 +    }
 +    let slots: Vec<Slot> = (0..SLOTS as u64)
 +        .map(|i| Slot { seq: AtomicU64::new(2 * i), words: Default::default() })
