@@ -220,12 +220,15 @@ here; put its path if it is elsewhere.
 
 7. Put the engine on a release of its own, `engine-v0.1.0`, then the signed update list into the draft, and publish it.
    The launcher looks for the engine only on the engine release of its own version, so that must be there before the
-   last line. The version's release, the one players see, keeps only the launcher and its update list:
+   last line. The version's release, the one players see, keeps only the launcher and its update list. Write what is
+   new into `notes.md` first; every release ends with the guide to download and install, in English and Portuguese
+   (`.github\release-install.md`):
 
    ```powershell
    gh release create engine-v0.1.0 (Get-Item target\package\* -Exclude port-gellhorn.exe, update.txt, update.sig).FullName --prerelease --target (git rev-parse 'v0.1.0^{commit}') --title "Engine of 0.1.0 (the launcher downloads it)" --notes "Nothing to download here: the launcher gets these files by itself. Players: https://github.com/luannzin/port-gellhorn/releases/latest/download/port-gellhorn.exe" -R luannzin/port-gellhorn
    gh release upload v0.1.0 target\package\update.txt target\package\update.sig --clobber -R luannzin/port-gellhorn
-   gh release edit v0.1.0 --draft=false --notes "What is new, for the release page." -R luannzin/port-gellhorn
+   Get-Content notes.md, ..\.github\release-install.md -Encoding utf8 | Set-Content -Encoding utf8 notes-all.md
+   gh release edit v0.1.0 --draft=false --notes-file notes-all.md -R luannzin/port-gellhorn
    ```
 
 ## License and thanks

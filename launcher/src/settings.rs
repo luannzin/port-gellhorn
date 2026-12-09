@@ -16,7 +16,7 @@ pub struct Dirs {
 }
 
 /// The game's title id: the name of its folder in larp's data.
-const TITLE: &str = "7952987A";
+pub const TITLE: &str = "7952987A";
 
 impl Dirs {
     /// The launcher's settings and logs. ReVIctory, the engine before larp, kept its saves here too.
@@ -506,6 +506,12 @@ pub fn with_shared(text: &str, reset: bool, console: &str, profile: &Profile) ->
     safe(&out, console, profile)
 }
 
+/// settings.ini with the cap of 30 frames a second, which the launcher wrote until 0.8.6, lifted to the preset's 60.
+/// `play::run_game` does it once (`lifted_30` in the launcher's file), so a 30 the player chooses after that stays.
+pub fn lift_30(text: &str) -> String {
+    if ini_get(text, "frame_rate") == Some("30") { ini_with(text, "frame_rate", "60") } else { text.to_owned() }
+}
+
 /// settings.ini without a render scale of 1 on Series S, the profile's in its place: that console does not boot with
 /// one (+0x2219650, larp's troubleshooting-and-crashes.md).
 fn safe(text: &str, console: &str, profile: &Profile) -> String {
@@ -680,12 +686,14 @@ pub mod tests {
         }
         let fresh = with_shared("[picture]\ntaa = on\n", false, "series-s", CARD);
         let all = ["upscaler", "upscaler_mode", "frame_rate", "taa"];
-        assert_eq!(read(&fresh, all), [Some("fsr"), Some("performance"), Some("30"), Some("on")]);
+        assert_eq!(read(&fresh, all), [Some("fsr"), Some("performance"), Some("60"), Some("on")]);
         assert_eq!(ini_get(&fresh, "texture_detail"), Some("1 level down"), "the profile's");
         // Chosen: kept, and no variable that would win over it. `default` is no choice.
         let menu = with_shared("upscaler = off\nframe_rate = 40\nframe_generation = default\n", false, "series-s", CARD);
         let keys = ["upscaler", "frame_rate", "frame_generation", "upscaler_mode"];
         assert_eq!(read(&menu, keys), [Some("off"), Some("40"), Some("off"), Some("performance")]);
+        assert_eq!(ini_get(&lift_30("[picture]\nframe_rate = 30\n"), "frame_rate"), Some("60"));
+        assert_eq!(lift_30(&menu), menu, "a cap other than 30 stays");
         let env = variables("extra=LARP_UPSCALER=off LARP_TEXTURE_DETAIL=2\n", CARD);
         for (name, _) in SHARED {
             assert!(!env.contains_key(name), "{name}");

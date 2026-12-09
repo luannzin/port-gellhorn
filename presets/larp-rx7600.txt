@@ -23,8 +23,10 @@ LARP_UPSCALER=fsr
 LARP_UPSCALER_SCALE=performance
 # Off, as in the runs of larp here. F10 turns it on (FSR 3.1's frame generation, about twice the frames shown).
 LARP_FRAME_GENERATION=off
-# The game's own cap of 30 frames a second, which keeps the pace even.
-LARP_FRAME_RATE=30
+# The game's own cap, at 60: the aim is 60 frames a second on High, and every frame over 30 the PC can make is shown.
+# A FreeSync or G-Sync screen keeps the pace even under it. (Until 0.8.6 it was 30, for an even pace at the cost of
+# the frames above it; the launcher lifts that old cap once, `settings::lift_30`.)
+LARP_FRAME_RATE=60
 
 # --- The processor: the title's main thread on this Xeon is what holds the frame. ---
 

@@ -3591,3 +3591,24 @@ pipelines about 0.95 GB, the translations 0.84 GB, the lists 0.17 GB. The transl
 pipeline from a shader already met, and the shader cache on disk holds them: dropping the decoded bytes once their
 pipelines exist and decoding again on need gives back 0.84 GB without changing the cache. Both live in
 `crates/larp-gpu/src/pipeline/` and `shader_cache.rs`, which the plan's rule 4 keeps for phase 4.
+
+**The translations' code read back from the disk (patch after f25e0449).** The owner's word of 2026-12-09 ("don't stop
+your current work") opens `pipeline/` for this cut. A translation's host code (`HostShader::dxil`) now moves into
+`pipeline::Code`: the first pipeline made from it takes it, and from then on it lives only while a pipeline being made
+holds it (`Weak`); the next pipeline reads it back through `shader_cache::host_shader`, a hit on disk. Replacements'
+code, and all code when no cache folder is open, stay kept as before. Prediction for City1, 300 s at the title's own
+detail with `LARP_MEMORY_REPORT=1`: the process heap falls from 3,320 MB to about 2,500 MB; the memory line says code
+kept for good about 0 MB and a few thousand read-backs, under 3 s summed over the threads; the frame as before (the
+memsites boot gave 35.6 ms, slowed by its own stacks); no error lines.
+
+Result (larp-20261209-151014): the process heap 2,488 MB against 3,320, **832 MB less**; code kept for good 6 MB (the
+replacements'); the frame 35.4 ms (28.2 fps) against 35.6, worst 165 ms; no error lines. 29,353 read-backs in 10.4 s
+summed over the pipeline threads, 0.35 ms each. But the world showed after 329 s against 79: the boot's
+`shader_cache.rs` had a new function, and that file is part of the cache's key, so every shader was translated again.
+That file is now left as it was (a translation through the cache is counted there, which says the cache is on), so
+players keep their caches.
+
+**Gate for 0.9.0, the 60 cap.** The owner's word of 2026-12-09: the aim is 60 on High and every frame over 30 counts,
+so the preset's cap goes from 30 to 60 (the launcher lifts an old 30 once) and the gate runs at it. Prediction: world
+in about 80 s again (the old cache entries hit); profile City1 about 31.5 ms (0.8.6 uncapped: 31.7); own detail about
+35.5 ms; house and cell over 30 fps; no error lines.

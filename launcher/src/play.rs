@@ -67,7 +67,12 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     // No game runs, so the file the menu in the game shares with us is ours for now.
     let larp_settings = File::ini(dirs.larp_settings());
     let profile = settings::profile(&own.text, &pc);
-    let shared = settings::with_shared(&larp_settings.text, false, settings::console(&own.text), profile);
+    let mut shared = settings::with_shared(&larp_settings.text, false, settings::console(&own.text), profile);
+    // Once: the old cap of 30 goes (`settings::lift_30`).
+    if !own.is("lifted_30", "1") {
+        shared = settings::lift_30(&shared);
+        own.set("lifted_30", "1").map_err(|e| e.to_string())?;
+    }
     if shared != larp_settings.text {
         settings::write(&dirs.larp_settings(), &shared).map_err(|e| e.to_string())?;
     }
@@ -181,7 +186,7 @@ mod tests {
         // The menu in the game can change these, so they are in its file and not in the environment.
         assert_eq!(get(&got, "LARP_FRAME_RATE"), None);
         let larp = File::ini(dirs.larp_settings());
-        assert!(larp.is("frame_rate", "30") && larp.is("upscaler", "fsr") && larp.is("upscaler_mode", "performance"));
+        assert!(larp.is("frame_rate", "60") && larp.is("upscaler", "fsr") && larp.is("upscaler_mode", "performance"));
         // What larp printed is the log.
         let log = fs::read_to_string(&logs(&dirs)[0]).unwrap();
         assert!(log.contains("title          7952987A"), "{log}");

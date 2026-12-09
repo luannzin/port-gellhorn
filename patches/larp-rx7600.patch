@@ -12006,7 +12006,7 @@ index bee38bd0..be7293c9 100644
          note_buffer("unordered access, over a heap of its own", &buffer, size);
          Some((buffer, heap))
 diff --git a/crates/larp-gpu/src/hostmem.rs b/crates/larp-gpu/src/hostmem.rs
-index f9c2b06c..977290e9 100644
+index f9c2b06c..c676b6ff 100644
 --- a/crates/larp-gpu/src/hostmem.rs
 +++ b/crates/larp-gpu/src/hostmem.rs
 @@ -377,10 +377,28 @@ static START: OnceLock<Instant> = OnceLock::new();
@@ -12252,7 +12252,7 @@ index f9c2b06c..977290e9 100644
          if passed { ", as the card's use passes its budget" } else { "" },
          mb(card),
          list(Place::Card),
-@@ -465,6 +677,23 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
+@@ -465,6 +677,26 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
              0 => String::new(),
              n => format!("; {n} objects not counted (they took no private data)"),
          },
@@ -12271,11 +12271,14 @@ index f9c2b06c..977290e9 100644
 +    }
 +    let [graphics, compute, released] = crate::pipeline::kept_pipelines();
 +    let [containers, container_bytes, translations, translation_bytes] = crate::pipeline::kept();
++    let [read_back, read_ns] = crate::pipeline::READ_BACK.each_ref().map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
 +    format!(
 +        "; pipelines kept: {graphics} graphics, {compute} compute ({released} released as made); shader containers \
-+         {containers} {} MB, translations {translations} {} MB",
++         {containers} {} MB, translations {translations}, their code kept for good {} MB, read back from the disk \
++         {read_back} times in {} ms",
 +        container_bytes >> 20,
-+        translation_bytes >> 20
++        translation_bytes >> 20,
++        read_ns / 1_000_000
 +    )
  }
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
@@ -12854,10 +12857,159 @@ index 8712b007..4cdb4f66 100644
 +    )
 +}
 diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
-index c2dcf16b..dee3cb37 100644
+index c2dcf16b..e0d3b761 100644
 --- a/crates/larp-gpu/src/pipeline.rs
 +++ b/crates/larp-gpu/src/pipeline.rs
-@@ -959,6 +959,12 @@ pub(crate) fn save_lists_soon() {
+@@ -76,7 +76,8 @@ impl std::fmt::Debug for Shader {
+ static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
+ 
+ /// For the memory lines: containers kept and their bytes, translations
+-/// kept and the bytes of their host code. None of them is ever let go.
++/// kept and the bytes of the host code kept for good ([`Code`]). None of
++/// them is ever let go.
+ static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+ 
+ /// What the shader table keeps in memory: containers and their bytes,
+@@ -135,9 +136,84 @@ pub(crate) struct Translated {
+     pub(crate) threads: Option<[u32; 3]>,
+     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
+     pub(crate) replaced: bool,
++    /// Its host code ([`Shader::code`]): `host.dxil` is left empty.
++    code: Code,
++}
++
++impl Translated {
++    /// With its host code moved from `host.dxil` into [`Translated::code`].
++    fn with_code(mut self, can_read_back: bool) -> Self {
++        let code = std::mem::take(&mut self.host.dxil);
++        if !can_read_back {
++            KEPT[3].fetch_add(code.len() as u64, std::sync::atomic::Ordering::Relaxed);
++        }
++        self.code = Code { held: Mutex::new((Some(Arc::new(code)), std::sync::Weak::new())), read_back: can_read_back };
++        self
++    }
++}
++
++/// A translation's host code. One the shader cache on disk holds is kept only
++/// while pipelines are made from it, and read back from the disk for the
++/// next: the City's 17,000 translations held 0.84 GB of the PC's memory for
++/// good, though only the making of a pipeline reads them (RESEARCH.md §14,
++/// memsites). A replacement's code, and all code with no cache on disk, is
++/// kept for good.
++#[derive(Default)]
++struct Code {
++    /// The code made with the translation, until its first use (or for good),
++    /// and the code in use, while a pipeline being made holds it.
++    held: Mutex<(Option<Arc<Vec<u8>>>, std::sync::Weak<Vec<u8>>)>,
++    read_back: bool,
++}
++
++/// Translations' code read back from the disk, and the time that took, in ns.
++pub(crate) static READ_BACK: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
++
++impl Code {
++    fn get(&self, shader: &Shader, read: impl FnOnce() -> Result<Vec<u8>, String>) -> Option<Arc<Vec<u8>>> {
++        use std::sync::atomic::Ordering::Relaxed;
++        // Held while it reads: pipelines made at once from one shader read it once.
++        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(code) = held.1.upgrade() {
++            return Some(code);
++        }
++        if let Some(code) = &held.0 {
++            let code = code.clone();
++            if self.read_back {
++                held.0 = None;
++                held.1 = Arc::downgrade(&code);
++            }
++            return Some(code);
++        }
++        let began = std::time::Instant::now();
++        // ponytail: an entry the disk lost (full disk, cache folder cleared) is translated again here: slow, right.
++        let code = Arc::new(
++            read()
++                .inspect_err(|e| tracing::warn!(?shader, error = %e, "shader code: not read back, the pipeline is not made"))
++                .ok()?,
++        );
++        READ_BACK[0].fetch_add(1, Relaxed);
++        READ_BACK[1].fetch_add(u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX), Relaxed);
++        held.1 = Arc::downgrade(&code);
++        Some(code)
++    }
+ }
+ 
+ impl Shader {
++    /// The host code of its translation, or with `quad` of its quad mask
++    /// variant ([`Code`]); None where that is none.
++    pub(crate) fn code(&self, quad: bool) -> Option<Arc<Vec<u8>>> {
++        let t = if quad { self.quad_translated() } else { self.translated() }?;
++        t.code.get(self, || {
++            if quad {
++                crate::shader_cache::host_shader_quad_masked(&self.container)
++            } else {
++                crate::shader_cache::host_shader(&self.container)
++            }
++            .map(|host| host.dxil)
++        })
++    }
++
+     /// The translation, made on first use; a shader that does not
+     /// translate is logged once.
+     pub(crate) fn translated(&self) -> Option<&Translated> {
+@@ -205,7 +281,6 @@ impl Shader {
+                         );
+                     }
+                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                 }
+                 match &done {
+                     Ok(t) => tracing::trace!(
+@@ -325,7 +400,15 @@ fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Tran
+     let mut made_here = false;
+     let t = cell.get_or_init(|| {
+         made_here = true;
+-        init()
++        // Its code is read back from the disk unless it is a replacement's, or there is no cache. A
++        // translation through the cache is counted there, a hit or a miss; none is without one.
++        // (shader_cache.rs itself is part of the cache's key: a change to it would translate every
++        // player's shaders again.)
++        init().map(|t| {
++            let (hits, misses) = crate::shader_cache::counts();
++            let read_back = !t.replaced && hits + misses > 0;
++            t.with_code(read_back)
++        })
+     });
+     let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+     TRANSLATION_NS[usize::from(!made_here)].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+@@ -356,7 +439,7 @@ fn depth_first(container: &[u8]) -> bool {
+ /// its first stage `first` (`larp_shader::emit::quad_mask_ps`): it reads
+ /// nothing of the title's and stores nothing.
+ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
+-    let host = match larp_shader::emit::quad_mask_ps(&first.translated()?.host.dxil) {
++    let host = match larp_shader::emit::quad_mask_ps(&first.code(false)?) {
+         Ok(host) => host,
+         Err(e) => {
+             tracing::warn!(first = %first.hash, error = %e, "quad mask variant: no pixel stage made");
+@@ -372,7 +455,9 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
+         stores_images: false,
+         threads: None,
+         replaced: false,
+-    }));
++        code: Code::default(),
++    }
++    .with_code(false)));
+     Some(Arc::new(Shader {
+         stage: "pixel",
+         // (not a program's hash: nothing is found by it)
+@@ -435,7 +520,7 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
+         })
+         .map(|p| p.used)
+         .unwrap_or_default();
+-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
++    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, code: Code::default() }
+ }
+ 
+ /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
+@@ -959,6 +1044,12 @@ pub(crate) fn save_lists_soon() {
      blobs::save_soon();
  }
  
@@ -12870,7 +13022,7 @@ index c2dcf16b..dee3cb37 100644
  /// The pipelines' part of the report when the host device is removed
  /// (`blobs::removal_note`).
  pub(crate) fn removal_note() -> String {
-@@ -974,6 +980,12 @@ pub fn stacks_at_stall(dump: fn()) {
+@@ -974,6 +1065,12 @@ pub fn stacks_at_stall(dump: fn()) {
  
  pub use make::configure_graphics_pipeline_residency;
  
@@ -12883,7 +13035,7 @@ index c2dcf16b..dee3cb37 100644
  /// Keeps compiled host pipelines, and the list of the pipelines the title
  /// creates, in `dir` (a folder of the cache) across runs.
  pub fn use_pipeline_cache(dir: std::path::PathBuf) {
-@@ -992,6 +1004,11 @@ pub fn holding_input() -> bool {
+@@ -992,6 +1089,11 @@ pub fn holding_input() -> bool {
      make::holding_input()
  }
  
@@ -13073,7 +13225,7 @@ index 1595addd..f503c945 100644
 +    assert_eq!(*CREATING.lock().unwrap(), 0);
 +}
 diff --git a/crates/larp-gpu/src/pipeline/host.rs b/crates/larp-gpu/src/pipeline/host.rs
-index 4f3072f9..cab71b56 100644
+index 4f3072f9..6395b38d 100644
 --- a/crates/larp-gpu/src/pipeline/host.rs
 +++ b/crates/larp-gpu/src/pipeline/host.rs
 @@ -538,6 +538,9 @@ pub(crate) struct HostPipeline {
@@ -13095,7 +13247,28 @@ index 4f3072f9..cab71b56 100644
          let find = |stage| shaders.iter().find(|s| s.stage == stage);
          let compute = match shaders {
              [cs] if cs.stage == "compute" => Some(cs),
-@@ -794,6 +797,12 @@ impl HostPipeline {
+@@ -754,14 +757,13 @@ impl HostPipeline {
+         };
+         // Only names the cached blobs from here on.
+         root_blob.extend(places);
++        // The stages' code, held until the pipeline is made (`crate::pipeline::Code`).
++        let codes = stages.iter().map(|&(s, _, quad)| s.code(quad)).collect::<Option<Vec<_>>>()?;
+         let code = |i: usize| {
+-            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
+-                D3D12_SHADER_BYTECODE::default(),
+-                |t| D3D12_SHADER_BYTECODE {
+-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
+-                    BytecodeLength: t.host.dxil.len(),
+-                },
+-            )
++            codes.get(i).map_or(D3D12_SHADER_BYTECODE::default(), |c| D3D12_SHADER_BYTECODE {
++                pShaderBytecode: c.as_ptr().cast(),
++                BytecodeLength: c.len(),
++            })
+         };
+         if compute.is_some() {
+             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+@@ -794,6 +796,12 @@ impl HostPipeline {
              };
              tracing::trace!(?shaders, "host pipeline: made");
              crate::host::name(&pso, || format!("{shaders:?}"));
@@ -13108,7 +13281,7 @@ index 4f3072f9..cab71b56 100644
              return Some(HostPipeline {
                  compute: true,
                  mesh: false,
-@@ -809,6 +818,7 @@ impl HostPipeline {
+@@ -809,6 +817,7 @@ impl HostPipeline {
                  sample_mask: u32::MAX,
                  quad_stage: false,
                  card_name: std::sync::OnceLock::new(),
@@ -13116,7 +13289,7 @@ index 4f3072f9..cab71b56 100644
              });
          }
          let Some(g) = g else {
-@@ -871,6 +881,7 @@ impl HostPipeline {
+@@ -871,6 +880,7 @@ impl HostPipeline {
                  sample_mask: g.sample_mask,
                  quad_stage: quad_stage.is_some(),
                  card_name: std::sync::OnceLock::new(),
@@ -13124,7 +13297,18 @@ index 4f3072f9..cab71b56 100644
              });
          }
  
-@@ -999,6 +1010,7 @@ impl HostPipeline {
+@@ -880,9 +890,7 @@ impl HostPipeline {
+         // fall back on what `draw` does for rectangles.
+         let mut rect_gs = None;
+         if g.topology.0 == RECTANGLES {
+-            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
+-            let vs = &stages[0].0.translated()?.host.dxil;
+-            match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
++            match larp_shader::emit::rect_list_gs(&codes[0], codes.get(1).map(|c| &c[..])) {
+                 Ok(gs) => rect_gs = Some(gs),
+                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
+             }
+@@ -999,6 +1007,7 @@ impl HostPipeline {
              sample_mask: g.sample_mask,
              quad_stage: quad_stage.is_some(),
              card_name: std::sync::OnceLock::new(),
@@ -13132,6 +13316,15 @@ index 4f3072f9..cab71b56 100644
              state: {
                  let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                  let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
+@@ -1243,7 +1252,7 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
+     if code.pShaderBytecode.is_null() {
+         return Vec::new();
+     }
+-    // SAFETY: a translation's own bytes, alive while its shader is.
++    // SAFETY: a translation's own bytes, held by the caller while the pipeline is made.
+     unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
+ }
+ 
 diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
 index fd0b51a9..d6cdab89 100644
 --- a/crates/larp-gpu/src/pipeline/make.rs
@@ -20305,7 +20498,7 @@ index 00000000..5842841d
 +}
 diff --git a/gellhorn/run-pc.ps1 b/gellhorn/run-pc.ps1
 new file mode 100644
-index 00000000..7114d761
+index 00000000..268ac5c7
 --- /dev/null
 +++ b/gellhorn/run-pc.ps1
 @@ -0,0 +1,37 @@
@@ -20324,7 +20517,7 @@ index 00000000..7114d761
 +$out = "C:\vt-pr\larp-run\logs\gpc-$stamp"
 +$vars = @{
 +    GELLHORN_STEP = $Step
-+    LARP_UPSCALER = 'fsr'; LARP_FRAME_GENERATION = 'off'; LARP_FRAME_RATE = '30'
++    LARP_UPSCALER = 'fsr'; LARP_FRAME_GENERATION = 'off'; LARP_FRAME_RATE = '60'
 +    LARP_SSE4A_PATCH = '1'; LARP_AUDIO_DECODE_THREAD = '1'; LARP_FRAME_THREAD_PRIORITY = '1'
 +    LARP_CLZERO_PTR_LOOP = '1'; LARP_CLZERO_PATCH = '1'; LARP_MWAITX_PATCH = '1'; LARP_WAIT_SPIN_US = '50'
 +    LARP_OPT_ASYNC_COPY = '1'; LARP_OPT_FAST_BIND = '1'; LARP_OPT_FAST_STAND = '1'; LARP_OPT_FAST_VIEWS = '1'

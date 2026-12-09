@@ -88,6 +88,8 @@ enum For {
     Game,
     Source,
     Import,
+    /// Another port's folder, to bring its saves in.
+    Port,
     Export(Backup),
     Cache,
     /// Another settings.ini to take the game's settings from.
@@ -99,6 +101,8 @@ enum Event {
     Picked(For, PathBuf),
     /// The bytes in a cache folder.
     Measured(PathBuf, u64),
+    /// Other ports' saves found on this PC (`saves::other_ports`).
+    Ports(Vec<(PathBuf, SystemTime)>),
     /// NVIDIA's shader heap as larp.exe read it, and what a change of it said.
     Heap(Option<nvidia::Heap>, Option<Result<String, String>>),
 }
@@ -131,6 +135,8 @@ pub struct App {
     ending: bool,
     looked: Instant,
     backups: Vec<Backup>,
+    /// Other ports' saves found where they keep them (`saves::other_ports`).
+    other_ports: Vec<(PathBuf, SystemTime)>,
     saved: Option<(u64, SystemTime)>,
     name: String,
     /// The player's own variables as typed, until saved.
@@ -184,6 +190,7 @@ impl App {
             ending: false,
             looked: Instant::now(),
             backups: Vec::new(),
+            other_ports: Vec::new(),
             saved: None,
             name: String::new(),
             extra: String::new(),
@@ -210,6 +217,12 @@ impl App {
         {
             app.note = Some(Err(e));
         }
+        // Other ports' saves, looked for once: it can take seconds on a big disk.
+        let (tx, repaint, dirs) = (app.tx.clone(), ctx.clone(), app.dirs.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::Ports(saves::other_ports(&dirs)));
+            repaint.request_repaint();
+        });
         app.refresh();
         app.extra = app.own.get("extra").unwrap_or_default().to_owned();
         app.check(ctx);
@@ -287,6 +300,7 @@ impl App {
             For::Game => (t("Pick game_scarlett_master.exe"), "game_scarlett_master.exe".into(), String::new(), false),
             For::Source => (t("Pick Cargo.toml in the copy of larp"), "Cargo.toml".into(), String::new(), false),
             For::Import => (t("Pick a zip of saves"), format!("{zip}|*.zip"), String::new(), false),
+            For::Port => (t("Pick the other port's folder"), String::new(), String::new(), false),
             For::Export(b) => {
                 (t("Save the backup as a zip"), format!("{zip}|*.zip"), format!("gellhorn-{}.zip", b.stamp), true)
             }
@@ -296,7 +310,7 @@ impl App {
         let filter = if filter.contains('|') { filter } else { format!("{filter}|{filter}") };
         std::thread::spawn(move || {
             let path = match what {
-                For::Cache => win::pick_folder(&title),
+                For::Cache | For::Port => win::pick_folder(&title),
                 _ => win::pick(&title, &filter, &name, save),
             };
             if let Some(path) = path {
@@ -362,11 +376,16 @@ impl App {
                     let done = saves::import(&self.dirs, &path);
                     self.say(done.map(|_| t("Imported. Press Restore to use it.")));
                 }
+                Event::Picked(For::Port, path) => {
+                    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    self.bring_in(&path, &name);
+                }
                 Event::Picked(For::Export(backup), path) => {
                     self.say(saves::export(&backup, &path).map(|()| t("The zip is made.")));
                 }
                 Event::Picked(For::Cache, path) => self.look_at(path),
                 Event::Picked(For::Settings, path) => self.import_settings(&path),
+                Event::Ports(found) => self.other_ports = found,
                 Event::Measured(path, bytes) => {
                     if let Some((dir, size)) = &mut self.cache_size
                         && *dir == path
@@ -442,6 +461,12 @@ impl App {
         if ctx.input(|i| i.focused) {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
+    }
+
+    /// Another port's saves in place of these, in one step: what is here now is kept as a backup first.
+    fn bring_in(&mut self, dir: &Path, name: &str) {
+        let done = saves::import_folder(&self.dirs, dir, name).and_then(|backup| saves::restore(&self.dirs, &backup));
+        self.say(done.map(|()| t("Your saves are in. What was here before is kept as a backup.")));
     }
 
     fn say(&mut self, what: Result<String, String>) {
@@ -1284,6 +1309,23 @@ impl App {
                 });
             }
         });
+        section(ui, &t("From another port"), |ui| {
+            ui.label(muted(t("Played on larp or another port? Bring those saves here. What is here now is kept as a backup first, and Undo the last restore puts it back.")));
+            ui.add_space(8.0);
+            for (dir, when) in self.other_ports.clone() {
+                let name = saves::port_name(&dir);
+                look::line(ui, strong(tf("{}, saved {} ago", &[&name, &ago(when)])), |ui| {
+                    if look::primary(ui, !locked, t("Bring them in")).clicked() {
+                        self.bring_in(&dir, &name);
+                    }
+                });
+                ui.label(muted(dir.display().to_string()));
+                ui.add_space(8.0);
+            }
+            if look::button(ui, !locked, t("Pick the other port's folder")).clicked() {
+                self.pick(For::Port, ui.ctx());
+            }
+        });
         section(ui, &t("Backups"), |ui| {
             if self.backups.is_empty() {
                 ui.label(muted(t("None yet. One is made before and after each play.")));
@@ -1320,7 +1362,7 @@ impl App {
             Kind::Automatic => t("automatic"),
             Kind::Named => t("by hand"),
             Kind::BeforeRestore => t("before a restore"),
-            Kind::Imported => t("from a zip"),
+            Kind::Imported => t("imported"),
         };
         let name = if backup.name.is_empty() { soft(kind) } else { strong(&backup.name) };
         let size = num(backup.bytes.div_ceil(1024));

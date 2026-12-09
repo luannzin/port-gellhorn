@@ -420,6 +420,93 @@ fn unzip(from: &Path, to: &Path) -> Result<List, String> {
     if out.is_empty() { Err(t("There are no saves of this game in this zip.")) } else { Ok(out) }
 }
 
+/// Other ports' saves on this PC, newest first, with when each was last written: every folder named after the game's
+/// title id, as larp, ReVIctory and the ports made from them name the game's data, within three folders of where
+/// ports are kept (AppData, the desktop, downloads and documents), apart from the one this launcher plays from (plain
+/// larp's, `%LOCALAPPDATA%\larp`, is that one). Slow on a big disk: not on the window's thread.
+pub fn other_ports(dirs: &Dirs) -> Vec<(PathBuf, SystemTime)> {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let mut roots: Vec<PathBuf> = ["LOCALAPPDATA", "APPDATA"].into_iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    roots.extend(home.iter().flat_map(|h| ["Desktop", "Downloads", "Documents"].map(|n| h.join(n))));
+    let mut found: Vec<_> = roots
+        .iter()
+        .flat_map(|root| folders_named(root, settings::TITLE, 3))
+        .filter(|dir| *dir != dirs.title_data())
+        .filter_map(|dir| newest_saves(&dir).map(|(when, _)| (dir, when)))
+        .collect();
+    found.sort_by_key(|(_, when)| std::cmp::Reverse(*when));
+    found
+}
+
+/// What to call the port whose data folder is `dir`: the name of the first folder above it other than `data`.
+pub fn port_name(dir: &Path) -> String {
+    let name = dir.ancestors().skip(1).filter_map(Path::file_name).find(|n| !n.eq_ignore_ascii_case("data"));
+    name.map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// The folders called `name` (in any case) at or below `dir`, at most `deep` down; none below them. The search stops
+/// after 20,000 folders, so that a whole disk picked by mistake does not take minutes. A link is not followed.
+fn folders_named(dir: &Path, name: &str, deep: usize) -> Vec<PathBuf> {
+    let mut queue = std::collections::VecDeque::from([(dir.to_path_buf(), 0)]);
+    let (mut seen, mut out) = (0, Vec::new());
+    while let Some((at, depth)) = queue.pop_front()
+        && seen < 20_000
+    {
+        seen += 1;
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|k| k.is_dir())) {
+            if entry.file_name().eq_ignore_ascii_case(name) {
+                out.push(entry.path());
+            } else if depth < deep {
+                queue.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+    out
+}
+
+/// The saves of this game below `dir`, as a backup named `name`: another port's folder, its data folder or its saves,
+/// however deep the port keeps them, found by the game's own layout (`save_path`); where there are more, the newest.
+/// The player's own settings come along: they are theirs, from this PC.
+pub fn import_folder(dirs: &Dirs, dir: &Path, name: &str) -> Result<Backup, String> {
+    let (_, root) = newest_saves(dir).ok_or_else(|| t("There are no saves of this game in this folder."))?;
+    let mut files = walk(&root).map_err(cannot(&root))?;
+    files.retain(|(name, _)| save_path(name).is_some());
+    if files.len() > MOST_FILES {
+        return Err(t("This folder has too many files in it. Nothing was taken from it."));
+    }
+    let backup = new_dir(dirs, Kind::Imported);
+    let made = (|| {
+        let mut out = List::new();
+        let mut left = MOST_BYTES;
+        for (name, path) in files {
+            let bytes = fs::read(&path).map_err(cannot(&path))?;
+            left = left.checked_sub(bytes.len() as u64).ok_or_else(|| t("These saves are too big. Nothing was taken."))?;
+            let target = backup.join("files").join(&name);
+            fs::create_dir_all(target.parent().unwrap_or(&backup)).map_err(cannot(&target))?;
+            fs::write(&target, &bytes).map_err(cannot(&target))?;
+            out.insert(name, (bytes.len() as u64, hex(&Sha256::digest(&bytes))));
+        }
+        seal(&backup, Kind::Imported, name, &out)
+    })();
+    if made.is_err() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    made
+}
+
+/// The folder at or below `dir` that holds this game's saves as the game lays them out (the player's folder in it), the
+/// one written last, and when.
+fn newest_saves(dir: &Path) -> Option<(SystemTime, PathBuf)> {
+    let newest = |dir: &Path| {
+        let files = walk(dir).unwrap_or_default();
+        files.iter().filter_map(|(_, p)| fs::metadata(p).ok()?.modified().ok()).max()
+    };
+    folders_named(dir, "0009000000000001", 8)
+        .into_iter()
+        .filter_map(|player| Some((newest(&player)?, player.parent()?.to_owned())))
+        .max_by_key(|(when, _)| *when)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +598,25 @@ mod tests {
         carry_over(&d).unwrap();
         assert_eq!(fs::read_to_string(d.title_data().join("saves/0")).unwrap(), "larp");
         fs::remove_dir_all(d.local).unwrap();
+    }
+
+    #[test]
+    fn another_ports_saves_come_in_from_its_top_folder() {
+        let (d, port) = (dirs("bring"), dirs("other-port"));
+        game(&d, "ours", "mine");
+        game(&port, "theirs", "their own");
+        fs::write(port.title_data().join("settings.ini"), "not a save").unwrap();
+        let got = import_folder(&d, &port.local, "larp").unwrap();
+        assert_eq!((got.kind, got.name.as_str(), got.bytes), (Kind::Imported, "larp", 16));
+        restore(&d, &got).unwrap();
+        assert_eq!((player(&d), own(&d)), ("theirs".to_owned(), "their own".to_owned()));
+        restore(&d, &undo(&d).unwrap()).unwrap();
+        assert_eq!(player(&d), "ours");
+        assert!(import_folder(&d, &folder("no-saves"), "x").is_err());
+        assert_eq!(port_name(&port.title_data()), "larp");
+        for dir in [d.local, port.local, folder("no-saves")] {
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
