@@ -15,9 +15,10 @@ com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 
 bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
 motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.5.0 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
 parado, e uns 26 dentro de uma casa. Desde então a camada própria de PC (`crates/gellhorn-pc`) levou o perfil da RX 7600 a
-**30 quadros por segundo travados** na cidade, numa casa e na cela (o limite dele; 31,4 sem limite na 0.8.6, que liga o
-Anti-Lag 2 e tira a espera de 20 ms por quadro que o Anti-Lag do próprio driver da AMD fazia), e o detalhe de mundo
-próprio do jogo a 27,5 (0.8.5). Os interiores são iluminados por ray tracing de verdade, e nenhum pipeline é montado
+**30,8 quadros por segundo** na cidade, 30,8 numa casa e **33,9** na cela (0.9.0, com teto 60: a meta é 60 no
+High, e todo quadro acima de 30 aparece; a 0.8.6 ligou o Anti-Lag 2 e tirou a espera de 20 ms por quadro que o Anti-Lag
+do próprio driver da AMD fazia), e o detalhe de mundo próprio do jogo a 27,9. A 0.9.0 também devolve 832 MB de memória,
+e o launcher traz saves de outros ports com um clique. Os interiores são iluminados por ray tracing de verdade, e nenhum pipeline é montado
 durante o jogo. Em placas AMD ele segura os primeiros quadros com ray tracing pra placa não cair quando o mundo
 aparece, e desde a 0.6.1 o launcher resolve sozinho se ela cair mesmo assim. O F11 liga e desliga a geração de quadros
 dentro do jogo, e o launcher escolhe um perfil de qualidade pro PC, até placas de 4 GB e 8 GB de memória. O jogador
@@ -87,10 +88,11 @@ no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 | Ray tracing desligado | Luz errada: o desligar do próprio larp libera uns 450 MB da placa, mas os ambientes ficam estourados e rosados e o céu da cidade roxo escuro. Todo perfil deixa ligado; o launcher só desliga pra uma placa AMD que caiu duas vezes quando o mundo aparece |
 | Perfis para placas de 4 e 6 GB e 8 GB de memória | Não testados: o Mínimo e o Baixo baixam o detalhe das texturas; ninguém rodou num PC assim ainda |
 | Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0, e o cache da 0.4.x serve à 0.5.0 também (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
-| 30 frames por segundo de verdade | Ainda não: as threads do próprio jogo, na velocidade por núcleo deste Xeon, seguram o quadro em uns 40 ms |
+| 60 quadros por segundo no High | A meta (40 primeiro): a 0.9.0 sobe o teto pra 60 e roda 30,8 quadros por segundo na cidade com o perfil da RX 7600, 33,9 na cela |
+| Memória | 832 MB de volta na 0.9.0: o larp segura 15,3 GB de memória privada na carga da cidade e 17,0 GB no máximo, sem vazamento. Disso, o código dos shaders traduzidos era 0,84 GB, só usado pra montar pipelines: a 0.9.0 relê do cache de shaders no disco (heap do processo 2.488 MB contra 3.320). Os pipelines do próprio driver da AMD seguram mais 0,95 GB |
 | Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo (motor da 0.2.0) |
 | Primeira sala jogável | Funciona: cerca de 27 frames por segundo (motor da 0.2.0); ainda não medida no larp |
-| Som e saves | Funcionam |
+| Som e saves | Funcionam. Desde a 0.9.0 a página Saves acha os saves de outros ports neste PC e traz com um botão, depois de um backup |
 | Desenhado em 1440p, mostrado em 4K (Series X) | Funciona, devagar: 10 a 11 frames por segundo na primeira sala (motor da 0.2.0) |
 | "Gone Fishing", o crash da [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passa: joguei até o fim no motor 0.5.0, a ilha inclusive; ainda não no larp |
 
@@ -224,7 +226,8 @@ Os problemas conhecidos, todas as medições e o que não deu certo estão no [R
    no passo 1ª vez ou em Atualizações.
 4. Já tem uma versão anterior? O launcher oferece a nova na página Atualizações. Aperta **Reiniciar pra atualizar**.
    Se a versão trouxer um motor novo, ele pede, **Baixar o motor novo**. Da 0.4.0 em diante o cache de shaders continua
-   valendo, então o primeiro jogo depois disso não é lento de novo. Os seus saves do ReVIctory vêm junto como cópias.
+   valendo, então o primeiro jogo depois disso não é lento de novo. Os seus saves do ReVIctory vêm junto como cópias. Jogou em
+   outro port? Na página Saves, "De outro port" acha os saves dele e traz com um botão.
 5. Se o jogo fechar com erro, não precisa mexer em nada: a página Jogar diz o que aconteceu e o que o launcher mudou
    sozinho pro próximo início.
 

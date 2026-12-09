@@ -32,7 +32,8 @@ the first play (see "Where things are").
 - **Video.** Screen, the console the game sees, upscaler, FSR version, frame generation, frame limit. Those with F10
   beside them can also be changed in the game, in larp's menu that F10 opens; both write larp's `settings.ini`.
 - **Controls.** Keyboard and mouse, or the gamepad first, and which key does what.
-- **Saves.** Backups before and after each play, backups with a name, restore, undo, and zips in and out. No save
+- **Saves.** Backups before and after each play, backups with a name, restore, undo, zips in and out, and other
+  ports' saves found on this PC and brought in with one button (or from any folder picked). No save
   states: Windows cannot store and rebuild a running program.
 - **Logs.** The last 10 logs, and one button that makes a report. The report is a zip on your disk with names and
   folders taken out. It goes nowhere unless you send it. Look into it first.
@@ -227,7 +228,7 @@ here; put its path if it is elsewhere.
    ```powershell
    gh release create engine-v0.1.0 (Get-Item target\package\* -Exclude port-gellhorn.exe, update.txt, update.sig).FullName --prerelease --target (git rev-parse 'v0.1.0^{commit}') --title "Engine of 0.1.0 (the launcher downloads it)" --notes "Nothing to download here: the launcher gets these files by itself. Players: https://github.com/luannzin/port-gellhorn/releases/latest/download/port-gellhorn.exe" -R luannzin/port-gellhorn
    gh release upload v0.1.0 target\package\update.txt target\package\update.sig --clobber -R luannzin/port-gellhorn
-   Get-Content notes.md, ..\.github\release-install.md -Encoding utf8 | Set-Content -Encoding utf8 notes-all.md
+   [IO.File]::WriteAllLines("$PWD\notes-all.md", (Get-Content notes.md, ..\.github\release-install.md -Encoding utf8))
    gh release edit v0.1.0 --draft=false --notes-file notes-all.md -R luannzin/port-gellhorn
    ```
 
