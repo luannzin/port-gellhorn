@@ -2800,3 +2800,16 @@ Result (gpc-20261209-004105, four arms): arm 0 34.46 ms in the middle, 90th 37.5
 its build) 35.39 and 38.67: 0.93 ms in the middle, 1.09 at the 90th. Of the 19,200 entries a frame left unbuilt,
 some 270 a frame are read later by another stage and found then. The same warning lines as the boots before, no
 error line, the pictures as before. Kept.
+
+### Standing lists whose stage reads nothing owed (prediction)
+
+`stage_lists` passes a standing list without `stand` only when no entry of it is owed; one with an entry owed
+that the stage does not read (now also each unbuilt entry) is lent out to `stand`, which finds nothing to do: some
+7,000 binds a frame before the unbuilt entries. Now the pass asks the owed entries against the stage's reads itself.
+Arm 4 of the stepper turns it off. Prediction: 0.2 to 0.5 ms in arm 0 against arm 4; kept at 0.2 ms or more with no
+new error lines (it does what `stand` did there, without the lending).
+
+Result (gpc-20261209-005455, five arms of 850 to 1,150 frames): arm 0 34.66 ms in the middle, arm 4 (lent to
+`stand`) 34.58: no gain, removed. Arm 3 (no unbuilt entries) 35.49, 0.83 ms over arm 0 again. Arm 2 (staged views
+not kept) 34.40, under arm 0: after the unbuilt entries the kept views' 0.34 ms is within the arms' noise (about
+0.3 ms between arms of one boot).
