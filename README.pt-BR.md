@@ -14,7 +14,10 @@ O [ReVIctory](https://github.com/ReTerryDavis/ReVIctory) roda a versão de Xbox 
 com a sua própria cópia. Ele pede pelo menos 32 GB de RAM e foi feito numa RX 9070 XT. Este projeto o faz rodar num PC
 bem mais fraco: Radeon RX 7600 de 8 GB, um Xeon E5-2680 v4 de 2016, 16 GB de RAM e Windows 10. A versão 0.3.0 troca o
 motor pelo [larp](https://github.com/gamingwithhomie/larp), e a 0.5.0 desenha **uns 25 quadros por segundo** no mesmo ponto da cidade,
-parado, e uns 26 dentro de uma casa, com os interiores iluminados por ray tracing de verdade e nenhum pipeline montado
+parado, e uns 26 dentro de uma casa. Desde então a camada própria de PC (`crates/gellhorn-pc`) levou o perfil da RX 7600 a
+**30 quadros por segundo travados** na cidade, numa casa e na cela (o limite dele; 31,4 sem limite na 0.8.6, que liga o
+Anti-Lag 2 e tira a espera de 20 ms por quadro que o Anti-Lag do próprio driver da AMD fazia), e o detalhe de mundo
+próprio do jogo a 27,5 (0.8.5). Os interiores são iluminados por ray tracing de verdade, e nenhum pipeline é montado
 durante o jogo. Em placas AMD ele segura os primeiros quadros com ray tracing pra placa não cair quando o mundo
 aparece, e desde a 0.6.1 o launcher resolve sozinho se ela cair mesmo assim. O F11 liga e desliga a geração de quadros
 dentro do jogo, e o launcher escolhe um perfil de qualidade pro PC, até placas de 4 GB e 8 GB de memória. O jogador
