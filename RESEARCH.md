@@ -2786,3 +2786,17 @@ five minutes, under 41.4 ms. Released if neither is slower than 0.8.0 and no run
 Result: RX 7600's profile 33.6 ms in the middle, 29.8 fps (larp-20261209-000723: 10 frames over 50 ms, one over 100,
 no error line); the game's own detail 40.9 ms, 24.4 fps over five minutes (larp-20261209-001232: no error line).
 Both under 0.8.0's: released as 0.8.1.
+
+### Entries no stage reads, found at their first read (prediction)
+
+A counter of the builds' entries found anew by their slot (gpc-20261209-*, 60 s on the profile): about 48,000 a
+frame, of which 19,200 (40 %) the stage of the build does not read. Each is still found as the others are (its staged
+view taken, its kind read). Now such an entry is left owed and marked unbuilt; a later stage that reads it finds it
+then, and the list is put again (the draws before did not read it). Arm 3 of the stepper turns it off. Prediction:
+most of the 19,200 never read, `list_entry_read` a third lighter, the frame 0.8 to 1.5 ms shorter in arm 0 than in
+arm 3. Kept at 0.3 ms or more with no new error lines.
+
+Result (gpc-20261209-004105, four arms): arm 0 34.46 ms in the middle, 90th 37.58; arm 3 (every entry found at
+its build) 35.39 and 38.67: 0.93 ms in the middle, 1.09 at the 90th. Of the 19,200 entries a frame left unbuilt,
+some 270 a frame are read later by another stage and found then. The same warning lines as the boots before, no
+error line, the pictures as before. Kept.
