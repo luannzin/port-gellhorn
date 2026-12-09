@@ -67,7 +67,7 @@ index 8c1c2cf2..236e2271 100644
  windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
  
 diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
-index ca7492a6..693ed0a4 100644
+index ca7492a6..a9681c29 100644
 --- a/apps/larp/src/hooks.rs
 +++ b/apps/larp/src/hooks.rs
 @@ -103,6 +103,74 @@ pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
@@ -145,7 +145,219 @@ index ca7492a6..693ed0a4 100644
  /// Computes the 2 MiB-aligned UI memory pool size for two 3840x2160 legacy UI
  /// surfaces plus two `w x h` RGBA8 64 KiB-tiled (`SW_64KB_D_X`, 128x128 px/tile)
  /// UI targets. The title asserts at `+0x247AF2D` that at most `0x1FFFFF` bytes
-@@ -2040,6 +2108,16 @@ extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32)
+@@ -978,19 +1046,179 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
+     let names = PHASE_NAMES.get().and_then(|names| names.get(id as usize)).copied();
+     let _zone = larp_tracy::Zone::named(names.map_or("title records a phase", |n| n.1));
+     let before = larp_hle::cardzones::title_records(names.map(|n| n.0));
++    if id == FRAME_BEGINS {
++        MOVED.store(0, Ordering::Relaxed);
++    }
++    let begun = PHASE_TIMES.get().map(|t| t.elapsed().as_nanos() as u64);
+     let result = original(phase);
++    if let Some(begun) = begun {
++        phase_timed(id, begun);
++    }
+     larp_hle::cardzones::title_records(before);
+     result
+ }
+ 
+-/// In a build that is a profiler's client: detours the title's call of a
+-/// render phase in the image at `base`, if it is a build we have it for,
+-/// so the zones of the card's time are grouped by the phase whose work
+-/// they are. Call before the title runs.
++/// The clock the phases' times are taken on, once they are (the queue in
++/// cost order, or `GELLHORN_PHASES`); with `GELLHORN_PHASES`, per phase
++/// number its calls, its ns recording, its longest ns and the sum of its
++/// starts' ns after the frame's first phase began.
++static PHASE_TIMES: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
++static PHASE_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static PHASE_STATS: [[std::sync::atomic::AtomicU64; 4]; 256] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 4] }; 256];
++/// The frame's first phase's start (ns), the frames counted, the last line's ns.
++static PHASE_FRAME: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
++/// The phase that begins the frame's draws.
++const FRAME_BEGINS: u32 = 62;
++/// Per phase number, the µs a call of it records, as an average that
++/// follows the last eight calls or so.
++static PHASE_COST: [std::sync::atomic::AtomicU32; 256] = [const { std::sync::atomic::AtomicU32::new(0) }; 256];
++
++fn phase_timed(id: u32, begun: u64) {
++    use std::sync::atomic::Ordering::Relaxed;
++    let Some(clock) = PHASE_TIMES.get() else { return };
++    let ended = clock.elapsed().as_nanos() as u64;
++    if let Some(cost) = PHASE_COST.get(id as usize) {
++        let us = ((ended - begun) / 1000).min(u64::from(u32::MAX / 8)) as u32;
++        let old = cost.load(Relaxed);
++        cost.store(if old == 0 { us } else { (old * 7 + us) / 8 }, Relaxed);
++    }
++    if !PHASE_LOG.load(Relaxed) {
++        return;
++    }
++    if id == FRAME_BEGINS {
++        PHASE_FRAME[0].store(begun, Relaxed);
++        let frames = PHASE_FRAME[1].fetch_add(1, Relaxed) + 1;
++        if begun.saturating_sub(PHASE_FRAME[2].load(Relaxed)) > 5_000_000_000 {
++            PHASE_FRAME[2].store(begun, Relaxed);
++            PHASE_FRAME[1].store(0, Relaxed);
++            phase_line(frames);
++        }
++    }
++    let Some(s) = PHASE_STATS.get(id as usize) else { return };
++    s[0].fetch_add(1, Relaxed);
++    s[1].fetch_add(ended - begun, Relaxed);
++    s[2].fetch_max(ended - begun, Relaxed);
++    s[3].fetch_add(begun.saturating_sub(PHASE_FRAME[0].load(Relaxed)), Relaxed);
++}
++
++/// The phases' times since the line before, the heaviest first.
++fn phase_line(frames: u64) {
++    use std::sync::atomic::Ordering::Relaxed;
++    let f = frames.max(1) as f64;
++    let mut rows: Vec<(usize, [u64; 4])> =
++        PHASE_STATS.iter().enumerate().map(|(id, s)| (id, s.each_ref().map(|a| a.swap(0, Relaxed)))).filter(|r| r.1[0] > 0).collect();
++    rows.sort_by_key(|r| std::cmp::Reverse(r.1[1]));
++    let text: Vec<String> = rows
++        .iter()
++        .take(16)
++        .map(|(id, [n, ns, most, at])| {
++            let name = PHASE_NAMES.get().and_then(|v| v.get(*id)).map_or("?", |v| v.0);
++            format!(
++                "{name} {:.2} ms ({:.1} calls, the longest {:.2}, begun {:.1} ms after the frame's first)",
++                *ns as f64 / 1e6 / f,
++                *n as f64 / f,
++                *most as f64 / 1e6,
++                *at as f64 / 1e6 / *n as f64
++            )
++        })
++        .collect();
++    tracing::info!("render phases recorded, per frame over {frames} frames, the heaviest 16: {}", text.join("; "));
++}
++
++/// The lock function the recording threads' take of a job called, and the
++/// queue's ring, last index taken and count, in the image.
++static TAKE_LOCK: AtomicUsize = AtomicUsize::new(0);
++static PHASE_QUEUE: std::sync::OnceLock<(usize, usize, usize)> = std::sync::OnceLock::new();
++/// A job that records for this long (µs) or longer is taken before the
++/// lighter ones queued ahead of it.
++const HEAVY_US: u32 = 8000;
++/// Jobs moved to the front since the frame's first phase began.
++static MOVED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// In place of the lock call before a recording thread takes the next
++/// phase job: the lock, then the heaviest queued job of the run moved to
++/// the front ([`heaviest_first`]), two a frame: the lists are sent in the
++/// run's order, so the light jobs that come first are kept flowing to the
++/// sender on the other threads (with every heavy one first, the sender
++/// waited for them and sent the frame's lists late; four a frame measured
++/// no better than none). The stepper's arm 7 moves none.
++extern "system" fn take_locked(lock: usize) -> u64 {
++    use std::sync::atomic::Ordering::Relaxed;
++    // SAFETY: the function the call named, as `render_phases` read it.
++    let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(TAKE_LOCK.load(Ordering::Acquire)) };
++    let result = original(lock);
++    let most = if gellhorn_pc::trace::arm() == 7 { 0 } else { 2 };
++    if MOVED.load(Relaxed) < most
++        && let Some(&(ring, read, count)) = PHASE_QUEUE.get()
++        // SAFETY: the title's queue, under its lock, just taken.
++        && unsafe { heaviest_first(ring as *mut usize, (read as *const i32).read(), (count as *const i32).read()) }
++    {
++        MOVED.fetch_add(1, Relaxed);
++    }
++    result
++}
++
++/// Of the `count` jobs queued after index `read` of the 128 at `ring`, up
++/// to the first null (a run's end), the one whose phase records longest
++/// goes first, if it is [`HEAVY_US`] or more; the others keep their order.
++/// Whether one moved. The jobs' lists are sent in the run's order whoever
++/// records them first, so only the time each is recorded at changes: a
++/// heavy phase begun last held the frame (a recording thread on it ran
++/// 9.5 ms past the others').
++///
++/// # Safety
++/// `ring` is the queue's ring of 128 job pointers, held under its lock;
++/// a job not null has its phase number at +8.
++unsafe fn heaviest_first(ring: *mut usize, read: i32, count: i32) -> bool {
++    use std::sync::atomic::Ordering::Relaxed;
++    let slot = |j: usize| (read as i64 + 1 + j as i64).rem_euclid(128) as usize;
++    // SAFETY: by contract.
++    let job = |j: usize| unsafe { ring.add(slot(j)).read() };
++    let cost = |job: usize| {
++        // SAFETY: by contract.
++        let id = unsafe { ((job + 8) as *const u32).read() };
++        PHASE_COST.get(id as usize).map_or(0, |c| c.load(Relaxed))
++    };
++    let (mut best, mut most) = (0, 0);
++    for j in 0..count.clamp(0, 128) as usize {
++        let at = job(j);
++        if at == 0 {
++            break;
++        }
++        let c = cost(at);
++        if c > most {
++            (best, most) = (j, c);
++        }
++    }
++    if best == 0 || most < HEAVY_US {
++        return false;
++    }
++    let heavy = job(best);
++    for j in (0..best).rev() {
++        // SAFETY: by contract.
++        unsafe { ring.add(slot(j + 1)).write(job(j)) };
++    }
++    // SAFETY: by contract.
++    unsafe { ring.add(slot(0)).write(heavy) };
++    true
++}
++
++/// Detours the title's call of a render phase in the image at `base`, if
++/// it is a build we have it for: each phase's time is kept, and the
++/// recording threads take the heaviest queued phase first
++/// ([`take_locked`]; `LARP_PHASE_ORDER=0` leaves the title's order); in a
++/// build that is a profiler's client the zones of the card's time are
++/// grouped by the phase whose work they are. Call before the title runs.
+ pub fn render_phases(blake3_hex: &str, base: usize) {
+-    if !larp_tracy::ON {
++    let logged = std::env::var_os("GELLHORN_PHASES").is_some();
++    let ordered = std::env::var("LARP_PHASE_ORDER").map_or(true, |v| v.trim() != "0");
++    if !(logged || ordered || larp_tracy::ON) {
+         return;
+     }
++    if logged || ordered {
++        let _ = PHASE_TIMES.set(std::time::Instant::now());
++        PHASE_LOG.store(logged, Ordering::Relaxed);
++    }
+     const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases";
+     let Some(phases) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.render_phases) else {
+         tracing::warn!("hook: none for this build (render phases): {WITHOUT}");
+@@ -1014,7 +1242,25 @@ pub fn render_phases(blake3_hex: &str, base: usize) {
+     // `base`, and no title code runs yet.
+     match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, phase_invoke as *const () as usize, &PHASE_INVOKE) } {
+         Ok(()) => tracing::debug!("hook: frame_render_phase_invoke at title+{:#x} (render phases)", f.rva),
+-        Err(e) => tracing::warn!("hook: frame_render_phase_invoke at title+{:#x} not placed: {e}; {WITHOUT} (render phases)", f.rva),
++        Err(e) => {
++            tracing::warn!("hook: frame_render_phase_invoke at title+{:#x} not placed: {e}; {WITHOUT} (render phases)", f.rva);
++            return;
++        }
++    }
++    if !ordered {
++        return;
++    }
++    let q = phases.queue;
++    let site = base + q.take_lock.rva;
++    let rel = i32::from_le_bytes([q.take_lock.bytes[1], q.take_lock.bytes[2], q.take_lock.bytes[3], q.take_lock.bytes[4]]);
++    TAKE_LOCK.store((site + 5).wrapping_add_signed(rel as isize), Ordering::Release);
++    // SAFETY: as above; the call's bytes are compared before they change.
++    match unsafe { larp_loader::call_site(site, &q.take_lock.bytes, take_locked as *const () as usize) } {
++        Ok(()) => {
++            let _ = PHASE_QUEUE.set((base + q.ring, base + q.read, base + q.count));
++            tracing::info!("render phases: the recording threads take the heaviest queued phase first");
++        }
++        Err(e) => tracing::warn!("hook: the phase queue's take at title+{:#x} not placed: {e}; phases are taken in the title's order", q.take_lock.rva),
+     }
+ }
+ 
+@@ -2040,6 +2286,16 @@ extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32)
      // SAFETY: the title's settings block, 0x6F8 bytes, which it is about to
      // read whole on this thread.
      unsafe { larp_hle::settings::applying(settings as *mut u8) };
@@ -162,7 +374,7 @@ index ca7492a6..693ed0a4 100644
      // SAFETY: the function as it was, with its own arguments.
      let original: extern "system" fn(usize, usize, u32) -> u64 =
          unsafe { std::mem::transmute(SETTINGS_APPLY.load(Ordering::Acquire)) };
-@@ -2188,6 +2266,80 @@ pub fn settings(blake3_hex: &str, base: usize) {
+@@ -2188,6 +2444,80 @@ pub fn settings(blake3_hex: &str, base: usize) {
          }
      }
      larp_hle::settings::hooked(m, live);
@@ -243,7 +455,46 @@ index ca7492a6..693ed0a4 100644
  }
  
  /// The title's camera selector as it was, the accessor of the object that
-@@ -2684,4 +2836,36 @@ mod tests {
+@@ -2665,6 +2995,38 @@ pub fn speech(blake3_hex: &str, base: usize) {
+ mod tests {
+     use super::map_upscaler_mode;
+ 
++    /// The heaviest queued job of the run goes first, the others keep their
++    /// order, a run's end (a null job) bounds the look, and a light one
++    /// stays where it is.
++    #[test]
++    fn heaviest_first_takes_the_heavy_job_of_the_run_first() {
++        use super::{PHASE_COST, heaviest_first};
++        use std::sync::atomic::Ordering::Relaxed;
++        // Jobs with phase numbers 200 to 204 at +8; 203 the heaviest, 204
++        // behind a null.
++        let jobs: Vec<[u32; 4]> = (200..205).map(|id| [0, 0, id, 0]).collect();
++        let at = |i: usize| jobs[i].as_ptr() as usize;
++        for (id, us) in [(200, 100), (201, 9000), (202, 50), (203, 12_000), (204, 90_000)] {
++            PHASE_COST[id].store(us, Relaxed);
++        }
++        let mut ring = [0usize; 128];
++        // Taken up to index 125: the queue wraps past 127.
++        let queued = [at(0), at(1), at(2), at(3), 0, at(4)];
++        for (j, &job) in queued.iter().enumerate() {
++            ring[(126 + j) % 128] = job;
++        }
++        // SAFETY: a ring of 128 and jobs with their numbers at +8.
++        assert!(unsafe { heaviest_first(ring.as_mut_ptr(), 125, 6) });
++        assert_eq!([ring[126], ring[127], ring[0], ring[1], ring[2], ring[3]], [at(3), at(0), at(1), at(2), 0, at(4)]);
++        // Nothing heavy ahead of the run's end: the order stays.
++        PHASE_COST[203].store(10, Relaxed);
++        PHASE_COST[201].store(10, Relaxed);
++        let before = ring;
++        // SAFETY: as above.
++        assert!(!unsafe { heaviest_first(ring.as_mut_ptr(), 125, 6) });
++        assert_eq!(ring, before);
++    }
++
+     #[test]
+     fn map_upscaler_mode_handles_series_s_fallback_and_pc_upscaler() {
+         // Without a PC upscaler answering, Series S native mode 7 falls back to TAA2 (6).
+@@ -2684,4 +3046,36 @@ mod tests {
              assert_eq!(map_upscaler_mode(mode, 0x40, true), mode);
          }
      }
@@ -501,10 +752,10 @@ index 00000000..2a382c4b
 +workspace = true
 diff --git a/crates/gellhorn-pc/src/bin/gellhorn-map.rs b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
 new file mode 100644
-index 00000000..404e7925
+index 00000000..2bc50d85
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
-@@ -0,0 +1,904 @@
+@@ -0,0 +1,1004 @@
 +//! `gellhorn-map <prefix> [--log <larp log>] [--target <ms>]`: reads one
 +//! boot's `<prefix>.trace.bin` and `<prefix>.samples.bin` (`gellhorn_pc`'s
 +//! trace and sampler) and prints the frame's four numbers, its critical
@@ -915,7 +1166,7 @@ index 00000000..404e7925
 +fn main() {
 +    let args: Vec<String> = std::env::args().skip(1).collect();
 +    let Some(prefix) = args.first() else {
-+        eprintln!("gellhorn-map <prefix> [--log <larp log>] [--target <ms>] [--who <function name text>] [--at <function name text>] [--thread <id>]");
++        eprintln!("gellhorn-map <prefix> [--log <larp log>] [--target <ms>] [--who <function name text> [--on-path]] [--at <function name text>] [--thread <id>]");
 +        std::process::exit(2);
 +    };
 +    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -966,6 +1217,15 @@ index 00000000..404e7925
 +                    e.0 += ms;
 +                    e.1 += 1;
 +                }
++            }
++        }
++        // `--path <frame>`: that frame's walk, oldest first, by thread.
++        if flag("--path").and_then(|f| f.parse::<u64>().ok()) == Some(pair[1].2) {
++            let mut list: Vec<&Stretch> = stretches.iter().collect();
++            list.sort_by_key(|st| st.a);
++            writeln!(r, "\n== frame {}'s path, ms after the present before it: thread, part, ms, object or place", pair[1].2).ok();
++            for st in list {
++                writeln!(r, "  {:7.2} {:6} {:?} {:6.3} {}", t.ms(st.a - start), st.thread, st.part, t.ms(st.b - st.a), name(st.what)).ok();
 +            }
 +        }
 +        let p = |part| parts.get(&part).copied().unwrap_or(0.0);
@@ -1088,6 +1348,92 @@ index 00000000..404e7925
 +        let role = if workers.contains(&thread) { "job worker" } else { "" };
 +        let busy = (window * 1e3 - blocked_ms(thread)) / frames;
 +        writeln!(r, "  {:6.2}  busy {busy:5.2}  thread {thread} start {start} {role}", ms / frames).ok();
++    }
++    // `--spans`: each frame, the path's threads' time run inside it (not
++    // blocked in a traced wait): how evenly the threads that share the
++    // frame's work share it.
++    if args.iter().any(|a| a == "--spans") {
++        // The title's own threads but its job workers.
++        let ids: Vec<u32> = threads
++            .iter()
++            .take(16)
++            .map(|x| *x.0)
++            .filter(|id| !workers.contains(id) && s.starts.get(id).is_some_and(|&a| title(a)))
++            .collect();
++        let run_in = |thread: u32, a: u64, b: u64| {
++            let blocked: u64 = t.blocks.get(&thread).map_or(0, |list| {
++                list.iter().map(|k| k.t1.min(b).saturating_sub(k.t0.max(a))).sum()
++            });
++            t.ms((b - a).saturating_sub(blocked))
++        };
++        let (mut most, mut mean) = (Vec::new(), Vec::new());
++        // The functions on the stacks of the frame's longest thread (of
++        // those that run under 90 % of the frame: the others wait where the
++        // trace does not see it) against those of the other such threads.
++        let (mut long_fns, mut other_fns): (HashMap<u64, u64>, HashMap<u64, u64>) = (HashMap::new(), HashMap::new());
++        let (mut long_n, mut other_n) = (0u64, 0u64);
++        // `--when <text>`: when in the frame (2 ms rows) the samples with
++        // <text> on the stack fell, on the longest thread and on the others.
++        let when = flag("--when");
++        let (mut when_long, mut when_other): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
++        writeln!(r, "\n== the path's threads' time run inside each frame (ms; one frame in 200 shown), the most and the mean of those over 10 ms").ok();
++        for (i, pair) in presents.windows(2).enumerate() {
++            let mut runs: Vec<(u32, f64)> = ids.iter().map(|&id| (id, run_in(id, pair[0].0, pair[1].0))).collect();
++            runs.sort_by(|a, b| b.1.total_cmp(&a.1));
++            let frame_ms = t.ms(pair[1].0 - pair[0].0);
++            let shared: Vec<(u32, f64)> = runs.iter().copied().filter(|&(_, ms)| ms > 10.0 && ms < 0.9 * frame_ms).collect();
++            if let Some(&(long, top)) = shared.first() {
++                most.push(top);
++                mean.push(shared.iter().map(|x| x.1).sum::<f64>() / shared.len() as f64);
++                for &(id, _) in &shared {
++                    let list = s.by_thread.get(&id).map_or(&[][..], Vec::as_slice);
++                    let from = list.partition_point(|x| x.0 < pair[0].0);
++                    for (at, keys) in &list[from..] {
++                        if *at >= pair[1].0 {
++                            break;
++                        }
++                        if let Some(what) = &when
++                            && keys.iter().any(|&k| name(k).contains(what.as_str()))
++                        {
++                            let bin = (t.ms(at - pair[0].0) / 2.0) as usize;
++                            let row = if id == long { &mut when_long } else { &mut when_other };
++                            if row.len() <= bin {
++                                row.resize(bin + 1, 0);
++                            }
++                            row[bin] += 1;
++                        }
++                        let (map, n) = if id == long { (&mut long_fns, &mut long_n) } else { (&mut other_fns, &mut other_n) };
++                        *n += 1;
++                        let mut seen = keys.clone();
++                        seen.sort_unstable();
++                        seen.dedup();
++                        for k in seen {
++                            *map.entry(k).or_default() += 1;
++                        }
++                    }
++                }
++            }
++            if i % 200 == 0 {
++                let line: Vec<String> = runs.iter().map(|(id, ms)| format!("{id}:{ms:.1}")).collect();
++                writeln!(r, "  frame {} ({:.1} ms): {}", pair[1].2, t.ms(pair[1].0 - pair[0].0), line.join(" ")).ok();
++            }
++        }
++        most.sort_by(f64::total_cmp);
++        mean.sort_by(f64::total_cmp);
++        writeln!(r, "  the most: median {:.2} ms; the mean of those over 10 ms: median {:.2} ms", percentile(&most, 0.5), percentile(&mean, 0.5)).ok();
++        let share = |c: Option<&u64>, n: u64| 100.0 * c.copied().unwrap_or(0) as f64 / n.max(1) as f64;
++        let mut diff: Vec<(u64, f64, f64)> =
++            long_fns.iter().map(|(&k, c)| (k, share(Some(c), long_n), share(other_fns.get(&k), other_n))).collect();
++        diff.sort_by(|a, b| (b.1 - b.2).total_cmp(&(a.1 - a.2)));
++        writeln!(r, "  on the longest thread's stacks against the others' ({long_n} and {other_n} samples): share there, share in the others").ok();
++        for (k, a, b) in diff.into_iter().take(25) {
++            writeln!(r, "    {a:5.1}% {b:5.1}%  {}", name(k)).ok();
++        }
++        if let Some(what) = &when {
++            let row = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
++            writeln!(r, "  samples with {what} by 2 ms of the frame, the longest thread: {}", row(&when_long)).ok();
++            writeln!(r, "  the others: {}", row(&when_other)).ok();
++        }
 +    }
 +    writeln!(r, "\n== the waits of the threads above by object: ms a frame, waits a frame (the heaviest 16)").ok();
 +    let mut by_object: Vec<_> = waits.into_iter().collect();
@@ -1227,15 +1573,20 @@ index 00000000..404e7925
 +    for (&k, &c) in top.into_iter().take(30) {
 +        writeln!(r, "  {:5.1}%  {}", 100.0 * c as f64 / n, name(k)).ok();
 +    }
-+    // `--who <text>`: of all samples, on the path or not, those with a
-+    // function named with <text> on the stack: by the two callers below it,
-+    // and by the function on top (what runs under it).
++    // `--who <text>`: of all samples, on the path or not (`--on-path`: the
++    // path's only), those with a function named with <text> on the stack:
++    // by the two callers below it, and by the function on top (what runs
++    // under it).
 +    if let Some(what) = flag("--who") {
++        let path_only = args.iter().any(|a| a == "--on-path");
 +        let mut by: HashMap<(u64, u64), u64> = HashMap::new();
 +        let (mut tops, mut calls): (HashMap<u64, u64>, HashMap<u64, u64>) = (HashMap::new(), HashMap::new());
 +        let (mut n, mut on) = (0u64, 0u64);
 +        for (&thread, list) in &s.by_thread {
 +            for (t, keys) in list {
++                if path_only && !inside(thread, *t) {
++                    continue;
++                }
 +                if let Some(i) = keys.iter().position(|&k| name(k).contains(&what)) {
 +                    n += 1;
 +                    on += u64::from(inside(thread, *t));
@@ -2091,7 +2442,7 @@ index 00000000..416f4b48
 +    }
 +}
 diff --git a/crates/larp-game/src/hooks.rs b/crates/larp-game/src/hooks.rs
-index ad2bc54a..a6c076ef 100644
+index ad2bc54a..3dc13945 100644
 --- a/crates/larp-game/src/hooks.rs
 +++ b/crates/larp-game/src/hooks.rs
 @@ -656,6 +656,39 @@ pub struct SettingsManager {
@@ -2134,7 +2485,34 @@ index ad2bc54a..a6c076ef 100644
  /// The streaming pager's entry points, which the layer's allocator
  /// (`larp_gpu::pager`) replaces whole: every call the rest of the title
  /// makes into the pager for memory, and the readback's destination, which
-@@ -1174,6 +1207,41 @@ impl AudioMixUnlock {
+@@ -791,6 +824,26 @@ pub struct RenderPhases {
+     pub id: usize,
+     /// Our names for the numbers we know.
+     pub names: &'static [(u32, &'static str)],
++    /// The recording threads' queue of phase jobs.
++    pub queue: PhaseQueue,
++}
++
++/// The queue `frame_run_render_phases` hands a run of parallel phases to
++/// the recording threads through, one job each: a ring of 128 job
++/// pointers under a lock, pushed at `write` and taken at `read` (each the
++/// index of the last one, wrapping at 128), `count` queued, a null job
++/// after a run's last for each thread (it then says it is done). A job's
++/// phase number is at +8; its list is sent in the run's order whoever
++/// records it (`frame_run_render_phases` waits for the jobs in order).
++#[derive(Debug, Clone, Copy)]
++pub struct PhaseQueue {
++    /// In `frame_subrender_worker_main`, the call that takes the queue's
++    /// lock before a thread takes the job after `read`; the lock is the
++    /// call's rcx.
++    pub take_lock: crate::mips::CallSite,
++    pub ring: usize,
++    pub read: usize,
++    pub count: usize,
+ }
+ 
+ /// The title's statements that a range of its graphics heap (regions R2 to
+@@ -1174,6 +1227,41 @@ impl AudioMixUnlock {
      }
  }
  
@@ -2176,7 +2554,7 @@ index ad2bc54a..a6c076ef 100644
  /// The hooks of one build.
  #[derive(Debug, Clone, Copy)]
  pub struct Hooks {
-@@ -1249,6 +1317,7 @@ pub struct Hooks {
+@@ -1249,6 +1337,7 @@ pub struct Hooks {
      /// `stream_band`).
      pub stream_band: Option<Function>,
      pub settings: Option<SettingsManager>,
@@ -2184,7 +2562,7 @@ index ad2bc54a..a6c076ef 100644
      pub copy_back: Option<CopyBack>,
      pub mip_counts: Option<MipCounts>,
      pub video_planes: Option<VideoPlanes>,
-@@ -1256,6 +1325,7 @@ pub struct Hooks {
+@@ -1256,6 +1345,7 @@ pub struct Hooks {
      pub rain_height_range: Option<RainHeightRange>,
      pub speech: Option<Speech>,
      pub audio_mix_unlock: Option<AudioMixUnlock>,
@@ -2192,7 +2570,20 @@ index ad2bc54a..a6c076ef 100644
      pub first_person: Option<FirstPerson>,
      /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
      /// alignment each function that uploads a constant buffer passes to
-@@ -1695,6 +1765,32 @@ const HOOKS: &[Hooks] = &[Hooks {
+@@ -1457,6 +1547,12 @@ const HOOKS: &[Hooks] = &[Hooks {
+         // [rcx+8]`); a third and a jump follow.
+         invoke: Function { rva: 0x43C_3890, entry: &[0x8B, 0x51, 0x18, 0x48, 0x8B, 0x41, 0x08], rip_relative: &[] },
+         id: 0x1C,
++        queue: PhaseQueue {
++            take_lock: crate::mips::CallSite { rva: 0x43C_42AC, bytes: [0xE8, 0x8F, 0x73, 0xAD, 0x00] },
++            ring: 0x9C3_BA30,
++            read: 0x9C3_BE4C,
++            count: 0x9C3_BE50,
++        },
+         names: &[
+             (1, "lighting"),
+             (2, "radar"),
+@@ -1695,6 +1791,32 @@ const HOOKS: &[Hooks] = &[Hooks {
          restart_flag_at: 0x248B,
          set_slot: 0x40,
      }),
@@ -2225,7 +2616,7 @@ index ad2bc54a..a6c076ef 100644
      copy_back: Some(CopyBack {
          // push rsi, rdi, rbx; sub rsp, 20h.
          view_init: Function { rva: 0x1FE_2E30, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
-@@ -1955,6 +2051,20 @@ const HOOKS: &[Hooks] = &[Hooks {
+@@ -1955,6 +2077,20 @@ const HOOKS: &[Hooks] = &[Hooks {
          // push rsi, rdi, rbx; sub rsp, 20h.
          no_output: Function { rva: 0x5A6_5430, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
      }),
@@ -2246,7 +2637,7 @@ index ad2bc54a..a6c076ef 100644
      first_person: Some(FirstPerson {
          // push r15, r14, rsi, rdi, rbx.
          select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
-@@ -2026,4 +2136,38 @@ mod tests {
+@@ -2026,4 +2162,38 @@ mod tests {
              .expect("the build's entry");
          assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
      }

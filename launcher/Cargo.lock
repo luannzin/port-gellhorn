@@ -2260,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "port-gellhorn"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "ed25519-dalek",
  "eframe",

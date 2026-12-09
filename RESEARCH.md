@@ -3235,3 +3235,86 @@ blocks, 4.5 MB of taken buffers and 0.3 to 5 MB of pieces a frame, about 4.4 ms 
 at most about 2 ms left to give here. `stage_lists` stays the path's top function of larp's (6.3 % of its samples),
 `larp_read_in_place` next (3.8 %, a third of it the blocks' reading on the submission thread). Next: the
 processor's path, the render threads' binding of each draw.
+
+### One recording thread holds the frame (prediction)
+
+`gellhorn-map` gained `--path <frame>` (one frame's walk in time order), `--spans` (each frame, the title's
+threads' time run inside it) and `--when <function>` (when in the frame a function's samples fall). On the traced
+own-detail boot (gpc-20261209-073137) the path of a typical frame is 3 ms of job workers and the phase starter, then
+**one recording thread running 29.5 to 30.3 ms without a break**, then 0.7 to 2 ms of the phase starter and 0.7 to
+3 ms of the submission thread. Across the frames the longest recording thread runs 32.5 ms in the middle and the
+eight's mean is 23.0: one thread has about 9.5 ms more than the mean, a different thread each frame. Its stacks
+hold `title+0x15b4ab0` in 42 % of its samples against 0.2 % on the other threads (with `title+0x248ca90`,
+`+0xdc0130`, `+0x248d000`), and twice the others' share of indirect executions; those samples fall from 16 to 40 ms
+after the present, after the thread recorded other phases from 2 to 16 ms. So one render phase of about 14 ms is
+recorded by one thread, and begins late.
+
+The title's call of each render phase (`frame_render_phase_invoke`, title+0x43c3890, larp's Tracy hook) now also
+times each phase by its number when `GELLHORN_PHASES` is set: calls, ms a frame, the longest call, when it began after
+the frame's first phase. One untraced boot of the game's own detail, 150 s. Prediction: one phase (a g-buffer or
+shadow cascade part) of 10 to 15 ms a frame, begun 12 to 18 ms after the frame's first. If it begins that late while
+the threads that take phases are free from the start, the order in which the threads take phases is the cut (the
+heavy one first, its lists still sent in the title's order), worth up to the 9.5 ms by which the longest thread
+exceeds the mean; if the phase waits for something to begin, the cut is splitting it.
+
+Result (larp-20261209-075723, 150 s untraced, 37.6 ms in the middle): per frame, phase 67 (four calls) 18.1 ms,
+**lighting 16.9 ms in one call begun 15.7 ms after the frame's first phase**, cascade shadows 2 15.6 ms begun at
+11.5, g-buffer trees 13.2 at 4.1, phase 78 11.3 at 7.2, scene water 11.0 at 16.2, g-buffer batch lod 10.5 at 4.7,
+cascade shadows 1 8.2 at 10.8; the rest under 6 ms each. The starts follow the title's list. The title's recording
+threads (`frame_subrender_worker_main`, title+0x43c4140) take jobs from one ring of 128 under a lock, first in first
+out (title+0x9c3ba30, last taken at +0x9c3be4c, count at +0x9c3be50); `frame_run_render_phases` pushes a run's
+parallel phases there in its list's order, a null job for each thread after the run, then waits for the jobs in
+order and sends each one's list (a job keeps its list at +0x10; its phase number is at +8). So which thread records a
+job, and when, does not change the order the card gets the lists in. The heavy phases are taken when they come up,
+lighting last of them, and its thread runs some 9.5 ms past the others.
+
+### The recording threads take the heaviest phase first (prediction)
+
+The call that takes the queue's lock before a thread takes its next job (title+0x43c42ac) now calls larp's
+`take_locked`: the lock, then the queued job of the run (up to its first null) whose phase recorded longest on
+average (each phase's µs kept from the phase call's hook) goes to the front if it is 8 ms or more; the others keep
+their order. Default on (`LARP_PHASE_ORDER=0` leaves the title's order); the stepper's arm 7 leaves it too. One boot
+of the game's own detail, traced 180 s with arms 0 and 7 alternating every 20 s. Prediction: arm 0 4 to 8 ms
+shorter in the middle than arm 7, the longest recording thread's time inside a frame (`--spans`) down from 32.5 to
+26 ms or less, the card's wait for a submission not yet sent the same or longer. Kept at 2 ms or more with no error
+line and no hang; a hang or a wrong picture removes it.
+
+Result (gpc-20261209-081153, 180 s traced, arms 0 and 7 alternating every 20 s): arm 0 (every heavy job first) median
+38.81 ms, 90th 45.09, 2504 frames; arm 7 (the title's order) 39.91 ms, 90th 44.46, 1967 frames: 1.1 ms, under the
+2 ms the prediction asked. The order moved as meant: lighting begun 2.2 ms after the frame's first phase (16.6 in
+arm 7), cascade shadows 2 at 2.2 (12.3), and the run's last phase ends about 27.7 ms after the first began (34.7). Two
+things took most of the 7 ms back. The heavy phases record longer when they all run at the start (lighting 24.5 ms
+against 18.0, cascade shadows 2 19.1 against 17.0, scene water 14.8 against 12.1), and the light phases that come
+first in the list wait behind them (phase 67's four jobs begun 17.2 ms after the first against 7.0), so the title's
+sending thread (`title+0x2481e90`, larp's `queue::execute`, about 11.5 ms of `ExecuteCommandLists` a frame, its
+reads of the fed heap blocks the most of it) gets the first lists late and sends the frame's lists after the
+recording ends: the frame's path after the last recording thread is 5 to 7 ms of it in arm 0, 1 to 2.5 ms in arm 7.
+The card did the same work in both (25.0 ms a frame, 7.5 ms more between lists).
+
+### Two heavy phases first a frame (prediction)
+
+Only the two heaviest queued jobs go first each frame (the count is reset when phase 62 begins); the rest keep the
+title's order, so six threads keep taking the light jobs that come first and the sender is fed as in the title's
+order. Arms in one boot, 20 s each over 240 s traced: 0 (two a frame, the default), 5 (four), 6 (every heavy one, as
+above), 7 (none). Prediction: arm 0 3 to 5 ms shorter in the middle than arm 7 and 2 ms or more shorter than arm 6;
+the frame's path after the last recording thread back to 1 to 2.5 ms. Kept at 2 ms or more against arm 7.
+
+Result (gpc-20261209-082907, 240 s traced, arms by 20 s; the first 20 s, arm 0's, were still the world's loading at
+about 33 ms and are left out): arm 0 (two a frame) 36.88 ms in the middle, 90th 42.40, 1043 frames; arm 5 (four)
+40.81 and 49.63; arm 6 (every heavy one) 39.63 and 45.18; arm 7 (the title's order) 40.88 and 46.05. Two a frame is
+4.0 ms under the title's order in the middle and 3.6 ms at the 90th. Frames over 100 ms: one or two in each arm, of
+the sending thread and the world's loading (a 3.25 s frame 4 s into the window, 16 draws a frame then); no error
+line, no hang. Kept, two a frame; arms 5 and 6 removed, arm 7 leaves the order.
+
+### Release 0.8.5's gate (prediction)
+
+Two heavy phases first over 0.8.4, untraced: the RX 7600's profile in City1, three minutes, at its cap (33.3 ms in
+the middle, 0.8.4 33.3) with fewer frames over 50 ms than 0.8.4's 347 at most; the game's own detail in City1, five
+minutes, 37 to 38 ms in the middle (0.8.4 40.3); the own detail in House1 and in the cell (`Cell1`), two minutes each,
+to check other scenes' phase lists for a hang. No error line, no device error in any. Released if neither City1 run
+is slower than 0.8.4's and none hangs.
+
+Result: the RX 7600's profile in City1 ran 33.3 ms in the middle, its cap (30.0 fps; run 084223), 5 frames over
+50 ms, none over 100. The game's own detail in City1 ran 36.3 ms (27.5 fps over five minutes; run 084710; 0.8.4 40.3),
+378 frames over 50 ms, 8 over 100. House1 at the own detail 33.7 ms (29.7 fps; run 085352), the cell 33.4 ms (29.9
+fps; run 085741). No error line and no device error in any. Released as 0.8.5.
