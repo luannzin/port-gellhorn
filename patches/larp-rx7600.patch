@@ -501,10 +501,10 @@ index 00000000..2a382c4b
 +workspace = true
 diff --git a/crates/gellhorn-pc/src/bin/gellhorn-map.rs b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
 new file mode 100644
-index 00000000..9d591308
+index 00000000..f7c5245c
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
-@@ -0,0 +1,727 @@
+@@ -0,0 +1,809 @@
 +//! `gellhorn-map <prefix> [--log <larp log>] [--target <ms>]`: reads one
 +//! boot's `<prefix>.trace.bin` and `<prefix>.samples.bin` (`gellhorn_pc`'s
 +//! trace and sampler) and prints the frame's four numbers, its critical
@@ -593,7 +593,8 @@ index 00000000..9d591308
 +    blocks: HashMap<u32, Vec<Blocked>>,
 +    /// Per object: (time, thread, from the card).
 +    signals: HashMap<u64, Vec<(u64, u32, bool)>>,
-+    presents: Vec<(u64, u32, u64, u64)>,
++    /// Time, thread, frame, draws, the stepper's arm.
++    presents: Vec<(u64, u32, u64, u64, u64)>,
 +    jobs: HashMap<u32, Vec<Job>>,
 +    lost: u64,
 +    short_waits: u64,
@@ -635,7 +636,7 @@ index 00000000..9d591308
 +            SIGNAL => t.signals.entry(a).or_default().push((t0, thread, c == 1)),
 +            SLEEP => sleeps.entry(thread).or_default().push(Blocked { t0, t1, what: Block::Sleep(w[4]) }),
 +            FRAME_WAIT => t.blocks.entry(thread).or_default().push(Blocked { t0, t1, what: Block::Frame(a) }),
-+            PRESENT => t.presents.push((t0, thread, a, w[4])),
++            PRESENT => t.presents.push((t0, thread, a, w[4], c)),
 +            JOB => t.jobs.entry(thread).or_default().push(Job { t0, t1, function: a }),
 +            END => t.lost = a,
 +            _ => {}
@@ -876,7 +877,7 @@ index 00000000..9d591308
 +fn main() {
 +    let args: Vec<String> = std::env::args().skip(1).collect();
 +    let Some(prefix) = args.first() else {
-+        eprintln!("gellhorn-map <prefix> [--log <larp log>] [--target <ms>]");
++        eprintln!("gellhorn-map <prefix> [--log <larp log>] [--target <ms>] [--who <function name text>]");
 +        std::process::exit(2);
 +    };
 +    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -907,6 +908,7 @@ index 00000000..9d591308
 +    let mut csv = String::from("frame,start_ms,present_ms,base_ms,cpu_path_ms,run_ms,wake_ms,card_ms,poll_ms,pacing_ms,unresolved_ms,draws\n");
 +    let mut parts_sum: HashMap<Part, f64> = HashMap::new();
 +    let mut base_ms = Vec::new();
++    let mut by_arm: HashMap<u64, Vec<f64>> = HashMap::new();
 +    let mut cpu_ms = Vec::new();
 +    let mut run_by_thread: HashMap<u32, f64> = HashMap::new();
 +    // Per part and object or place: ms, and times the path met it.
@@ -953,6 +955,7 @@ index 00000000..9d591308
 +        }
 +        base_ms.push(base);
 +        cpu_ms.push(cpu);
++        by_arm.entry(pair[1].4).or_default().push(base);
 +        path.extend(stretches);
 +    }
 +    let frames = base_ms.len() as f64;
@@ -989,6 +992,23 @@ index 00000000..9d591308
 +        percentile(&cpu_sorted, 0.9)
 +    )
 +    .ok();
++    // The stepper's arms (GELLHORN_STEP), each against the others in one boot.
++    if by_arm.len() > 1 {
++        let mut arms: Vec<_> = by_arm.iter_mut().collect();
++        arms.sort_by_key(|a| *a.0);
++        for (arm, list) in arms {
++            list.sort_by(f64::total_cmp);
++            writeln!(
++                r,
++                "arm {arm}: {} frames, median {:.2} ms, 90th {:.2}, {:.1} fps",
++                list.len(),
++                percentile(list, 0.5),
++                percentile(list, 0.9),
++                1000.0 * list.len() as f64 / list.iter().sum::<f64>()
++            )
++            .ok();
++        }
++    }
 +    let parts_line: Vec<String> = PARTS
 +        .iter()
 +        .map(|p| format!("{p:?} {:.2}", parts_sum.get(p).copied().unwrap_or(0.0) / frames))
@@ -1003,10 +1023,41 @@ index 00000000..9d591308
 +    writeln!(r, "\n== threads on the path, ms a frame of `run`").ok();
 +    let mut threads: Vec<_> = run_by_thread.iter().collect();
 +    threads.sort_by(|a, b| b.1.total_cmp(a.1));
++    // A thread's time blocked in the window, and each object's waits summed
++    // over all threads: how much the threads stand still, and where.
++    let mut waits: HashMap<u64, (f64, u64)> = HashMap::new();
++    let blocked_ms = |thread: u32| {
++        t.blocks.get(&thread).map_or(0.0, |list| {
++            list.iter().map(|b| t.ms(b.t1.min(t.end).saturating_sub(b.t0.max(t.begin)))).sum::<f64>()
++        })
++    };
++    let on_path: HashSet<u32> = threads.iter().take(16).map(|x| *x.0).collect();
++    for (thread, list) in &t.blocks {
++        if !on_path.contains(thread) {
++            continue;
++        }
++        for b in list {
++            if let Block::Wait(object) = b.what {
++                let e = waits.entry(object).or_default();
++                e.0 += t.ms(b.t1 - b.t0);
++                e.1 += 1;
++            }
++        }
++    }
++    writeln!(r, "(ms a frame on the path; busy: ms a frame the thread ran, not blocked in a traced wait)").ok();
 +    for &(&thread, &ms) in threads.iter().take(16) {
 +        let start = s.starts.get(&thread).map_or("?".into(), |&a| name(a));
 +        let role = if workers.contains(&thread) { "job worker" } else { "" };
-+        writeln!(r, "  {:6.2}  thread {thread} start {start} {role}", ms / frames).ok();
++        let busy = (window * 1e3 - blocked_ms(thread)) / frames;
++        writeln!(r, "  {:6.2}  busy {busy:5.2}  thread {thread} start {start} {role}", ms / frames).ok();
++    }
++    writeln!(r, "\n== the waits of the threads above by object: ms a frame, waits a frame (the heaviest 16)").ok();
++    let mut by_object: Vec<_> = waits.into_iter().collect();
++    by_object.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
++    for (object, (ms, n)) in by_object.into_iter().take(16) {
++        let named = object.checked_sub(s.larp).filter(|_| s.larp != 0).and_then(larp_symbol);
++        let what = named.map_or(format!("{object:#x}"), |n| format!("{object:#x} larp.exe {n}"));
++        writeln!(r, "  {:7.2}  {:7.1}  {what}", ms / frames, n as f64 / frames).ok();
 +    }
 +    writeln!(
 +        r,
@@ -1137,6 +1188,37 @@ index 00000000..9d591308
 +    top.sort_by_key(|x| std::cmp::Reverse(*x.1));
 +    for (&k, &c) in top.into_iter().take(30) {
 +        writeln!(r, "  {:5.1}%  {}", 100.0 * c as f64 / n, name(k)).ok();
++    }
++    // `--who <text>`: of all samples, on the path or not, those with a
++    // function named with <text> on the stack: by the two callers below it,
++    // and by the function on top (what runs under it).
++    if let Some(what) = flag("--who") {
++        let mut by: HashMap<(u64, u64), u64> = HashMap::new();
++        let mut tops: HashMap<u64, u64> = HashMap::new();
++        let mut n = 0u64;
++        for list in s.by_thread.values() {
++            for (_, keys) in list {
++                if let Some(i) = keys.iter().position(|&k| name(k).contains(&what)) {
++                    n += 1;
++                    let at = |j: usize| keys.get(i + j).copied().unwrap_or(0);
++                    *by.entry((at(1), at(2))).or_default() += 1;
++                    *tops.entry(keys[0]).or_default() += 1;
++                }
++            }
++        }
++        let share = |c: u64| 100.0 * c as f64 / n.max(1) as f64;
++        writeln!(r, "\n== samples with {what} on the stack: {n} ({:.2} % of all), by its caller and theirs:", 100.0 * n as f64 / all_samples.max(1) as f64).ok();
++        let mut by: Vec<_> = by.into_iter().collect();
++        by.sort_by_key(|x| std::cmp::Reverse(x.1));
++        for ((a, b), c) in by.into_iter().take(16) {
++            writeln!(r, "  {:5.1}%  {} <- {}", share(c), name(a), name(b)).ok();
++        }
++        writeln!(r, "by the function on top:").ok();
++        let mut tops: Vec<_> = tops.into_iter().collect();
++        tops.sort_by_key(|x| std::cmp::Reverse(x.1));
++        for (k, c) in tops.into_iter().take(16) {
++            writeln!(r, "  {:5.1}%  {}", share(c), name(k)).ok();
++        }
 +    }
 +    print!("{report}");
 +    let out = format!("{prefix}.frames.csv");
@@ -1337,10 +1419,10 @@ index 00000000..fc6fb16a
 +}
 diff --git a/crates/gellhorn-pc/src/locks.rs b/crates/gellhorn-pc/src/locks.rs
 new file mode 100644
-index 00000000..5b736405
+index 00000000..80fa54ce
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/locks.rs
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,86 @@
 +//! larp's own waits, for the trace ([`crate::trace`]): its locks, condition
 +//! variables and parked threads (Rust's std on Windows) all block in
 +//! `WaitOnAddress` and are woken through `WakeByAddressSingle` or
@@ -1400,8 +1482,12 @@ index 00000000..5b736405
 +    let t0 = trace::stamp();
 +    // SAFETY: the caller's arguments, passed on.
 +    let result = unsafe { real(address, compare, size, ms) };
-+    if trace::on() {
-+        trace::record(Kind::Wait, t0, trace::now(), address as u64, u64::from(ms), result as u64, 0);
++    // Most return at once (the value had changed): those are left out.
++    if t0 != 0 {
++        let t1 = trace::now();
++        if t1 - t0 >= trace::short() {
++            trace::record(Kind::Wait, t0, t1, address as u64, u64::from(ms), result as u64, 0);
++        }
 +    }
 +    result
 +}
@@ -1563,10 +1649,10 @@ index 00000000..86c8b55a
 +}
 diff --git a/crates/gellhorn-pc/src/trace.rs b/crates/gellhorn-pc/src/trace.rs
 new file mode 100644
-index 00000000..70383018
+index 00000000..78d40abb
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/trace.rs
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,329 @@
 +//! The trace of the title's frame (`GELLHORN_TRACE=<start s>,<seconds>`):
 +//! every wait, signal, sleep and job of the title's threads, and every
 +//! frame event and present, timed with the performance counter, for the
@@ -1612,7 +1698,8 @@ index 00000000..70383018
 +    /// its result (`al`: done), 0.
 +    Job = 5,
 +    /// The title's present (the D3D12.X call's entry): the time twice,
-+    /// the frame number, the draws since the present before, 0, 0.
++    /// the frame number, the draws since the present before, the
++    /// stepper's arm ([`arm`]), 0.
 +    Present = 7,
 +    /// A wait for a frame event of larp's clock: entry, return, the kind
 +    /// (0 origin, 1 vblank, 2 flip), the time-out in ms, the frame, 0.
@@ -1636,6 +1723,19 @@ index 00000000..70383018
 +static HEAD: AtomicU64 = AtomicU64::new(0);
 +static ON: AtomicBool = AtomicBool::new(false);
 +static IMAGE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++/// The stepper (`GELLHORN_STEP=<seconds>[,<arms>]`): its period on the
++/// counter (0 without it), its arms, and the arm now.
++static STEP: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(2)];
++static ARM: AtomicU64 = AtomicU64::new(0);
++/// 20 µs on the counter: a wait that short did not block (`gellhorn-map`
++/// counts it as running), so the busiest waits leave it out ([`short`]).
++static SHORT: AtomicU64 = AtomicU64::new(0);
++
++/// 20 µs on the counter, once [`start`] has run.
++#[inline(always)]
++pub fn short() -> u64 {
++    SHORT.load(Ordering::Relaxed)
++}
 +/// The window on the counter, once [`start`] has read it (0 until then).
 +static WINDOW: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 +
@@ -1674,6 +1774,28 @@ index 00000000..70383018
 +pub fn window() -> Option<(u64, u64)> {
 +    let start = WINDOW[0].load(Ordering::Acquire);
 +    (start != 0).then(|| (start, WINDOW[1].load(Ordering::Acquire)))
++}
++
++/// The stepper's arm now: 0, every change of ours on, without a stepper;
++/// with one, each arm a set of changes turned off by its readers, so one
++/// boot measures them all against each other, in the same scene.
++#[inline(always)]
++pub fn arm() -> u64 {
++    ARM.load(Ordering::Relaxed)
++}
++
++/// At each present (`t`, a [`stamp`]): with a stepper, the arm moves on every
++/// period from the trace window's start, and keeps the last after it.
++pub fn step(t: u64) {
++    let period = STEP[0].load(Ordering::Relaxed);
++    let begin = WINDOW[0].load(Ordering::Relaxed);
++    if period == 0 || t < begin || t == 0 {
++        return;
++    }
++    let arm = (t - begin) / period % STEP[1].load(Ordering::Relaxed);
++    if ARM.swap(arm, Ordering::Relaxed) != arm {
++        tracing::info!(arm, "gellhorn: stepper arm");
++    }
 +}
 +
 +/// Whether `GELLHORN_TRACE` asks for a trace (read before anything starts:
@@ -1738,10 +1860,21 @@ index 00000000..70383018
 +        return;
 +    };
 +    let hz = frequency();
++    SHORT.store(hz / 50_000, Ordering::Relaxed);
 +    let begin = now() + (start * hz as f64) as u64;
 +    let end = begin + (length * hz as f64) as u64;
 +    WINDOW[1].store(end, Ordering::Release);
 +    WINDOW[0].store(begin, Ordering::Release);
++    if let Some((seconds, arms)) = std::env::var("GELLHORN_STEP").ok().and_then(|v| {
++        let mut it = v.split(',').map(|x| x.trim().parse::<u64>().ok());
++        Some((it.next()??, it.next().flatten().unwrap_or(2)))
++    }) && seconds > 0
++        && arms > 1
++    {
++        STEP[1].store(arms, Ordering::Relaxed);
++        STEP[0].store(seconds * hz, Ordering::Relaxed);
++        tracing::info!(seconds, arms, "gellhorn: stepper set (GELLHORN_STEP)");
++    }
 +    let slots: Vec<Slot> = (0..SLOTS as u64)
 +        .map(|i| Slot { seq: AtomicU64::new(2 * i), words: Default::default() })
 +        .collect();
@@ -7748,13 +7881,48 @@ index 3a0a3a0c..b82982f1 100644
  }
  
 diff --git a/crates/larp-gpu/src/heapfeed.rs b/crates/larp-gpu/src/heapfeed.rs
-index da3a9c08..b34cf31d 100644
+index da3a9c08..0b6f069d 100644
 --- a/crates/larp-gpu/src/heapfeed.rs
 +++ b/crates/larp-gpu/src/heapfeed.rs
-@@ -219,6 +219,15 @@ struct Feed {
-     /// The ranges the card alone writes, `[from, to)`, sorted and apart
-     /// ([`cards_own`]).
-     cards_own: Vec<(usize, usize)>,
+@@ -24,6 +24,13 @@
+ //! was made for is worked out again under the lock before it is cut
+ //! (`Feed`).
+ //!
++//! port-gellhorn: without the check, an announcing thread queues
++//! its copies on a queue of its own, cut from upload memory of its own
++//! ([`written_own`]), and takes no lock of the feed's (dedup's large and kept
++//! ranges excepted); every copy is
++//! numbered ([`SEQ`]) and a submission takes them in number order
++//! ([`take_for_send`]).
++//!
+ //! Diagnostics builds, `LARP_HEAP_CHECK=1`: the feed keeps a model in
+ //! the PC's memory of every byte it queued, the first fill's included, and
+ //! at each flip ([`flipped`]) compares title memory with it over the heap's
+@@ -52,7 +59,7 @@
+ //! list was sent beside, or never within [`FOLLOW_FLIPS`] flips.
+ 
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+-use std::sync::{Arc, Mutex, OnceLock};
++use std::sync::{Arc, Mutex, OnceLock, RwLock};
+ 
+ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+ 
+@@ -192,6 +199,8 @@ pub(crate) struct Queued {
+     pub(crate) arena: Option<usize>,
+     pub(crate) at: u64,
+     pub(crate) len: u64,
++    /// Its place in the order of copies ([`SEQ`]).
++    pub(crate) seq: u64,
+ }
+ 
+ /// The card buffer and what it is of.
+@@ -216,9 +225,15 @@ struct Feed {
+     heap: Option<Heap>,
+     queued: Vec<Queued>,
+     staging: Staging,
+-    /// The ranges the card alone writes, `[from, to)`, sorted and apart
+-    /// ([`cards_own`]).
+-    cards_own: Vec<(usize, usize)>,
 +    /// With `LARP_HEAP_DEDUP=1`: the bytes last sent for large ranges, which
 +    /// the card buffer holds there ([`send_big`]).
 +    last_sent: Vec<LastSent>,
@@ -7767,10 +7935,25 @@ index da3a9c08..b34cf31d 100644
      /// The heap's named parts ([`regions`]), for the check's report.
      #[cfg(feature = "diagnostics")]
      regions: Vec<Region>,
-@@ -237,6 +246,10 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
+@@ -232,11 +247,24 @@ struct Feed {
+     follow: Follow,
+ }
+ 
++/// The ranges the card alone writes, `[from, to)`, sorted and apart
++/// ([`cards_own`]): read by every announcement, set at each frame flip.
++static CARDS_OWN: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
++
++/// port-gellhorn: with dedup, the title ranges whose card bytes it keeps or
++/// is comparing (`Feed::last_sent`, `Feed::reserving`), set under the
++/// feed's lock (`Feed::spans_now`): a thread's own copies keep out of them
++/// ([`written_own`]).
++static DEDUP_SPANS: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
++
+ static FEED: Mutex<Feed> = Mutex::new(Feed {
+     heap: None,
      queued: Vec::new(),
      staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
-     cards_own: Vec::new(),
+-    cards_own: Vec::new(),
 +    last_sent: Vec::new(),
 +    scratch: Vec::new(),
 +    reserving: Vec::new(),
@@ -7778,10 +7961,77 @@ index da3a9c08..b34cf31d 100644
      #[cfg(feature = "diagnostics")]
      regions: Vec::new(),
      #[cfg(feature = "diagnostics")]
-@@ -336,28 +349,279 @@ impl Feed {
+@@ -268,10 +296,17 @@ fn feed() -> std::sync::MutexGuard<'static, Feed> {
+ }
+ 
+ pub(crate) fn trim_uploads(finished: u64, now: u64) {
+-    let released = match FEED.try_lock() {
++    let mut released = match FEED.try_lock() {
+         Ok(mut feed) => feed.staging.trim(finished, now),
+         Err(_) => return,
+     };
++    if let Ok(locals) = LOCALS.try_lock() {
++        for local in locals.iter() {
++            if let Ok(mut local) = local.try_lock() {
++                released.extend(local.staging.trim(finished, now));
++            }
++        }
++    }
+     if !released.is_empty() {
+         tracing::debug!(arenas = released.len(), "fed graphics heap: released idle upload arenas");
+     }
+@@ -320,14 +355,43 @@ fn take(src: usize, dst: *mut u8, len: usize) {
+         return;
+     }
+     count(FAULTED, 1);
+-    // SAFETY: `dst` is mapped upload memory of `len` bytes, written only
+-    // by this thread under the feed's lock.
++    // SAFETY: `dst` is mapped upload memory of `len` bytes, cut for this
++    // copy alone and written only by this thread.
+     let into = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+     if !crate::host::read_title(src as *const u8, into) {
+         into.fill(0);
+     }
+ }
+ 
++/// port-gellhorn: every copy's number, the feed's and the threads' own
++/// ([`Local`]): a send takes those numbered below the count at its start,
++/// in number order ([`take_for_send`]). A copy is numbered before its bytes are
++/// read, so of two copies of the same bytes the later numbered one read
++/// them after the announcement of the other.
++static SEQ: AtomicU64 = AtomicU64::new(0);
++
++/// Upload memory for a copy of `len` bytes to offset `at` of the card
++/// buffer, and the copy queued and numbered ([`SEQ`]): the last copy's
++/// piece grown where it ends at `at` and no copy was numbered since (its
++/// number still says its place), else a piece of its own. Where the bytes
++/// go; `Err` as [`Staging::cut_from`]'s.
++fn place(queued: &mut Vec<Queued>, staging: &mut Staging, at: u64, len: u64, made: &mut Option<Made>) -> Result<*mut u8, Want> {
++    if crate::perf_flags::opt_async_copy()
++        && let Some(last) = queued.last_mut()
++        && let Some(arena) = last.arena
++        && last.at + last.len == at
++        && SEQ.load(Ordering::Acquire) == last.seq + 1
++        && let Some(data) = staging.extend_current(arena, last.offset + last.len, len)
++    {
++        last.len += len;
++        return Ok(data);
++    }
++    let Piece { buffer, offset, data, arena } = staging.cut_from(len, made)?;
++    let seq = SEQ.fetch_add(1, Ordering::AcqRel);
++    queued.push(Queued { buffer, offset, arena, at, len, seq });
++    Ok(data)
++}
++
+ impl Feed {
+     /// Title bytes `[from, to)` of the heap into upload memory, and their
+     /// copy queued, in this one section of the feed's lock. `made`: upload
+@@ -336,28 +400,366 @@ impl Feed {
      /// with the lock let go. `Err`: the range needs upload memory not yet
      /// made, and nothing was taken or queued.
      fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
+-        let len = (to - from) as u64;
+-        let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
 +        self.queue_from(start, from, to, None, made)
 +    }
 +
@@ -7796,36 +8046,13 @@ index da3a9c08..b34cf31d 100644
 +        src: Option<&[u8]>,
 +        made: &mut Option<Made>,
 +    ) -> Result<(), Want> {
-         let len = (to - from) as u64;
-+        let at = (from - start) as u64;
++        let data = place(&mut self.queued, &mut self.staging, (from - start) as u64, (to - from) as u64, made)?;
++        QUEUED.store(true, Ordering::Release);
 +        let fill = |dst: *mut u8| match src {
 +            // SAFETY: `dst` holds `to - from` bytes, apart from `s`.
 +            Some(s) => unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), dst, to - from) },
 +            None => take(from, dst, to - from),
 +        };
-+        if crate::perf_flags::opt_async_copy()
-+            && let Some(last) = self.queued.last_mut()
-+            && let Some(arena) = last.arena
-+            && last.at + last.len == at
-+            && let Some(data) = self.staging.extend_current(arena, last.offset + last.len, len)
-+        {
-+            #[cfg(feature = "diagnostics")]
-+            if let Some(model) = &mut self.model {
-+                let beside = &mut model[from - start..to - start];
-+                fill(beside.as_mut_ptr());
-+                // SAFETY: `data` is mapped upload memory of `to - from` bytes,
-+                // apart from the model.
-+                unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, to - from) };
-+                last.len += len;
-+                QUEUED.store(true, Ordering::Release);
-+                return Ok(());
-+            }
-+            fill(data);
-+            last.len += len;
-+            QUEUED.store(true, Ordering::Release);
-+            return Ok(());
-+        }
-         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
          // With the check: taken into the model, and from there into the
          // upload memory (write-combined: not read back).
          #[cfg(feature = "diagnostics")]
@@ -7837,19 +8064,120 @@ index da3a9c08..b34cf31d 100644
              // apart from the model.
              unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, to - from) };
 -            self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len });
-+            self.queued.push(Queued { buffer, offset, arena, at, len });
-             QUEUED.store(true, Ordering::Release);
+-            QUEUED.store(true, Ordering::Release);
              return Ok(());
          }
 -        take(from, data, to - from);
 -        self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len });
+-        QUEUED.store(true, Ordering::Release);
 +        fill(data);
-+        self.queued.push(Queued { buffer, offset, arena, at, len });
-         QUEUED.store(true, Ordering::Release);
          Ok(())
      }
  }
  
++/// port-gellhorn: a thread's own copies of the fed heap and the upload
++/// memory they are cut from, behind a lock only the thread and a send take
++/// ([`written_own`], [`take_for_send`]).
++struct Local {
++    queued: Vec<Queued>,
++    staging: Staging,
++}
++
++/// Each thread's [`Local`], once it announced, for the sends.
++static LOCALS: Mutex<Vec<Arc<Mutex<Local>>>> = Mutex::new(Vec::new());
++
++/// A thread's arenas: 17 MB a frame go up between about twenty threads.
++const THREAD_ARENA: u64 = 4 << 20;
++
++thread_local! {
++    static MINE: Arc<Mutex<Local>> = {
++        let staging = Staging::new("upload memory of the fed graphics heap (a thread's)", uploads_made);
++        let local = Arc::new(Mutex::new(Local { queued: Vec::new(), staging: staging.with_arena(THREAD_ARENA) }));
++        LOCALS.lock().unwrap_or_else(|e| e.into_inner()).push(local.clone());
++        local
++    };
++}
++
++/// port-gellhorn: whether an announcement queues its copies on its own
++/// thread ([`written_own`]). The render threads announce about 9,500 ranges
++/// a frame; under the feed's one lock they waited 33 ms a frame for it
++/// between them, most of it in handing the lock on (RESEARCH.md, section
++/// 14). Not with the check, whose model is the feed's; off in the
++/// stepper's arm 1, for a measure in one boot.
++fn own_copies() -> bool {
++    gellhorn_pc::trace::arm() != 1 && !check_active() && made()
++}
++
++#[cfg(feature = "diagnostics")]
++fn check_active() -> bool {
++    check_on()
++}
++
++#[cfg(not(feature = "diagnostics"))]
++fn check_active() -> bool {
++    false
++}
++
++/// [`written`] on the announcing thread's own queue, with no lock of the
++/// feed's: what of `[address, end)` lies in the heap, outside the card's
++/// own ranges, is taken into the thread's upload memory and its copy queued.
++/// With dedup, a range it keeps or compares and a large one go through the
++/// feed's lock: `Some(at)`, where [`written`] goes on from with it.
++fn written_own(mine: &Mutex<Local>, address: usize, end: usize, event: Event) -> Option<usize> {
++    let (start, stop) = (RANGE[0].load(Ordering::Acquire) as usize, RANGE[1].load(Ordering::Acquire) as usize);
++    let (from, to) = (address.max(start), end.min(stop));
++    if from >= to {
++        return None;
++    }
++    let pieces = outside(from, to, &CARDS_OWN.read().unwrap_or_else(|e| e.into_inner()));
++    let dedup = dedup_on();
++    let mut counted = false;
++    let mut made: Option<Made> = None;
++    let mut next = 0;
++    loop {
++        let want = {
++            // Read-locked till this section's copies are queued: no range is
++            // kept or compared anew meanwhile (`Feed::spans_now`).
++            let spans = DEDUP_SPANS.read().unwrap_or_else(|e| e.into_inner());
++            if dedup && pieces[next..].iter().any(|&(a, b)| b - a >= BIG || spans.iter().any(|&(s, e)| s < b && a < e)) {
++                return Some(pieces[next].0);
++            }
++            if !counted {
++                counted = true;
++                let kept: usize = pieces.iter().map(|&(a, b)| b - a).sum();
++                if kept < to - from {
++                    count(REFUSED, 1);
++                    count(REFUSED + 1, (to - from - kept) as u64);
++                }
++            }
++            let mut local = mine.lock().unwrap_or_else(|e| e.into_inner());
++            let Local { queued, staging } = &mut *local;
++            loop {
++                let Some(&(a, b)) = pieces.get(next) else { break None };
++                match place(queued, staging, (a - start) as u64, (b - a) as u64, &mut made) {
++                    Ok(data) => {
++                        take(a, data, b - a);
++                        QUEUED.store(true, Ordering::Release);
++                        count(2 * event as usize, 1);
++                        count(2 * event as usize + 1, (b - a) as u64);
++                        next += 1;
++                    }
++                    Err(want) => break Some(want),
++                }
++            }
++        };
++        drop(made.take());
++        let want = want?;
++        match want.make() {
++            Some(m) => made = Some(m),
++            None => {
++                no_upload_memory();
++                return None;
++            }
++        }
++    }
++}
++
 +// `LARP_HEAP_DEDUP=1` (off unless set): a range of [`BIG`] bytes or more
 +// goes up as only its 4 KiB pages changed since it last went up. Ported
 +// from jordan's ab69fa47 (missionaryj/larp-amd, branch rx7700xt-perf),
@@ -7909,6 +8237,14 @@ index da3a9c08..b34cf31d 100644
 +}
 +
 +impl Feed {
++    /// port-gellhorn: [`DEDUP_SPANS`] anew from the ranges kept and those
++    /// being compared, under the feed's lock.
++    fn spans_now(&self) {
++        let kept = self.last_sent.iter().map(|s| (s.at, s.at + s.bytes.len()));
++        let spans = kept.chain(self.reserving.iter().map(|r| (r.from, r.to))).collect();
++        *DEDUP_SPANS.write().unwrap_or_else(|e| e.into_inner()) = spans;
++    }
++
 +    /// Kept bytes of large ranges that `[from, to)` of title memory meets are
 +    /// no longer what the card buffer holds: forgotten.
 +    fn forget_sent(&mut self, from: usize, to: usize) {
@@ -7917,6 +8253,7 @@ index da3a9c08..b34cf31d 100644
 +        let forgotten = before - self.last_sent.len();
 +        if forgotten > 0 {
 +            DEDUP[3].fetch_add(forgotten as u64, Ordering::Relaxed);
++            self.spans_now();
 +        }
 +    }
 +
@@ -7941,6 +8278,7 @@ index da3a9c08..b34cf31d 100644
 +            self.last_sent.swap_remove(oldest);
 +        }
 +        self.last_sent.push(kept);
++        self.spans_now();
 +    }
 +}
 +
@@ -7986,6 +8324,7 @@ index da3a9c08..b34cf31d 100644
 +        let last = feed.last_sent.iter().position(|s| s.at == from).map(|i| feed.last_sent.swap_remove(i));
 +        feed.forget_sent(from, to);
 +        feed.reserving.push(Reservation { id, from, to, conflicted: false });
++        feed.spans_now();
 +        (id, last, std::mem::take(&mut feed.scratch))
 +    };
 +    // 2. Read and compare, unlocked.
@@ -8062,7 +8401,26 @@ index da3a9c08..b34cf31d 100644
  /// No upload memory could be made for a range of the heap: it did not go
  /// up (said once).
  fn no_upload_memory() {
-@@ -520,11 +784,30 @@ pub fn written(address: usize, len: usize, event: Event) {
+@@ -501,9 +903,16 @@ pub fn written(address: usize, len: usize, event: Event) {
+     if stop != 0 && (address >= stop || end <= start) {
+         return;
+     }
+-    // Where the bytes not yet queued begin, and upload memory made for the
+-    // range there.
++    // Where the bytes not yet queued begin (on the thread's own queue up to
++    // there), and upload memory made for the range there.
+     let mut at = address;
++    if own_copies() {
++        match MINE.try_with(|mine| written_own(mine, address, end, event)) {
++            Ok(None) => return,
++            Ok(Some(from)) => at = from,
++            Err(_) => {}
++        }
++    }
+     let mut made: Option<Made> = None;
+     // Whether this announcement is counted among those refused in part.
+     let mut refused = false;
+@@ -520,11 +929,30 @@ pub fn written(address: usize, len: usize, event: Event) {
          let (start, from, to) = (heap.start, at.max(heap.start), end.min(heap.end));
          // The range that wants upload memory, and where it begins.
          let mut wanted: Option<(Want, usize)> = None;
@@ -8072,7 +8430,8 @@ index da3a9c08..b34cf31d 100644
 +        let mut big_out: Option<(usize, usize, usize)> = None;
 +        let dedup = dedup_on();
          if from < to {
-             let pieces = outside(from, to, &feed.cards_own);
+-            let pieces = outside(from, to, &feed.cards_own);
++            let pieces = outside(from, to, &CARDS_OWN.read().unwrap_or_else(|e| e.into_inner()));
              let mut kept = 0;
              for (a, b) in pieces {
 -                match feed.queue(start, a, b, &mut made) {
@@ -8094,7 +8453,7 @@ index da3a9c08..b34cf31d 100644
                      Ok(()) => {
                          kept += b - a;
                          count(2 * event as usize, 1);
-@@ -542,7 +825,7 @@ pub fn written(address: usize, len: usize, event: Event) {
+@@ -542,7 +970,7 @@ pub fn written(address: usize, len: usize, event: Event) {
                  }
              }
              // The card's own bytes passed over in this section.
@@ -8103,7 +8462,7 @@ index da3a9c08..b34cf31d 100644
              if kept < passed {
                  if !refused {
                      count(REFUSED, 1);
-@@ -553,6 +836,21 @@ pub fn written(address: usize, len: usize, event: Event) {
+@@ -553,6 +981,21 @@ pub fn written(address: usize, len: usize, event: Event) {
          }
          drop(feed);
          count(HELD_US, held.elapsed().as_micros() as u64);
@@ -8125,7 +8484,7 @@ index da3a9c08..b34cf31d 100644
          // Made for a range that came out otherwise: dropped unlocked.
          drop(made.take());
          let Some((want, a)) = wanted else { return };
-@@ -593,7 +891,15 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
+@@ -593,7 +1036,15 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
              _ => joined.push((a, b)),
          }
      }
@@ -8138,11 +8497,34 @@ index da3a9c08..b34cf31d 100644
 +            feed.forget_sent(a, b);
 +        }
 +    }
-+    feed.cards_own = joined;
++    *CARDS_OWN.write().unwrap_or_else(|e| e.into_inner()) = joined;
  }
  
  /// The heap's named parts are now `named` (the title's frame heaps' buffers
-@@ -1536,9 +1842,66 @@ pub(crate) fn line(frames: f64) {
+@@ -654,9 +1105,10 @@ fn check() {
+     // The bytes that differ, by named part; the last count is of those in
+     // none.
+     let mut by_part = vec![0u64; feed.regions.len() + 1];
++    let cards_own = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner());
+     let own = |at: usize| {
+-        let i = feed.cards_own.partition_point(|&(_, b)| b <= at);
+-        feed.cards_own.get(i).is_some_and(|&(a, _)| a <= at)
++        let i = cards_own.partition_point(|&(_, b)| b <= at);
++        cards_own.get(i).is_some_and(|&(a, _)| a <= at)
+     };
+     let mut now = vec![0u8; CHUNK];
+     let (mut bytes, mut pages, mut in_own, mut unread) = (0u64, 0u64, 0u64, 0u64);
+@@ -1288,7 +1740,8 @@ fn compare(ranges: &[(u64, u64, Asker)], sent: Sent) {
+         READS[at].fetch_add(n, Ordering::Relaxed);
+     };
+     let mut feed = feed();
+-    let Feed { heap, model, follow, cards_own, regions, .. } = &mut *feed;
++    let Feed { heap, model, follow, regions, .. } = &mut *feed;
++    let cards_own = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner());
+     let (Some(heap), Some(model)) = (heap.as_ref(), model.as_ref()) else { return };
+     let transient = (TRANSIENT[0].load(Ordering::Relaxed) as usize, TRANSIENT[1].load(Ordering::Relaxed) as usize);
+     let late = FLIPS.load(Ordering::Relaxed).saturating_sub(sent.recorded);
+@@ -1536,9 +1989,66 @@ pub(crate) fn line(frames: f64) {
          n(c[HELD_US]),
          n(c[FAULTED]),
      );
@@ -8209,6 +8591,73 @@ index da3a9c08..b34cf31d 100644
  /// How the copies of the sends since the last line lie in the card buffer
  /// ([`lie`]): sends, their copies; of the copies, sorted by where they go
  /// in their send and each held against the furthest byte those before it
+@@ -1613,18 +2123,39 @@ pub(crate) fn queued() -> bool {
+ }
+ 
+ /// Drains queued fed-heap copies for submission `number` so `Host::submit`
+-/// can batch them with disjoint `small_send` copies in one `copy_send` call.
++/// can batch them with disjoint `small_send` copies in one `copy_send` call:
++/// the feed's and those the threads numbered before this ([`SEQ`]; one
++/// numbered after goes with a later submission), in number order, their
++/// pieces taken by `number`.
+ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
+-    let (queued, buffer) = {
++    let (mut queued, buffer, below) = {
+         let mut feed = feed();
+         QUEUED.store(false, Ordering::Release);
++        // Every copy of the feed's is numbered under its lock, so below this.
++        let below = SEQ.load(Ordering::Acquire);
+         let queued = std::mem::take(&mut feed.queued);
+         for q in &queued {
+             feed.staging.taken(q.arena, number);
+         }
+         let heap = feed.heap.as_ref()?;
+-        (queued, heap.shadow.buffer.clone())
++        (queued, heap.shadow.buffer.clone(), below)
+     };
++    // A thread numbers a copy under its own lock and holds it till the bytes
++    // are in: one numbered below `below` is in its queue once its lock is had.
++    let feed_copies = queued.len();
++    let locals = LOCALS.lock().unwrap_or_else(|e| e.into_inner()).clone();
++    for local in locals {
++        let mut local = local.lock().unwrap_or_else(|e| e.into_inner());
++        let Local { queued: own, staging } = &mut *local;
++        let n = own.partition_point(|q| q.seq < below);
++        for q in own.drain(..n) {
++            staging.taken(q.arena, number);
++            queued.push(q);
++        }
++    }
++    if queued.len() > feed_copies {
++        queued.sort_unstable_by_key(|q| q.seq);
++    }
+     if queued.is_empty() {
+         return None;
+     }
+@@ -1639,22 +2170,7 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
+ /// pieces taken by `number`. The submission's queue goes behind them where
+ /// its lists are sent (`Host::behind_copies`).
+ pub(crate) fn send(host: &crate::host::Host, number: u64) {
+-    let (queued, buffer) = {
+-        let mut feed = feed();
+-        QUEUED.store(false, Ordering::Release);
+-        let queued = std::mem::take(&mut feed.queued);
+-        for q in &queued {
+-            feed.staging.taken(q.arena, number);
+-        }
+-        let Some(heap) = &feed.heap else { return };
+-        (queued, heap.shadow.buffer.clone())
+-    };
+-    if queued.is_empty() {
+-        return;
+-    }
+-    if crate::cardzones::times() {
+-        lie(&queued);
+-    }
++    let Some((queued, buffer)) = take_for_send(number) else { return };
+     let copies: Vec<CopyUp> = queued
+         .iter()
+         .map(|q| CopyUp {
 diff --git a/crates/larp-gpu/src/heaps.rs b/crates/larp-gpu/src/heaps.rs
 index b29efb8b..a5a14442 100644
 --- a/crates/larp-gpu/src/heaps.rs
@@ -11482,7 +11931,7 @@ index fd0b51a9..d6cdab89 100644
          assert_eq!(hold_workers_for(64, Some(255)), 24);
          assert_eq!(hold_workers_for(1, None), 2);
 diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
-index 5f65ad9b..2ddde005 100644
+index 5f65ad9b..3a083175 100644
 --- a/crates/larp-gpu/src/queue.rs
 +++ b/crates/larp-gpu/src/queue.rs
 @@ -2,7 +2,8 @@
@@ -11709,7 +12158,7 @@ index 5f65ad9b..2ddde005 100644
      let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
      let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
      #[cfg(feature = "diagnostics")]
-@@ -1032,7 +1064,15 @@ extern "system" fn present(
+@@ -1032,7 +1064,17 @@ extern "system" fn present(
      // met at a present" (each wait passed so, the first 16) and "a queue
      // still held a submission at a present" (once).
      release_held_at_present(crate::host::late());
@@ -11721,7 +12170,9 @@ index 5f65ad9b..2ddde005 100644
 +        now_drawn.saturating_sub(prev)
 +    };
      let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
-+    gellhorn_pc::trace::record(gellhorn_pc::trace::Kind::Present, entered, entered, frame, drawn, 0, 0);
++    gellhorn_pc::trace::step(entered);
++    let arm = gellhorn_pc::trace::arm();
++    gellhorn_pc::trace::record(gellhorn_pc::trace::Kind::Present, entered, entered, frame, drawn, arm, 0);
      if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
          let (draws, dispatches) = crate::list::take_counts();
          let (drawn, dispatched) = {
@@ -12623,10 +13074,30 @@ index a8babf83..511d416a 100644
          }
          let width = size.max(1).next_multiple_of(chunk);
 diff --git a/crates/larp-gpu/src/staging.rs b/crates/larp-gpu/src/staging.rs
-index 1b5cdbe0..ebdc6fba 100644
+index 1b5cdbe0..e4d55918 100644
 --- a/crates/larp-gpu/src/staging.rs
 +++ b/crates/larp-gpu/src/staging.rs
-@@ -93,6 +93,13 @@ pub(crate) struct Staging {
+@@ -8,8 +8,8 @@
+ //! caller retires once its copy is on a queue.
+ //!
+ //! Each user keeps its own [`Staging`] behind its own lock (the buffer
+-//! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`): the
+-//! arenas are written only under it.
++//! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`, and
++//! each thread that announces to it): the arenas are written only under it.
+ //!
+ //! The lock protects the arenas; the host's call that makes upload memory is
+ //! made with no lock held, since the submitting thread waits for the users'
+@@ -84,6 +84,8 @@ pub(crate) struct Staging {
+     current: Option<usize>,
+     /// The name its arenas are given on the host.
+     name: &'static str,
++    /// Bytes of each of its arenas ([`ARENA`] unless [`Staging::with_arena`]).
++    arena: u64,
+     /// Told of every upload buffer made: whether an arena, and its bytes.
+     made: fn(bool, u64),
+ }
+@@ -93,11 +95,23 @@ pub(crate) struct Staging {
  // free-threaded.
  unsafe impl Send for Staging {}
  
@@ -12640,7 +13111,25 @@ index 1b5cdbe0..ebdc6fba 100644
  impl Staging {
      /// No arenas yet. `name`: what its arenas are called on the host;
      /// `made`: told of each upload buffer made (whether an arena, bytes).
-@@ -110,7 +117,7 @@ impl Staging {
+     pub(crate) const fn new(name: &'static str, made: fn(bool, u64)) -> Staging {
+-        Staging { arenas: Vec::new(), current: None, name, made }
++        Staging { arenas: Vec::new(), current: None, name, made, arena: ARENA }
++    }
++
++    /// The same, with arenas of `arena` bytes (at least [`ARENA_PIECE_MOST`]).
++    pub(crate) fn with_arena(self, arena: u64) -> Staging {
++        Staging { arena: arena.max(ARENA_PIECE_MOST), ..self }
+     }
+ 
+     /// Upload memory for `len` bytes: from an arena, or a buffer of its own
+@@ -105,12 +119,12 @@ impl Staging {
+     /// memory not yet made, what is wanted, which the caller makes with its
+     /// lock let go and cuts from with [`Staging::cut_with`].
+     pub(crate) fn cut(&mut self, len: u64) -> Result<Piece, Want> {
+-        let (name, made) = (self.name, self.made);
+-        let want = |own| Want { len, own, name, made };
++        let (name, made, arena) = (self.name, self.made, self.arena);
++        let want = |own| Want { len, own, name, made, arena };
          if len > ARENA_PIECE_MOST {
              return Err(want(true));
          }
@@ -12649,7 +13138,7 @@ index 1b5cdbe0..ebdc6fba 100644
          if !self.has_room(piece) {
              let finished = crate::host::finished();
              let free = self
-@@ -151,7 +158,7 @@ impl Staging {
+@@ -151,7 +165,7 @@ impl Staging {
          } else {
              self.arenas[i] = arena;
          }
@@ -12658,11 +13147,14 @@ index 1b5cdbe0..ebdc6fba 100644
          if !self.has_room(piece) {
              self.current = Some(i);
          }
-@@ -176,7 +183,25 @@ impl Staging {
-         self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
+@@ -173,10 +187,28 @@ impl Staging {
      }
  
--    /// A piece of `piece` bytes (on 16) from the current arena, which has
+     fn has_room(&self, piece: u64) -> bool {
+-        self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
++        self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= self.arena)
++    }
++
 +    /// Extends the previous cut from `arena` in-place by `len` bytes if
 +    /// `arena` is still the current arena, its cursor is at `expected_offset`,
 +    /// and it has room for `len` more bytes. Does not count another waiting
@@ -12672,19 +13164,46 @@ index 1b5cdbe0..ebdc6fba 100644
 +            return None;
 +        }
 +        let a = self.arenas.get_mut(arena)?.as_mut()?;
-+        if a.used != expected_offset || a.used + len > ARENA {
++        if a.used != expected_offset || a.used + len > self.arena {
 +            return None;
 +        }
 +        let at = a.used;
 +        a.used += len;
 +        // SAFETY: inside the arena's mapping (`ARENA` bytes).
 +        Some(unsafe { a.data.add(at as usize) })
-+    }
-+
+     }
+ 
+-    /// A piece of `piece` bytes (on 16) from the current arena, which has
 +    /// A piece of `piece` bytes from the current arena, which has
      /// room for it.
      fn cut_current(&mut self, piece: u64) -> Piece {
          let i = self.current.expect("an arena with room is current");
+@@ -221,6 +253,7 @@ pub(crate) struct Want {
+     own: bool,
+     name: &'static str,
+     made: fn(bool, u64),
++    arena: u64,
+ }
+ 
+ impl Want {
+@@ -228,7 +261,7 @@ impl Want {
+     /// call may wait). `None` if the host made no upload buffer.
+     pub(crate) fn make(self) -> Option<Made> {
+         let host = host()?;
+-        let bytes = if self.own { self.len } else { ARENA };
++        let bytes = if self.own { self.len } else { self.arena };
+         let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, bytes)?;
+         if !self.own {
+             let name = self.name;
+@@ -269,7 +302,7 @@ mod tests {
+     #[ignore = "requires D3D12 upload buffers"]
+     fn trimming_a_spare_preserves_the_indices_of_queued_uploads() {
+         let mut staging = Staging::new("test upload", |_, _| {});
+-        let make = || Want { len: ARENA_PIECE_MOST, own: false, name: "test upload", made: |_, _| {} }.make().unwrap();
++        let make = || Want { len: ARENA_PIECE_MOST, own: false, name: "test upload", made: |_, _| {}, arena: ARENA }.make().unwrap();
+         let first = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
+         for _ in 1..ARENA / ARENA_PIECE_MOST {
+             let piece = staging.cut(ARENA_PIECE_MOST).ok().unwrap();
 diff --git a/crates/larp-gpu/src/tablefill.rs b/crates/larp-gpu/src/tablefill.rs
 index b7b0c659..551135d9 100644
 --- a/crates/larp-gpu/src/tablefill.rs
@@ -18079,14 +18598,15 @@ index 00000000..70abb0cf
 +}
 diff --git a/gellhorn/run-pc.ps1 b/gellhorn/run-pc.ps1
 new file mode 100644
-index 00000000..2bdd4c6c
+index 00000000..75c27b8a
 --- /dev/null
 +++ b/gellhorn/run-pc.ps1
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,30 @@
 +param(
 +    [string]$Save = 'City1',     # a save copy in C:\vt-pr\updata\7952987A\save-profiles
 +    [int]$InWorld = 150,         # seconds from the world's first frame line to the end
 +    [string]$Trace = '100,30',   # GELLHORN_TRACE: start seconds after larp starts, seconds traced ('' for none)
++    [string]$Step = '',          # GELLHORN_STEP: seconds an arm runs[,arms] ('' for none)
 +    [hashtable]$More = @{}       # more variables, set last
 +)
 +# port-gellhorn: one boot of the gellhorn-pc build (C:\vt-pr\larp-pc-target) through C:\vt-pr\tools\run-larp.ps1,
@@ -18095,6 +18615,7 @@ index 00000000..2bdd4c6c
 +$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 +$out = "C:\vt-pr\larp-run\logs\gpc-$stamp"
 +$vars = @{
++    GELLHORN_STEP = $Step
 +    LARP_UPSCALER = 'fsr'; LARP_FRAME_GENERATION = 'off'; LARP_FRAME_RATE = '30'
 +    LARP_SSE4A_PATCH = '1'; LARP_AUDIO_DECODE_THREAD = '1'; LARP_FRAME_THREAD_PRIORITY = '1'
 +    LARP_CLZERO_PTR_LOOP = '1'; LARP_CLZERO_PATCH = '1'; LARP_MWAITX_PATCH = '1'; LARP_WAIT_SPIN_US = '50'
@@ -18104,6 +18625,7 @@ index 00000000..2bdd4c6c
 +    LARP_CARD_TIMES = '1'; GELLHORN_OUT = $out
 +}
 +if ($Trace) { $vars.GELLHORN_TRACE = $Trace }
++if (-not $Step) { $vars.Remove('GELLHORN_STEP') }
 +foreach ($k in $More.Keys) { $vars[$k] = $More[$k] }
 +& C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-pc-target' -Source 'C:\vt-pr\larp-050' -Save $Save -InWorld $InWorld -More $vars
 +"GELLHORN $out"

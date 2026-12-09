@@ -2550,3 +2550,141 @@ caches stay):
 3. **The card fed sooner**: 17 ms a frame the graphics queue waits between lists, for a submission or for the copy
    queue (9 ms behind the copy queue's fence). After 1 and 2 the card's own 17.6 ms has room under a 33 ms frame.
 4. Then the plan's phases from 1 (pacing, frame generation, the picture back up), with the CPU path measured again.
+
+### The fed heap without one lock: the prediction (2026-12-08)
+
+The owner's answer to the route: no stop lines of 3 ms; build all of it, aim at the whole cost. The target from the
+map: with the feed's lock and larp's translation off the render threads, the title's code (about 11.5 ms) and the
+driver (about 8) are left, about 20 ms of CPU path against the card's 17.6 ms: a 40 fps base at High, not 19.5.
+
+What the map says of the lock, measured on gpc-20261208-205655 (`gellhorn-map`'s new section, the waits of the
+sixteen threads on the path summed by object): `heapfeed::FEED` 37.2 ms a frame in 1,009 waits a frame. The render
+threads announce about 9,500 ranges and 17.4 MB a frame; each range's bytes were copied into upload memory under the
+lock, so the copies of twelve threads ran one at a time.
+
+The change (`crates/larp-gpu/src/heapfeed.rs`, `Feed::queue` with `later`): a range's place in upload memory is
+cut and its copy queued under the lock, in announcement order as before; its bytes are copied after the lock is let
+go. A send waits under the lock for the copies cut and not yet filled (a counter; none can be cut while it holds the
+lock). The order still holds: a later announcement of the same bytes is cut after, and its bytes are read after the
+title's write it follows. The check build's model and the large ranges of dedup keep taking under the lock.
+
+The boot (one boot, the stepper `GELLHORN_STEP=20,2`): arm 0 the change on, arm 1 off, twice each, 20 s an arm, in
+the same scene. Prediction: arm 0's waits on FEED under 5 ms a frame (from 37), its frame 4 to 8 ms shorter than
+arm 1's (about 51 ms), and no crash, no wrong picture. Decisions: a shorter frame keeps it on and goes out in a
+release; the same frame with the waits gone means the lock was only where the threads queued, and the next target is
+the draw translation they then queue at.
+
+### The fed heap without one lock: the bytes out of it (gpc-20261208-212001)
+
+1,595 frames, the arms 20 s each, twice: arm 0 (bytes taken with the lock let go) median 48.59 ms, 90th 54.83; arm 1
+(as before) 49.27, 55.00. 0.7 ms, and the waits on FEED stayed: 33.3 ms a frame in 872 waits on the sixteen threads.
+The prediction was wrong about where the lock's time goes. `gellhorn-map --who` (new: the samples of every thread
+with a function on the stack, by its callers and by the function on top) shows what `heapfeed::written` does: 62 %
+of its samples blocked (`ZwWaitForAlertByThreadId`, `RtlWaitOnAddress`), 6 % waking the next one
+(`ZwAlertThreadByThreadId`), 7 % copying. 82 % of the samples blocked in the lock are `written` itself, from the
+title's write-backs (60 %) and draw packets (21 %). The sections are short; the lock is a convoy, each hand-over a
+sleep and a wake of 38 µs on average, 9,500 times a frame.
+
+### The fed heap with a queue per thread: the prediction
+
+The change: an announcing thread cuts its pieces from upload memory of its own (4 MB arenas) and queues its copies
+on a queue of its own, behind a lock only it and a send take. Every copy, the feed's and the threads', is numbered
+from one counter before its bytes are read; a send takes the numbers below the count at its start, from the feed
+and from each thread (a thread holds its lock from numbering to queuing, so the send waits for any it numbered
+before), and sorts them by number. Of two copies of the same bytes the later numbered one read them after the other
+was announced, so the last bytes stay last, as with the one lock. Dedup's and the check's state stay the feed's:
+with either on, announcements take the lock as before.
+
+The boot: `GELLHORN_STEP=20,2`, dedup off in both arms (`LARP_HEAP_DEDUP=0`; it saved 0.3 MB a frame here). Arm 0
+the threads' queues, arm 1 the one lock. Prediction: arm 0's frame 3 to 5 ms shorter (the path's samples in
+`written`, waits included, are 10.6 % of 48 ms), no crash, no wrong picture. A shorter frame keeps it and goes out in
+a release; the same frame moves the work to the draw translation (`bind`, `stage_lists`: 34 % of the path).
+
+### The fed heap with a queue per thread: 8 ms (gpc-20261208-213355)
+
+1,677 frames, dedup off in both arms, the arms 20 s each, twice:
+
+| arm | frames | median | 90th | fps |
+|---|---|---|---|---|
+| 0: a queue per thread | 909 | 43.43 ms | 48.50 ms | 22.8 |
+| 1: the one lock | 768 | 51.47 ms | 56.36 ms | 19.2 |
+
+8.0 ms shorter, more than the 3 to 5 the prediction gave: the lock's convoy held more of the path than the samples
+in `written` show (a thread asleep in the lock leaves no sample). The waits on FEED over the whole window, both arms,
+fell from 33.3 to 20.9 ms a frame and from 872 to 496 waits. No error in the log; the pictures of both arms show
+the same scene, drawn the same. The card's work: 19.6 ms a frame, now the larger part of a 43 ms frame is still
+the processor's.
+
+Kept: on in the engine (no switch; the stepper's arm 1 alone turns it off). With `LARP_HEAP_DEDUP` the
+announcements still went through the lock; the next section makes the two work together, so dedup stays in the
+release preset (release 0.8.0). Next on the path: larp's draw translation (`bind`, `stage_lists`, about a third of
+the path's samples) and the title's job objects, which now hold most of the waits.
+
+### Dedup back, beside the threads' queues: the prediction
+
+Without dedup the fed heap sent 29 MB a frame to the card (17 with it) in a 5-minute boot of the release's lines
+(gpc-20261208-214406: 24.9 fps, 40.1 ms in the middle, no error, 4 frames over 100 ms), and larp counted the card
+95 % busy: on a PC that waits for its card, the threads' queues without dedup could lose more than they win. So
+dedup stays, and the threads' queues keep out of its ranges: the ranges it keeps or compares are published under the
+feed's lock (`DEDUP_SPANS`), a thread reads them under a read lock held until its copies are queued, and an
+announcement that meets one, or is large, goes through the feed's lock as before.
+
+The boot: the stepper as before, dedup on in both arms. Prediction: arm 0 again about 8 ms shorter than arm 1, the fed
+heap's copies about 17 MB a frame, the same picture in both arms.
+
+### Dedup back, beside the threads' queues: 7.6 ms (gpc-20261208-215552)
+
+1,708 frames, dedup on in both arms: arm 0 (the threads' queues) median 42.06 ms, 90th 50.19, 23.0 fps; arm 1 (the
+one lock) 49.65, 55.32, 19.7 fps. The fed heap's copies 16.3 to 17.0 MB a frame (dedup: 13.8 MB of large ranges
+announced, 1.9 MB of them sent). No error; the pictures of both arms the same. Next by the same table: larp's
+`draw::HEAP_PICKS`, the once-a-frame pass over a heap's buffer views, which the other render threads wait for under
+one lock: 16 ms a frame between them in 3.8 waits of about 4 ms.
+
+The release's lines with dedup and the threads' queues, 5 minutes untraced (larp-20261208-220013): 24.2 fps in the
+middle (41.4 ms), 22.9 on average, worst frame 309 ms, 6 frames over 100 ms, no error, 16.7 to 17.1 MB a frame.
+
+### The heap buffer views pass without waiting for it: the prediction
+
+`draw::State::heap_buffers` runs a heap's buffer views pass once a frame, under the one lock `HEAP_PICKS`; another
+render thread that binds the same heap meanwhile waits for it in the lock (16 ms a frame between them, 3.8 waits of
+about 4 ms each, gpc-20261208-215552). With larp's fast bind the pass's spans are only kept on the list for its
+submission. So a thread that finds the frame's pass begun by another (`HeapPass::begin`, under the lock) keeps the
+pass itself on its list (`HostList::keep_heap_pass`) and goes on; the submission takes the spans, waiting for the
+pass only if it is still running (`take_heap_passes`, before the submission's own lock).
+
+The boot: the stepper with three arms of 20 s, arm 0 both changes, arm 1 the fed heap's one lock, arm 2 the wait for
+the pass. Prediction: arm 0 shorter than arm 2 by 2 to 4 ms (a share of the 16 ms of waits lies on the path), the waits
+on `HEAP_PICKS` gone from arm 0's table, the same pictures. If arm 0 is not shorter than arm 2, the waits were off the
+path: keep the change only if no arm shows an error, and look at what bound the frame instead.
+
+### The heap buffer views pass without waiting for it: 0.5 ms, not kept (gpc-20261208-220928)
+
+2,118 frames: arm 0 (both changes) median 43.11 ms, 90th 48.18, 22.6 fps; arm 1 (the fed heap's one lock) 51.12,
+56.36, 19.3 fps; arm 2 (the wait for the pass) 43.63, 50.97, 22.2 fps. The waits on `HEAP_PICKS` left the table, but
+the frame moved 0.5 ms, inside the noise: those waits were off the path. And the log had one error of larp's own
+check of title reads (`title memory read inside a buffer the GPU owns`, in arm 1, where the change was on), a kind seen
+in 3 of the 182 logs before it. By the rule written above the change is not kept.
+
+What the path is made of now: 46 ms a frame of running on the title's render threads, each 3 to 5 ms of it, and
+almost no waits between them in the trace. Of the path's samples 47 % are larp's (draw translation first:
+`stage_lists`, `list_entry_read`, `bind`, `readable`), 22 % the title's, 10 % the card driver's.
+
+### The RX 7600's profile with the threads' queues: the prediction
+
+0.7.0's RX 7600 profile ran City1 at 37.9 ms (26.4 fps, run 173707), the processor's frame. The threads' queues took
+7.6 ms off the game's own world detail, where the frame is longer; on the profile's lighter world fewer announcements
+come, so the cut should be smaller but most of it should hold. Prediction: 31 to 33 ms in the middle, near the 30
+frames a second limit, no error, frames over 50 ms no more than 0.7.0's 12. Under 34 ms: the release's notes give the
+profile's number. Over 35: the gain is the heavy world's alone, and the notes say so.
+
+### The RX 7600's profile with the threads' queues: 28.9 frames a second (larp-20261208-222336)
+
+City1, 180 s in the world: 34.6 ms in the middle, 28.9 fps (28.6 on average), against 0.7.0's 37.9 ms and 26.4. 13
+frames over 50 ms (0.7.0: 12), 1 over 100 ms, no error. So 3.3 ms of the 7.6 held on the lighter world: under the
+prediction's 31 to 33, and the notes give the profile's number with the heavy world's beside it.
+
+What bounds it now, from the same boot. The processor is not full: larp used 13.7 of the 28 logical processors over
+60 s, all of them 50 % busy, and the ready queue was 0 in the middle (1 at most), so no thread of the path waits for a
+processor. The card: larp counts it 96 % busy, and its graphics queue's time is 25.5 ms a frame, of which 9.4 ms lie
+between lists in 220 stretches a frame, 7.0 ms of them a submission sent and not yet begun. The card's own work is
+about 16 ms; what holds it is waiting, stretch by stretch, for submissions to begin.
