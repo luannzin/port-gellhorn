@@ -3005,3 +3005,72 @@ The copies and heap passes ahead over 0.8.2: on the RX 7600's profile in City1, 
 of 30, 33.4 ms or less in the middle and fewer than 8 frames over 50 ms; the game's own detail, five minutes, at or
 under 0.8.2's 40.1 ms; House1 at the profile, two minutes. Released if none is slower than 0.8.2 and no run has an
 error line or a device error.
+
+Result: the profile ran 33.8 ms in the middle (29.6 fps, run 041008; 0.8.2 33.4), 7 frames over 50 ms (0.8.2 8),
+one over 100 ms, no error line. The game's own detail ran 39.3 ms (25.4 fps, run 041534; 0.8.2 40.1), 272 over 50
+ms (0.8.2 348), no error line. The title's own submitting calls (`ExecuteCommandLists` inside the layer) take 5 to
+5.7 ms a frame where they took 10 to 11.7: the copies' work left the submitting thread, which shows where the
+processor holds the frame (the own detail). The profile's 0.4 ms is within the spread between boots, but by the
+rule it is slower, so it is asked inside one boot at its cap.
+
+At the profile's cap of 30, traced, arms 0 and 5 by turns (prediction): the middle frames within 0.3 ms of each other
+(both at the cap), arm 0 with fewer frames off the target by more than 2 ms. Released if arm 0 is not slower in the
+middle by 0.3 ms or more; else the copies ahead are left off at the cap and asked again.
+
+Result (gpc-20261209-042241, cap 30, traced, 2,572 to 2,810 frames an arm): arm 0 35.00 ms in the middle (90th
+38.62), arm 5 34.27 (38.37). With the card the limit, sending the copies ahead costs 0.73 ms in the middle; the boot
+at cap 60 had it 0.2 ms the other way. The copies overlap the card's drawing now instead of standing alone ahead of
+it, and the bus is shared: the layer's binding scratch and tables (109 MB) lie in the PC's memory and are read over
+the same PCIe 3.0 x8 link. By the rule: not released at the profile as it is.
+
+At the game's own detail, where the processor holds the frame, cap 60, arms 0, 4 and 5 (prediction): arm 0 0.8 to
+2 ms under arm 5 (the submitting calls lost 5 ms a frame). 0.8 ms or more there: the copies ahead go on only while
+the card has time to spare, and are measured again at both details; less: removed.
+
+Result (gpc-20261209-042921, own detail, cap 60, 1,376 to 1,650 frames an arm):
+
+| Arm | Middle | 90th | Frames a second |
+|---|---|---|---|
+| 0: both threads | 41.51 ms | 46.21 | 23.6 |
+| 4: no heap passes ahead | 42.36 | 48.38 | 22.9 |
+| 5: copies with the submission | 41.09 | 46.01 | 23.9 |
+
+The copies ahead cost 0.42 ms here too, and 0.73 at the profile's cap: removed. Whatever the submitting thread
+saved, the title's work waits on the submission lock the thread takes every millisecond, and the copies that ran
+alone ahead of a submission now run under the card's drawing. The heap passes ahead, where the processor holds the
+frame, take 0.85 ms off the middle and 2.2 ms off the 90th: kept, on by default.
+
+### Release 0.8.3's gate, again (prediction)
+
+The heap passes ahead alone over 0.8.2: the profile in City1, three minutes untraced at its cap, 33.4 ms or less in
+the middle; the own detail, five minutes, under 40.1 ms; no error line, no device error. Released if neither is
+slower than 0.8.2.
+
+Result: the own detail ran 39.8 ms in the middle (25.1 fps, run 044404; 0.8.2 40.1), 253 frames over 50 ms (0.8.2
+348), no error line. The profile ran 37.6 ms (run 043909) and, again, 33.3 ms with 298 frames over 50 ms (run
+045127); 0.8.2 had 8. Read by 5 s: every run of the profile, 0.8.1's and 0.8.2's included, has one hitch about 65 s
+into the world (City1's own event), after which 0.8.2 is back at 33.3 ms with a 95th of 34 to 36 ms. With the heap
+passes ahead the 95th stays at 52 to 57 ms for 85 s (run 045127) or to the end (run 043909): frames of about 50 ms
+every few frames. Not released. A traced boot over that stretch says what the passes ahead hold up there.
+
+The traced boot over the stretch (gpc-20261209-045731, 110 s from 58 s into the world): 35.5 ms in the middle, 90th
+47.5, 70 % of frames off the target. The path runs through the submitting thread of the layer (10.9 ms a frame) and
+the title's own `Sleep` calls (14 % of the path); the passes ahead thread sleeps 94 % of its time and holds up
+nothing the map can name. So the stepper asks it inside the stretch: arms 0 and 4 by turns of 20 s, same window.
+Arm 4 at the 0.8.2 shape (95th about 35 ms) and arm 0 at 50 ms: the passes ahead make the stretch, and are fixed or
+removed; both alike: the stretch is the scene's, and 0.8.2's runs were lucky in it.
+
+Result (gpc-20261209-050320, arms by 20 s): no slow stretch this time (95th 37 ms at most after the hitch); arm 0
+33.44 ms in the middle (90th 37.02), arm 4 33.46 (36.60). The stretch came in all three runs with the passes ahead
+on throughout and in none of the four without them or with arms by turns. Two untraced runs of three minutes, the
+stepper holding one arm for the whole run, back to back: arm 4 then arm 0. The stretch in arm 0 alone: the passes
+ahead are removed or changed; in both or neither: it is the scene's.
+
+Result (runs 050841 and 051331, one arm held for the whole run): the stretch came in both. Arm 4 (no passes ahead,
+0.8.2's shape) 37.1 ms in the middle, 1063 frames over 50 ms; arm 0 (passes ahead) 35.7 ms, 956 over 50; no error
+line in either. The stretch is the scene's: after City1's event the card's work grows to about 25 ms with 6 ms of
+gaps between lists (the traced boot: 31 ms timed of a 33.3 ms frame, busy 97 %), and every frame that runs long
+misses the cap's interval. 0.8.2's gate runs drew the lighter scene. Against the same evening's arm 4 the passes
+ahead are 1.4 ms better in the middle; at the own detail 0.3 ms better in the middle and 2.2 ms at the 90th. Kept and
+released in 0.8.3. The stretch itself is the next target: the card's 6 ms between lists, waiting for a submission or
+a copy.
