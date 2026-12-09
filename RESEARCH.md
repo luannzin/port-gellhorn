@@ -3318,3 +3318,128 @@ Result: the RX 7600's profile in City1 ran 33.3 ms in the middle, its cap (30.0 
 50 ms, none over 100. The game's own detail in City1 ran 36.3 ms (27.5 fps over five minutes; run 084710; 0.8.4 40.3),
 378 frames over 50 ms, 8 over 100. House1 at the own detail 33.7 ms (29.7 fps; run 085352), the cell 33.4 ms (29.9
 fps; run 085741). No error line and no device error in any. Released as 0.8.5.
+
+### Buffer objects' pages read under their own lock (prediction)
+
+0.8.4's close of a buffer object reads every page of it and compares fingerprints (some 23 MB a frame) under
+`OWNED_SENDS`, the one lock every upload of objects and taken buffers takes, and the submitting thread takes it at
+every submission. The traced boots after 0.8.5 have `owned_upload` at 5.7 % of the path's samples and the path passes
+from job worker to job worker through that lock several times a frame (0x7ff73f54dd18, `OWNED_SENDS`), early in the
+frame where the game's jobs run. Now the close takes the object's own lock first and reads and compares under it
+alone; `OWNED_SENDS` is taken only to cut the piece and queue the upload. The stepper's arm 6 reads under
+`OWNED_SENDS` as before. Prediction: arm 0 0.5 to 1.5 ms shorter in the middle than arm 6 at the game's own detail,
+the path's passes through `OWNED_SENDS` gone from its top waits. Kept at 0.3 ms or more with no error line.
+
+Result (gpc-20261209-091627, 180 s traced, arms 0 and 6 by 20 s): arm 0 35.53 ms in the middle, 90th 41.84; arm 6
+(read under `OWNED_SENDS`) 35.83 and 41.64. The path's passes through `OWNED_SENDS` went from 3.6 a frame (the boots
+before) to 1.1. 0.3 ms, at the line the prediction drew and inside the arms' noise; frames over 50 ms 61 in arm 0
+against 28 in arm 6, over 100 ms 11 and 7. Kept for the lock's own counter, not released alone. The frame now: the
+card about 96 % busy by larp's count (28.5 to 30 ms on the graphics queue, 4.6 to 6.5 of it between lists), several
+5 s windows at the cap's 33.3 ms. A frame's path: the game's jobs and the phase starter about 4 ms, one recording
+thread 22 to 27 ms (the eight threads now end near together: busy 24.2 to 24.4 ms a frame each), the sender about
+2 ms.
+
+### One, two or three heavy phases first (prediction)
+
+Arms of the count moved a frame: 0 (two, 0.8.5), 8 (one), 9 (three), 7 (none); 20 s each over 240 s. With the
+recording threads ending near together, the count matters less than before: prediction 0, 8 and 9 within 0.5 ms of
+each other, 7 3 to 4 ms longer. The count that is best by 0.5 ms or more becomes the default. The same boot samples
+larp's memory (working set, private bytes, the system's commit charge) every 5 s, for players' reports of 16 GB
+filled, and the processors' use for 60 s.
+
+Result (gpc-20261209-094235, 240 s traced, 20 s per arm): two moved (0) 35.94 ms in the middle, 90th 42.24; three (9)
+35.70 and 41.41; one (8) 37.32 and 42.79; none (7) 39.50 and 44.28. Three is 0.24 ms ahead of two, under the 0.5 ms
+line: two stays, the arms for one and three are taken out again. The first boot of this pair (gpc-20261209-092607)
+lost its frame table to a full disk.
+
+### larp's memory on the owner's PC
+
+Players report 16 GB of RAM filled. Sampled every 5 s through the boot above (own detail, City1): larp's working set at
+most 9.6 GB, its private bytes at most 17.2 GB; the system's commit charge at most 27.6 GB of 16 GB of RAM, free
+physical memory at least 1.5 GB. larp's own line at the same time: host copies of title memory 794 MB; the card's
+count of the PC's memory shared with it 1.16 GB. A walk of larp's address space 337 s in (working set then 8.4 GB):
+- mapped 6.2 GB committed, almost all of it two views at host addresses: one of 4.2 GB with 17 MB resident and one of
+  1.7 GB with 255 MB. By the memory map of the morning ("Where the 16.6 GB go") these are the cache files (the
+  pipelines' and the shaders'): backed by their files, so no commit charge, and their pages clean.
+- private 16.7 GB committed. The title's own heaps at its addresses (0x9_0000_0000, 0xd_2f20_0000 and their
+  neighbours) about 4 GB committed, 2.9 GB resident. Upload and read-back heaps (write-combined, 128 MB each) about
+  2.5 GB committed, few of them resident in the working set (the card's count above has them). 4190 allocations under
+  64 MB each: 8.4 GB committed, 4.0 GB resident, owner not yet known.
+- the images (larp, the title, the drivers) 0.5 GB.
+
+The process's default heap (`HeapSummary`, a measure taken once and removed: its walk held the heap for 7 s and made a
+6.7 s frame): 3.69 GB committed, 3.43 GB of it given out, so about 260 MB free and kept; giving free memory back
+(`HeapOptimizeResources`) is worth no more than that. The loaded textures' pages of the streamed arena are already
+given back to the system after their place (`crate::streamed::give_up`). What is left that the layer can cut is the
+translations and containers the shader table keeps (about 1 GB, `crates/larp-gpu/src/pipeline.rs`), which the plan
+keeps for phase 4's one batch.
+
+### Transient lists built twice in a recording (a measure)
+
+Where the path's time goes now (gpc-20261209-094235, the game's own detail): `larp_gpu` on the stack in 70.5 % of the
+path's samples. `list::` (the title's commands on the recording threads) 40.7 %, of which the bind 27.3 % and the
+table lists (`stage_lists`) 18.2 %; the calls into the runtime 11.2 % and the driver 10.7 %; the sender's
+`queue::execute` 10.0 %. A list cache by content would serve a transient list whose words were built before in the
+same recording (host list, live serial, staged slots unmoved, view heap). Counted for one boot (profile,
+larp-20261209-102730): 1,216 to 1,245 of 11,000 to 11,350 transient lists a frame, 11 %: at most about 0.7 ms of the
+path. Not built; the counter is removed.
+
+### The profile without its cap after 0.8.5 (prediction)
+
+The RX 7600's profile (1440p, FSR Quality, High, ray tracing) at `LARP_FRAME_RATE=60`, traced 120 s: before 0.8.4 it
+ran 32.68 ms in the middle with the cores split (34.27 without). Prediction: 29 to 31 ms now, the card 85 to 92 %
+busy. Decision: the card at 95 % or more makes the card's work the next target for 40; under it, the path's
+translation work stays the target.
+
+Result (gpc-20261209-103309): 32.83 ms in the middle, the card 95 % busy by larp's count. Of the card's 29.57 ms
+timed, 5.99 are between lists: 2.58 behind waits for the copy queue, 1.65 a submission not yet sent, 1.30 and 0.83
+behind the layer's texture uploads and mip copies. The copy worker's batches: about 8 a frame, 2.6 MB each, 0.8 ms
+from handing over to the fence; one a frame of 15.6 MB takes 3.5 ms, and the graphics queue stands behind it. The
+card's own work is 23.58 ms a frame (42 fps); the waits are the next target.
+
+### The copy batch of 15.6 MB (prediction)
+
+The fed heap sends 15.63 MB a frame, nearly all in one batch. Prediction: the frame heaps' flip carries 10 to 14 MB
+of it (per-frame allocations, new bytes each frame); the cache write-backs and transient pages the rest.
+
+Result (larp-20261209-104822, the fed heap's line at info for one boot): the frame heaps' flip sends nothing. Transient
+pages released at the title's enqueues send 10.9 to 11.0 MB a frame in 83 to 84 copies (whole 128 KiB pages); cache
+write-backs 3.7 MB in 6,486 ranges. The prediction was wrong.
+
+### The fed heap's copies sent at the enqueues (prediction)
+
+A thread of the feed's own (`larp-feed`, `heapfeed::send_soon`, `Host::heap_early`) takes what the threads announced
+as soon as an enqueue of the title's lists releases its transient pages, and hands it to `larp-copy` then, rather than
+at the next host submission; the submission goes behind it as behind any copy before it. The stepper's arm 8 is the
+old way. Profile uncapped, arms 0 and 8 alternating every 15 s in one boot. Prediction: the card's wait for the copy
+queue falls from 2.6 ms a frame to under 1, the frame from 32.8 ms to 30.5 to 31.5 in arm 0. If the title submits
+right after it enqueues, nothing changes, and the transient pages must go up at their retirement instead.
+
+Result (gpc-20261209-110254): arm 0 (sent at the enqueues) 32.18 ms in the middle, 90th 41.09, 30.8 fps on average;
+arm 8 (at the submissions) 32.53, 90th 49.97, 28.5 fps. By arm, from the card-time lines: the wait for the copy queue
+1.06 ms a frame against 2.48, the card's time between lists 2.96 against 5.34, a submission not yet sent 0.36 against
+1.52. The card is now 97 % busy; its own work, about 25 ms a frame, holds the frame. Kept (769fe892).
+
+Gate (runs 111430 to 112957): profile City1 30.0 fps (cap), 5 frames over 50 ms in three minutes; own detail City1
+36.9 ms (27.1 fps), 104 over 50; House1 33.3 ms and Cell1 33.4 at the profile; no error line.
+
+### Sent at the enqueues, at the game's own detail (prediction)
+
+The own-detail gate run (36.9 ms) is 0.6 ms over 0.8.5's (36.3), where the thread that sends the lists holds the
+frame and the feeder's reads may hold it at the lock they share. Arms 0 and 8 in one boot, own detail, uncapped.
+Prediction: arm 0 equal to arm 8 within 0.5 ms in the middle, and better at the 90th percentile.
+
+Result (gpc-20261209-113403, arms 0 then 8; gpc-20261209-114219, arms 8 then 0): own detail arm 0 38.02 and 36.61 ms in
+the middle, arm 8 37.13 and 35.97; 90th 44.30/42.28 against 43.35/42.71. The wait for the copy queue fell (1.46 and
+1.38 against 1.71 and 1.72), but the card's own work rose by about as much: copies running beside the lists slow
+them, as both share the link to the PC's memory. By arm, the card's time timed: 29.87 against 29.26 ms (profile),
+33.62 against 33.26 and 32.35 against 31.56 (own detail). Reverted (e11a6763). What helps the card here is fewer
+bytes over the link, not their moving in time.
+
+### The title's async compute against two more recording threads (prediction)
+
+With eight recording threads larp turns the title's async compute off (twelve track slots for every context); the
+card runs everything on its graphics queue, 25 to 28 ms a frame, 94 to 97 % busy. `LARP_SUBRENDER_WORKERS=5` leaves
+the title's five threads and its async compute on. Profile uncapped, one boot each. Prediction: with five, the
+compute queue takes 3 to 6 ms a frame of the card's work beside the graphics queue, and the frame, card-bound, runs
+1 to 3 ms faster; if the recording threads then hold the frame, it runs slower.
