@@ -1021,6 +1021,8 @@ impl App {
             let change = match self.own.get("last_change") {
                 Some("rt_hold") => l("It happened as the world showed, so ray tracing now waits there a little longer: the light is wrong for the first ten seconds. There is nothing to do: just play again."),
                 Some("ray_tracing") => l("It happened again as the world showed, so ray tracing is off now: rooms look too bright and pink, but the game goes on. Video turns it back on."),
+                Some("steady") if self.own.is("steady", "1") => l("So the engine now copies and resets on the threads that draw, not on workers of their own, and keeps fewer texture levels: steadier, a little slower. There is nothing to do: just play again."),
+                Some("steady") if self.own.is("steady", "2") => l("It happened again, so the engine now also keeps what the card's driver says when it loses the card: about 3 ms slower a frame. A report helps us find the cause."),
                 _ => "",
             };
             if !change.is_empty() {
@@ -1028,6 +1030,10 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 self.report_button(ui);
+                if self.own.get("steady").is_some_and(|s| s != "0") && look::quiet(ui, true, t("Back to the fast way")).clicked() {
+                    self.set("steady", "0");
+                    self.set("last_change", "");
+                }
                 if look::quiet(ui, true, t("Hide this")).clicked() {
                     self.set("last_exit", "0x00000000");
                 }

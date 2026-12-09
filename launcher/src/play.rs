@@ -111,14 +111,14 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
 }
 
 /// What the launcher changes by itself after a run, for the next start: after an AMD card was lost as the world had
-/// only just shown (RESEARCH.md, section 13), what `settings::after_lost_card` says.
+/// only just shown (RESEARCH.md, section 13), what `settings::after_lost_card` says; after any other crash, or a lost
+/// card once ray tracing is off already, what `settings::after_crash` says. A run ended normally or from outside
+/// changes nothing.
 fn change_after(code: u32, pc: &Pc, log: &Path, own: &str) -> Option<(&'static str, &'static str)> {
-    let lost = matches!(code, 0x887A_0005 | 0x887A_0006) && pc.amd();
-    if lost && world_just_shown(&fs::read_to_string(log).unwrap_or_default()) {
-        settings::after_lost_card(own)
-    } else {
-        None
-    }
+    let lost = matches!(code, 0x887A_0005 | 0x887A_0006);
+    let at_world = lost && pc.amd() && world_just_shown(&fs::read_to_string(log).unwrap_or_default());
+    let crashed = lost || matches!(code, 0xC000_0005 | 0xC000_0409 | 0xC000_00FD);
+    at_world.then(|| settings::after_lost_card(own)).flatten().or_else(|| crashed.then(|| settings::after_crash(own)).flatten())
 }
 
 /// Whether the world had only just shown when the log ends: one of larp's last two counts of draws (a line every five
@@ -205,15 +205,19 @@ mod tests {
         // On whatever card this PC has: a test runner has none of AMD's.
         let amd = crate::pc::look(&dirs).amd();
         let own = File::open(dirs.own_file());
-        assert_eq!(own.get("last_change"), Some(if amd { "rt_hold" } else { "" }));
+        assert_eq!(own.get("last_change"), Some(if amd { "rt_hold" } else { "steady" }));
         assert_eq!(own.is("rt_hold", "1"), amd);
         let log = &logs(&dirs)[0];
         let radeon = Pc { card: "AMD Radeon RX 7600".into(), ..Pc::default() };
         let other = Pc { card: "NVIDIA GeForce RTX 3060".into(), ..Pc::default() };
         assert_eq!(change_after(0x887A_0006, &radeon, log, ""), Some(("rt_hold", "1")));
         assert_eq!(change_after(0x887A_0005, &radeon, log, "rt_hold=1\n"), Some(("ray_tracing", "off")));
-        assert_eq!(change_after(0x887A_0005, &other, log, ""), None);
-        assert_eq!(change_after(0xC000_0005, &radeon, log, ""), None);
+        // Any other crash, and a lost card once ray tracing is off: the steadier engine (`settings::after_crash`).
+        assert_eq!(change_after(0x887A_0005, &other, log, ""), Some(("steady", "1")));
+        assert_eq!(change_after(0xC000_0005, &radeon, log, "steady=1\n"), Some(("steady", "2")));
+        assert_eq!(change_after(0x887A_0005, &radeon, log, "rt_hold=1\nray_tracing=off\n"), Some(("steady", "1")));
+        assert_eq!(change_after(0, &radeon, log, ""), None);
+        assert_eq!(change_after(0xC000_013A, &radeon, log, ""), None);
         // Lost after a while in the world: something else, and nothing changes.
         assert!(world_just_shown("a, 8 draws/frame;\nb, 1764 draws/frame;\n"));
         assert!(!world_just_shown("a, 8 draws/frame;\nb, 1764 draws/frame;\nc, 2100 draws/frame;\n"));

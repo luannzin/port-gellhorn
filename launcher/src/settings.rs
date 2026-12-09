@@ -457,6 +457,18 @@ pub fn after_lost_card(own: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// What the launcher changes by itself after the game crashed while playing (`play::run_game`): first the copies and
+/// command-list resets on the recording threads, not on workers of their own, and 256 MB of kept mip levels, not 512
+/// (`steady=1`; a player's RX 7600S laptop crashed at random without them, 2026-12-09); the next time D3D12's
+/// device-removed data too, about 3.6 ms a frame (`steady=2`). None after that.
+pub fn after_crash(own: &str) -> Option<(&'static str, &'static str)> {
+    match get(own, "steady") {
+        None | Some("0") => Some(("steady", "1")),
+        Some("1") => Some(("steady", "2")),
+        _ => None,
+    }
+}
+
 /// The player's own variables (`extra`: `NAME=value` apart by spaces), set last, so that they win over the preset.
 /// Only `LARP_` names with a value, and none of those that F10 keeps in settings.ini or that set the output's size (a
 /// known crash). The launcher's folders are set after these (`play::larp`).
@@ -609,6 +621,15 @@ pub fn variables(own: &str, profile: &Profile) -> BTreeMap<String, String> {
     // Ten seconds where larp's own hold on AMD is two (`after_lost_card`).
     if get(own, "rt_hold") == Some("1") {
         put("LARP_RT_HOLD_FRAMES", "300");
+    }
+    // After a crash while playing (`after_crash`).
+    if let Some(steady) = get(own, "steady").filter(|s| ["1", "2"].contains(s)) {
+        put("LARP_OPT_ASYNC_COPY", "0");
+        put("LARP_OPT_ASYNC_RESET", "0");
+        put("LARP_KEPT_MIPS_MB", "256");
+        if steady == "2" {
+            put("LARP_D3D12_DRED", "1");
+        }
     }
     for (name, value) in extra(own) {
         put(name, value);
@@ -818,6 +839,14 @@ pub mod tests {
         assert_eq!(after_lost_card(""), Some(("rt_hold", "1")));
         assert_eq!(after_lost_card("rt_hold=1\n"), Some(("ray_tracing", "off")));
         assert_eq!(after_lost_card("rt_hold=1\nray_tracing=off\n"), None);
+        assert_eq!([after_crash(""), after_crash("steady=1\n"), after_crash("steady=2\n")], [
+            Some(("steady", "1")),
+            Some(("steady", "2")),
+            None
+        ]);
+        let steady = variables("steady=2\n", CARD);
+        assert_eq!((steady["LARP_OPT_ASYNC_COPY"].as_str(), steady["LARP_D3D12_DRED"].as_str()), ("0", "1"));
+        assert_eq!(variables("steady=0\n", CARD)["LARP_OPT_ASYNC_COPY"], "1", "undone, the preset's");
         assert_eq!(variables("rt_hold=1\n", min)["LARP_RT_HOLD_FRAMES"], "300");
         assert!(!variables("", min).contains_key("LARP_RT_HOLD_FRAMES"));
         // The card's own lines only with its profile.
