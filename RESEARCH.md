@@ -3612,3 +3612,72 @@ players keep their caches.
 so the preset's cap goes from 30 to 60 (the launcher lifts an old 30 once) and the gate runs at it. Prediction: world
 in about 80 s again (the old cache entries hit); profile City1 about 31.5 ms (0.8.6 uncapped: 31.7); own detail about
 35.5 ms; house and cell over 30 fps; no error lines.
+
+Result: no error lines in any boot; world in 68 s; profile City1 30.8 fps, own detail 27.9, house 30.8, cell 33.9.
+The profile is 0.6 fps under 0.8.6 uncapped (31.4): within the spread between boots, not checked apart.
+
+### Port Gellhorn's look in the game (prediction)
+
+The in-game menu (F10), the performance panel (F9) and a toast at the top while the pipelines are made, all painted on
+the CPU in the launcher's look (its fonts through GDI) and laid over the frame as the old panels were. The panels
+repaint on their own thread four times a second and only when they change; the toast is small (about 500 x 124 pixels
+at 1080). Prediction: the toast shows "Preparing shaders for this PC" with a filling bar at world entry and leaves once
+they are made; nothing else changes: the same frame rates as 0.9.0 within the spread (profile City1 about 30.8 fps), no
+error lines. A boot never opens F10 or F9 (no input), so those two are checked in pictures and tests only, and the owner
+sees them live.
+
+Result (gate, 0 errors in each): world in 67 to 70 s; profile City1 30.2 fps (0.9.0: 30.8), own detail 27.2 (27.9),
+house 31.3 (30.8), cell 37.6 (33.9). Two a little under 0.9.0 and two over, by up to 0.7 fps either way in the city:
+the spread between boots, no cost of the panels seen. The engine's saved frames were read before the panel was drawn,
+so no picture showed the toast; they are read after it from here on.
+
+**A picture boot, the panel on from the start** (`LARP_PERF_OVERLAY=medium`, City1, 60 s in the world, pictures asked
+for through the entry). Prediction: the toast in the pictures as the pipelines are made, the F9 panel in every one
+after, its frame rate near 30; no error lines.
+
+Result: the toast showed ("Carregando shaders salvos", 84288 / 84288) and the panel in every picture after it, 31.1
+fps and no error lines; the saved frames are now read after the panel. The panel's 1% low read 3 a minute into the
+world: the lows counted the loading screen's frames of 1.3 and 3.7 s. Frames of a second or more now count for the
+longest only. Another boot with that, pictures saved whole (on demand): prediction the same, the lows near 20.
+
+### Frame generation's pictures on a queue of their own (a measure, then a fix)
+
+Measured by a helper with its own instrument (`GELLHORN_PACING=1`: each present's time and when it reached the
+screen), City1, FSR 2x, the window at 155 Hz. Every copy and present went on the graphics queue behind all the title
+had sent; the card runs about 31 ms of a 37 ms frame behind the title, so the title's own picture reached the screen one
+refresh before the next generated one, which mostly took its place: 22 to 43 pictures shown a second of about 54
+presented, 12 to 33 never shown, the gap between shown pictures 6.5 to 25.8 ms in the middle, 71 at the 90th and up to
+523 at the 99th, its deviation 25 to 93 ms. The fix: the swap chain presents on a high-priority queue of ours
+(`ResizeBuffers1`, the same buffers), each picture sent at its step through fence waits across the queues, two sets
+of pictures so the next is made while the last shows. After: 58 to 61 shown a second of as many, none lost, the gap
+19.3 ms in the middle, 25.8 at the 90th, 26.0 at the 99th, deviation 4.7 to 6.9 ms; the title at 29.6 to 30.1 frames
+a second (27 before). One device removal (0x887A002B, access denied) on the way, when a frame without frame
+generation was written on the graphics queue while the buffers presented on ours: such frames now go through ours.
+`GELLHORN_FG_QUEUE=0` keeps the old path. Not tried: NVIDIA and Intel cards, DLSS frame generation, MVFG, 3x and up,
+exclusive fullscreen, F11 while playing.
+
+**Gate for 0.10.0** (frame generation off, as the profiles start), then one boot with FSR 2x and the measurement on.
+Prediction: the gate as the last one (profile City1 about 30.5, no error lines); with frame generation about 59
+pictures shown a second, the title near 30, no device removed.
+
+Result (0 errors in each): world in 62 to 70 s; profile City1 30.9 fps, own detail 28.2, house 31.2, cell 31.3. With
+FSR 2x and the measurement on: the title at 29.2, 56.8 pictures shown a second of 56.8 presented, none lost, 19.3 ms
+apart in the middle, 19.5 at the 99th, deviation 2.8 ms. The cell ran 33.9 in 0.9.0 and 37.6 in the gate before
+frame generation's queue came in; with frame generation off that queue is not used, so the cell runs once more.
+Prediction: 33 or more.
+
+Result: 31.0. Twice 31 against 33.9 and 37.6. Arms next: frame generation's queue switched off by its variable
+(`GELLHORN_FG_QUEUE=0`); if the cell comes back to 33 or more, its code costs with frame generation off.
+
+Result: 31.1, so not the queue. The one other change since the 37.6 gate is the saved frames: read after the panel,
+those asked for whole. Arm: no saved frames at all (`LARP_CAPTURE` unset). Prediction: back to 33 or more if they cost.
+
+Result: 31.1 with no saved frames either. Arm: 0.9.0's own engine (its release build) in the cell now, the same day
+and settings. Prediction: 31 too if the cell moved for a reason outside the engine; 34 if 0.10.0's engine lost it.
+
+Result: 35.0 on 0.9.0's engine, but not in the same scene. Its pictures show the bathroom the cell save has always
+loaded into (0.9.0's gate: 4,022 draws a frame, 33.9 fps; the UI gate: 2,867, 37.6); every 0.10.0 boot of the cell
+save (four) shows the living room and its TV, the very view of the House1 save, at 4,788 to 4,877 draws, 31.0 to 31.3.
+In that view 0.10.0 runs as 0.9.0 does (House1: 31.2 against 30.8). So no cost of the engine is seen; why the cell
+save now wakes in the living room is not known yet (the saves are copied anew each boot, the same files, and the one
+start key is pressed at the same moment). Until it is, the cell's number is the living room's.

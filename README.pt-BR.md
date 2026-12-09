@@ -18,7 +18,7 @@ parado, e uns 26 dentro de uma casa. Desde então a camada própria de PC (`crat
 **30,8 quadros por segundo** na cidade, 30,8 numa casa e **33,9** na cela (0.9.0, com teto 60: a meta é 60 no
 High, e todo quadro acima de 30 aparece; a 0.8.6 ligou o Anti-Lag 2 e tirou a espera de 20 ms por quadro que o Anti-Lag
 do próprio driver da AMD fazia), e o detalhe de mundo próprio do jogo a 27,9. A 0.9.0 também devolve 832 MB de memória,
-e o launcher traz saves de outros ports com um clique. Os interiores são iluminados por ray tracing de verdade, e nenhum pipeline é montado
+e o launcher traz saves de outros ports com um clique. A 0.10.0 traz o visual do Port Gellhorn pra dentro do jogo: [configurações no F10, painel de desempenho no F9 e um aviso enquanto os shaders carregam](#no-jogo), e a geração de quadros mostra cada quadro feito na sua vez (58 a 61 por segundo, antes 22 a 43). Os interiores são iluminados por ray tracing de verdade, e nenhum pipeline é montado
 durante o jogo. Em placas AMD ele segura os primeiros quadros com ray tracing pra placa não cair quando o mundo
 aparece, e desde a 0.6.1 o launcher resolve sozinho se ela cair mesmo assim. O F11 liga e desliga a geração de quadros
 dentro do jogo, e o launcher escolhe um perfil de qualidade pro PC, até placas de 4 GB e 8 GB de memória. O jogador
@@ -84,12 +84,14 @@ no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 | A cidade, parado | Funciona: 25,5 quadros por segundo desenhados (39,2 ms no meio) nas versões 0.4.0 e 0.5.0, 1 quadro acima de 100 ms em 15 minutos na 0.4.0 |
 | Entrar no mundo com placa AMD | Corrigido na 0.5.0: um save dentro de uma casa passou em 8 de 8 boots com os primeiros quadros de ray tracing segurados. Até a 0.3.2 a placa caía (0x887A0006) em uns 3 de 4; da 0.3.3 à 0.4.1 ainda caía de vez em quando. Desde a 0.6.1, se a placa cair ali mesmo assim, o launcher segura o ray tracing por mais tempo no início seguinte, e depois desliga |
 | Luz indireta | Funciona: o larp faz ray tracing de verdade, os interiores ficam com a luz certa. O interior de uma casa a uns 26 quadros por segundo |
-| Geração de frames FSR | Funciona: cerca do dobro na tela, sem o HUD nos quadros feitos. O F11 liga e desliga no jogo (0.6.0) |
+| Geração de frames FSR | Funciona, no ritmo certo (0.10.0): cerca do dobro na tela, sem o HUD nos quadros feitos. O F11 liga e desliga no jogo (0.6.0). Desde a 0.10.0 cada quadro feito chega na tela na sua vez, por uma fila própria do Port Gellhorn: 58 a 61 mostrados por segundo, contra 22 a 43 de 54 antes, sem DLL de fora |
 | Ray tracing desligado | Luz errada: o desligar do próprio larp libera uns 450 MB da placa, mas os ambientes ficam estourados e rosados e o céu da cidade roxo escuro. Todo perfil deixa ligado; o launcher só desliga pra uma placa AMD que caiu duas vezes quando o mundo aparece |
 | Perfis para placas de 4 e 6 GB e 8 GB de memória | Não testados: o Mínimo e o Baixo baixam o detalhe das texturas; ninguém rodou num PC assim ainda |
 | Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0, e o cache da 0.4.x serve à 0.5.0 também (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
 | 60 quadros por segundo no High | A meta (40 primeiro): a 0.9.0 sobe o teto pra 60 e roda 30,8 quadros por segundo na cidade com o perfil da RX 7600, 33,9 na cela |
 | Memória | 832 MB de volta na 0.9.0: o larp segura 15,3 GB de memória privada na carga da cidade e 17,0 GB no máximo, sem vazamento. Disso, o código dos shaders traduzidos era 0,84 GB, só usado pra montar pipelines: a 0.9.0 relê do cache de shaders no disco (heap do processo 2.488 MB contra 3.320). Os pipelines do próprio driver da AMD seguram mais 0,95 GB |
+| O visual do Port Gellhorn no jogo | Funciona (0.10.0): as configurações (F10), o painel de desempenho (F9) e um aviso enquanto os shaders carregam, no visual e na língua do launcher. Trocar FSR ou geração de quadros pelo F10 jogando ainda não foi testado aqui (o boot de teste não aperta tecla) |
+| Quedas aleatórias num notebook com RX 7600S | Respondido pelo launcher (0.10.0): depois de uma queda jogando, ele liga sozinho as configurações que o Sherlock achou, e placas de notebook não recebem mais as da RX 7600 de mesa. A causa ainda não foi achada |
 | Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo (motor da 0.2.0) |
 | Primeira sala jogável | Funciona: cerca de 27 frames por segundo (motor da 0.2.0); ainda não medida no larp |
 | Som e saves | Funcionam. Desde a 0.9.0 a página Saves acha os saves de outros ports neste PC e traz com um botão, depois de um backup |
@@ -238,11 +240,29 @@ arquivo: `gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`.
 **Qualquer site, vídeo ou chat que ofereça "GTA VI para PC" com este nome é falso.** O único download oficial é o deste
 repositório.
 
+## No jogo
+
+Desde a 0.10.0 o motor fala o visual do launcher também. O **F10** abre as configurações: o que cada uma faz, e se vale
+na hora ou no próximo início. O **F9** passa pelos tamanhos do painel de desempenho: quadros por segundo, o tempo dos
+últimos quadros, o 1% e o 0,1% low, o processador, a placa, a memória do PC e a da placa pelo que a ocupa. Enquanto os
+shaders carregam ou são montados, um aviso no alto mostra quanto falta.
+
+| | |
+|---|---|
+| ![O menu F10: "Settings" em letras serifadas grandes, abas Graphics, HUD and stats, Display, Controls e Advanced, a linha do upscaler escolhida e, à direita, o que o upscaler faz, que vale na hora, e as opções](pictures/f10.png) | ![O painel F9 na cidade: 31 quadros por segundo, 32,7 ms, um gráfico dos últimos quadros, 1% low 13, processador 51%, placa 100%, memória 13,3 de 15,8 GB e a da placa 6,6 de 7,1 GB pelo que a ocupa](pictures/f9.png) |
+| **F10**, desenhado pelo próprio teste do motor (em inglês; no jogo, na língua do PC). | **F9**, um quadro salvo no jogo neste PC. |
+
+![O aviso no alto: o pôr do sol do Port Gellhorn, "Carregando shaders salvos", 84200 de 84200 e a barra cheia](pictures/toast.png)
+
 ## Rodou no seu PC?
 
 Só foi testado num PC, então o seu resultado ajuda, bom ou ruim. Conte em
 [Discussions](https://github.com/luannzin/port-gellhorn/discussions), em português se quiser: placa, processador, RAM,
 Windows e os frames por segundo. A página Logs do launcher faz um relatório sem nomes nem pastas.
+
+Valeu, [Sherlock](https://discord.com/users/605865353494659108): relatou as quedas aleatórias num notebook com RX 7600S
+e achou as configurações que seguraram o jogo lá. Desde a 0.10.0 o launcher liga essas configurações sozinho depois de
+uma queda, e placas de notebook não recebem mais as configurações próprias da RX 7600 de mesa.
 
 ## Licença
 

@@ -105,3 +105,6 @@ LARP_NO_MODS=1
 # own save lost the device with it on, so it is no cure, and it costs about 3.6 ms a frame in the city (47.3 against
 # 43.7 ms, one boot each). Since release 0.5.0 larp holds back the first frames that trace on AMD cards instead
 # (LARP_RT_HOLD_FRAMES, 60 frames unless set), which kept the device in that house in 8 boots of 8.
+# A wait of 10 seconds without a new frame is written to the log with the thread that waits and on what (20 unless
+# set). A player saw the game stand still for about 15 seconds at times, and at 20 the log said nothing of it.
+LARP_STALL_S=10

@@ -25,7 +25,7 @@ holds the first traced frames back so the device is not lost as the world first 
 answers by itself if it is lost anyway. FSR frame generation shows about double that, with the HUD kept out of the
 made frames; F11 turns it on and off in the game. The launcher picks a quality profile for the PC, down to 4 GB cards
 and 8 GB of memory, and 0.7.0's profiles run from **Potato**, the game made as ugly as it goes and at its 30 frames a
-second in the city here, up to Ultra; the RX 7600's own renders **30.8** there in 0.9.0, **33.9** in the prologue's cell and 30.8 inside a house, with the cap at 60: the aim is 60 on High, and every frame over 30 is shown (30.0, its old cap, through the heavier scene a minute in from 0.8.4 to 0.8.6; 31.4 uncapped in 0.8.6, where the driver's own Anti-Lag no longer holds the card back; 0.9.0 also takes 832 MB of memory back; at the game's own world detail 27.5 in 0.8.5, 24.8 in 0.8.4; 29.9 in 0.8.2 and 0.8.3 outside that scene, 29.8 in 0.8.1, 28.9 in 0.8.0, 26.4 in 0.7.0). This repository is what got it there: one patch on top of a pinned
+second in the city here, up to Ultra; the RX 7600's own renders **30.8** there in 0.9.0, **33.9** in the prologue's cell and 30.8 inside a house, with the cap at 60: the aim is 60 on High, and every frame over 30 is shown (30.0, its old cap, through the heavier scene a minute in from 0.8.4 to 0.8.6; 31.4 uncapped in 0.8.6, where the driver's own Anti-Lag no longer holds the card back; 0.9.0 also takes 832 MB of memory back; at the game's own world detail 27.5 in 0.8.5, 24.8 in 0.8.4; 29.9 in 0.8.2 and 0.8.3 outside that scene, 29.8 in 0.8.1, 28.9 in 0.8.0, 26.4 in 0.7.0). Release 0.10.0 brings Port Gellhorn's own look into the game: [settings on F10, a performance panel on F9 and a toast while shaders load](#in-the-game), and its frame generation shows every made picture at its step ([58 to 61 a second, from 22 to 43](#frame-generation)). This repository is what got it there: one patch on top of a pinned
 larp commit (a ReVIctory commit up to 0.2.0), a launcher with this PC's settings, and every run's numbers, the ones
 that failed too.
 
@@ -102,19 +102,21 @@ larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engin
 | The open world, standing still | Works | 25.5 frames a second rendered (39.2 ms in the middle) in releases 0.4.0 and 0.5.0, 1 frame over 100 ms in 15 minutes on 0.4.0 |
 | Entering the world on AMD cards | Fixed in 0.5.0 | A save inside a house passed 8 boots of 8 with the first traced frames held back. Up to 0.3.2 the device was lost (0x887A0006) in about 3 boots of 4; 0.3.3 to 0.4.1 still lost it now and then. From 0.6.1, if a card is lost there anyway, the launcher holds tracing back longer at the next start, then turns it off |
 | Indirect light | Works | larp traces real rays: interiors lit right. A house's interior about 26 frames a second |
-| FSR frame generation | Works | About double shown, the HUD kept out of the made frames. F11 turns it on and off in the game (0.6.0) |
+| FSR frame generation | Works, paced (0.10.0) | About double shown, the HUD kept out of the made frames. F11 turns it on and off in the game (0.6.0). From 0.10.0 every made picture reaches the screen at its step: 58 to 61 shown a second, against 22 to 43 of 54 before |
 | Ray tracing off | Wrong light | larp's own off frees about 450 MB of the card, but rooms come out blown out and pink and the city's sky dark purple. Every profile keeps it on; the launcher turns it off only for an AMD card lost twice as the world shows |
 | Profiles from Potato to Ultra | Measured here (0.7.0 to 0.8.5) | In the city on this PC: Potato 29.9 frames a second, Minimum 27.0, the RX 7600's 26.4 (28.9 in 0.8.0, 29.8 in 0.8.1, 29.9 in 0.8.2 and 0.8.3, 30.0 in 0.8.4 and 0.8.5 at the old cap of 30, 30.8 in 0.9.0 at the cap of 60), Ultra 19.7. Nobody has run Minimum and Low on a 4 or 6 GB card yet |
 | Importing settings | Works (0.7.0) | The Video page takes another larp settings.ini, or one dropped on the launcher; Undo puts the old ones back |
 | Fewer people and cars | Not possible yet | The game has no setting for it, and the function that sets it every frame is not found |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0, and 0.4.x's cache serves 0.5.0 too (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
-| Launcher, English and Portuguese | [Version 0.9.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 51 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
+| Launcher, English and Portuguese | [Version 0.10.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 51 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
 | 60 frames a second on High | The aim (40 reachable first) | 0.9.0 lifts the cap to 60 and runs 30.8 frames a second in the city on the RX 7600's profile, 33.9 in the cell. Before: Measured 2026-12-08 at the game's own world detail: 51 ms a frame, of which the card's own work is 17.6 ms. The frame is the recording of the command lists on the game's twelve render threads: larp's translation of each draw, its graphics heap feed and the game's own code. The feed's one lock made those threads take turns; with a queue per thread (0.8.0) the same scene runs at 42.1 ms against 49.7 in one boot, and 41.4 ms (24.2 frames a second) over 5 minutes untraced. 0.8.1 sends the heap to the card in blocks (133 copies a frame, not 5,570) and looks up each heap view once a list: 40.9 ms at the game's own detail, 33.6 ms (29.8 frames a second) on the RX 7600's profile. 0.8.2 finds a table entry no shader of the draw reads only when one first reads it: 40.1 ms (24.9 frames a second) at the game's own detail, 33.4 ms on the profile. 0.8.3 keeps the heap views passes current on a thread of its own, so a render thread finds them done: 39.8 ms (25.1 frames a second) at the game's own detail. 0.8.4 sends a buffer object's changed pages, not the whole object, at each close of a write lock on it (23 MB a frame on the copy queue down to 0.6): the RX 7600's profile holds its cap of 30 through the heavier scene a minute into the city (36.7 ms before, measured the same evening), and the game's own detail runs 40.3 ms against 42.6. 0.8.5 has the game's recording threads take the two heaviest render phases of a frame first (lighting began 16.6 ms into the frame, last of the heavy ones, and its thread ran 9.5 ms past the others): 36.3 ms (27.5 frames a second) at the game's own detail. Next: the sending thread's reads of the fed heap (about 4 ms a frame, now at the frame's end), then the rest of larp's binding of each draw's descriptor tables, still the largest part of the processor's path ([RESEARCH.md](RESEARCH.md), section 14) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
 | Sound | Works | 97 to 100 % of real time in the cutscene (0.2.0's engine) |
 | Saves | Works | The game's own; larp keeps them in `%LOCALAPPDATA%\larp`, and the launcher copies ReVIctory's there. From 0.9.0 the Saves page finds other ports' saves on this PC and brings them in with one button, after a backup |
 | Memory | 832 MB back in 0.9.0 | larp holds 15.3 GB of private memory at the city's load and 17.0 GB at most, no leak. Of it, the translated shaders' code was 0.84 GB, needed only to make pipelines: 0.9.0 reads it back from the shader cache on disk instead (process heap 2,488 MB against 3,320). The AMD driver's own pipelines hold 0.95 GB more |
+| Port Gellhorn's own look in the game | Works (0.10.0) | The settings (F10), the performance panel (F9) and a toast while shaders load, in the launcher's look and language. Changing FSR or frame generation from F10 while playing is not yet tried here (a test boot presses no keys) |
+| Random crashes on a laptop RX 7600S | Answered by the launcher (0.10.0) | [Sherlock](https://discord.com/users/605865353494659108) found the settings that held it together; after a crash while playing the launcher turns them on by itself, and laptop cards no longer get the desktop RX 7600's own settings. The cause is not found yet |
 | "Gone Fishing", the crash of [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passes | I played it to the end on the 0.5.0 engine, the island included; not yet on larp |
 | Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room (0.2.0's engine) |
 
@@ -271,6 +273,20 @@ cd port-gellhorn\launcher
 cargo build --locked --release
 .\target\release\port-gellhorn.exe
 ```
+
+### In the game
+
+From 0.10.0 the engine speaks the launcher's look too. **F10** opens the settings: what each one does, and whether it
+takes effect at once or at the next start. **F9** goes through the performance panel's sizes: frames a second, the last
+frames' times, the 1% and 0.1% lows, the processor, the card, the PC's memory and the card's by what holds it. While the
+shaders load or are made, a toast at the top says how far it is.
+
+| | |
+|---|---|
+| ![The F10 settings menu: "Settings" in large serif letters, tabs for Graphics, HUD and stats, Display, Controls and Advanced, the upscaler row chosen, and on the right what the upscaler does, that it takes effect at once, and its options](pictures/f10.png) | ![The F9 panel in the city: 31 frames a second, 32.7 ms, a graph of the last frames, 1% low 13, processor 51%, card 100%, memory 13.3 of 15.8 GB and the card's 6.6 of 7.1 GB by what holds it](pictures/f9.png) |
+| **F10**, drawn by the engine's own test. | **F9**, a frame saved in the game on this PC (Portuguese, as the PC is). |
+
+![The toast at the top: the Port Gellhorn sunset, "Carregando shaders salvos" (loading saved shaders), 84200 of 84200 and a full bar](pictures/toast.png)
 
 ## Benchmark
 
@@ -749,6 +765,14 @@ when the variable `LARP_FRAME_GENERATION` fixes it (the launcher never sets it).
 frame generation setting, and the launcher's Video page sets it for the next start. In the city F11 took FSR frame
 generation to 48.5 to 49.0 pictures a second shown, from about 25.
 
+Release 0.10.0 paces those pictures itself. Up to 0.9.0 every picture went on the graphics queue behind all the game
+had sent, so the game's own picture often reached the screen a refresh before the made one, which then took its
+place: of about 54 pictures presented a second only 22 to 43 showed, 71 ms apart at the 90th percentile. Now the
+pictures are shown from a high-priority queue of Port Gellhorn's own, each at its step: 58 to 61 shown a second, none
+lost, 19.3 ms apart in the middle and 26.0 at the 99th percentile (FSR 2x in the city, 155 Hz window, RX 7600). No
+NVIDIA, Intel or AMD driver files are added: it is the same FSR, shown at the right time. Not tried yet: NVIDIA and
+Intel cards, DLSS frame generation, 3x and up, exclusive fullscreen.
+
 What follows is from the ReVIctory engine, up to release 0.2.0.
 
 ReVIctory's own FSR frame generation now runs with the Series S profile too (ReVIctory does it itself since 0.4.0;
@@ -856,7 +880,9 @@ names. [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem),
 [VIctory-AMD-UM](https://github.com/MTrv0/VIctory-AMD-UM) and
 [victory-low-end](https://github.com/caiocpl/victory-low-end) were read as references, and the list
 [awesome-gta6-reverse-engineering](https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering)
-led to some of them. Parts after other forks name theirs in
+led to some of them. [Sherlock](https://discord.com/users/605865353494659108) reported the random crashes on an
+RX 7600S laptop and found the settings that held the game together there; from release 0.10.0 the launcher turns them
+on by itself after a crash, and laptop cards no longer get the desktop RX 7600's own settings. Parts after other forks name theirs in
 [What the patch changes](#what-the-patch-changes), all GPL-3.0. The patch
 and the measurements here were made with [Claude Code](https://claude.com/claude-code).
 
