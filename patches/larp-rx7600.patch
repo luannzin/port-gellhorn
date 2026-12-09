@@ -2677,7 +2677,7 @@ index ad2bc54a..3dc13945 100644
 +    }
  }
 diff --git a/crates/larp-game/src/settings.rs b/crates/larp-game/src/settings.rs
-index 792e76d1..8e000ebd 100644
+index 792e76d1..e387fc3e 100644
 --- a/crates/larp-game/src/settings.rs
 +++ b/crates/larp-game/src/settings.rs
 @@ -51,7 +51,7 @@ pub enum Target {
@@ -2689,6 +2689,15 @@ index 792e76d1..8e000ebd 100644
      TextureDetail,
      /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
      /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
+@@ -82,7 +82,7 @@ impl Target {
+             Target::HudPlacement => Some("centered"),
+             Target::HudScale => Some("100%"),
+             Target::Reflex => Some("on"),
+-            Target::AntiLag2 => Some("off"),
++            Target::AntiLag2 => Some("on"),
+             Target::FrameGeneration => Some("off"),
+             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
+             Target::TextureDetail => Some("full"),
 @@ -292,7 +292,7 @@ pub const SETTINGS: &[Setting] = &[
          key: "upscaler_mode",
          page: Page::Picture,
@@ -2879,6 +2888,43 @@ index 3026c294..f60fcaf6 100644
      let pooled = match kept {
          Some(p) => p,
          None => {
+diff --git a/crates/larp-gpu/src/antilag.rs b/crates/larp-gpu/src/antilag.rs
+index 9f83b038..b755a136 100644
+--- a/crates/larp-gpu/src/antilag.rs
++++ b/crates/larp-gpu/src/antilag.rs
+@@ -1,8 +1,17 @@
+-//! AMD Radeon Anti-Lag 2 (the F10 menu's option, or `LARP_ANTILAG2=1`; off
+-//! by default): asks the AMD driver (`amdxc64.dll`,
++//! AMD Radeon Anti-Lag 2 (the F10 menu's option, or `LARP_ANTILAG2`; on by
++//! default): asks the AMD driver (`amdxc64.dll`,
+ //! `AmdExtD3DCreateInterface`) to pace each frame's game tick right before
+ //! the title reads input.
+ //!
++//! port-gellhorn: on by default because the driver's own Anti-Lag (Radeon
++//! Anti-Lag, a switch of the driver's settings, often on) otherwise sleeps
++//! in the swap chain's Present until the card is nearly through the frame
++//! it shows, and this title's lists come through its whole frame, so the
++//! card runs dry at each frame's start. With Anti-Lag 2 on, the driver
++//! paces the tick instead: on an RX 7600, City1 at the RX 7600 profile
++//! uncapped, 31.7 ms in the middle and 34.6 at the 90th against 33.8 and
++//! 49.6 (RESEARCH.md, section 14). Told off, the driver's own comes back.
++//!
+ //! Ported from `eikkapine/jaxe` snapshot `amd` `09023980`, via RedHex
+ //! `9ef8e0d3`.
+ //!
+@@ -16,9 +25,9 @@
+ //! no tick runs and the driver is not called: the last mode it was given
+ //! stands until the next tick.
+ //!
+-//! - Off by default: nothing is looked for, loaded or called until the
+-//!   option is asked for ([`set`], from the settings at start or from the
+-//!   menu while the title runs). The ask reaches the driver at the next
++//! - Nothing is looked for, loaded or called until the option is asked
++//!   for ([`set`], from the settings at start, their default included, or
++//!   from the menu while the title runs). The ask reaches the driver at the next
+ //!   game tick; turning it off gives the driver `MODE_OFF` at that tick,
+ //!   once, and then nothing more (the interface stays, unused).
+ //! - Automatically off while frame generation runs (Anti-Lag 2 and
 diff --git a/crates/larp-gpu/src/barriers.rs b/crates/larp-gpu/src/barriers.rs
 index c38cda71..ce90254e 100644
 --- a/crates/larp-gpu/src/barriers.rs
@@ -13632,7 +13678,7 @@ index 9a19f773..4fcaddf4 100644
          return false;
      }
 diff --git a/crates/larp-gpu/src/shadow.rs b/crates/larp-gpu/src/shadow.rs
-index caf3753f..7f1ac184 100644
+index caf3753f..44ba326b 100644
 --- a/crates/larp-gpu/src/shadow.rs
 +++ b/crates/larp-gpu/src/shadow.rs
 @@ -128,6 +128,12 @@ pub(crate) struct Shadow {
@@ -13810,7 +13856,7 @@ index caf3753f..7f1ac184 100644
      pub(crate) len: u64,
      /// The upload arena it was cut from (`crate::staging::Piece`); none for
      /// a buffer of its own, which the caller retires once it is on the queue.
-@@ -3866,10 +3934,69 @@ fn first_sends(
+@@ -3866,13 +3934,81 @@ fn first_sends(
  /// queued in one section of [`OWNED_SENDS`]: a later upload holds later
  /// bytes, whichever threads make them. Upload memory is made with the lock
  /// let go (`crate::staging`): the submitting thread waits for this lock.
@@ -13821,16 +13867,25 @@ index caf3753f..7f1ac184 100644
 +/// objects and 0.5 MB of it had changed, and the copy queue, at about 2.2 GB
 +/// a second, held the card. Whole in diagnostics builds (the check hashes the
 +/// whole object) and with the stepper's arm 5.
++///
++/// port-gellhorn: the object's own lock ([`Shadow::sent`]) is taken first
++/// and held to the end, so its closes queue in turn; its pages are read and
++/// compared under it alone, and [`OWNED_SENDS`] is taken only to cut the
++/// piece and queue the upload (the two nest in this order only). Read under
++/// [`OWNED_SENDS`], the closes of all objects on the game's job workers and
++/// the submitting thread took turns there. With the stepper's arm 6 they
++/// are read under it, as before.
  fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
      let mut made: Option<crate::staging::Made> = None;
 +    let by_pages = matches!(why, Upload::Written)
 +        && shadow.uploaded.is_some()
 +        && !cfg!(feature = "diagnostics")
 +        && gellhorn_pc::trace::arm() != 5;
++    let mut sent = shadow.sent.lock().unwrap_or_else(|e| e.into_inner());
      loop {
-         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
-+        let mut sent = shadow.sent.lock().unwrap_or_else(|e| e.into_inner());
++        let read_alone = gellhorn_pc::trace::arm() != 6;
 +        if by_pages && let Some(prints) = sent.as_mut() {
++            let mut sends = (!read_alone).then(|| OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner()));
 +            let (runs, bytes, now) = changed_pages(shadow, prints);
 +            if bytes.is_empty() {
 +                if let Some(object) = &shadow.uploaded {
@@ -13838,6 +13893,7 @@ index caf3753f..7f1ac184 100644
 +                }
 +                return;
 +            }
++            let mut sends = sends.take().unwrap_or_else(|| OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner()));
 +            match sends.staging.cut_from(bytes.len() as u64, &mut made) {
 +                Ok(piece) => {
 +                    let crate::staging::Piece { buffer: upload, offset, data, arena } = piece;
@@ -13862,7 +13918,6 @@ index caf3753f..7f1ac184 100644
 +                    return;
 +                }
 +                Err(want) => {
-+                    drop(sent);
 +                    drop(sends);
 +                    drop(made.take());
 +                    match want.make() {
@@ -13876,11 +13931,15 @@ index caf3753f..7f1ac184 100644
 +                }
 +            }
 +        }
-+        drop(sent);
+         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
          match sends.staging.cut_from(shadow.len, &mut made) {
              Ok(piece) => {
-                 owned_upload_held(sends, piece, shadow, why);
-@@ -3892,6 +4019,60 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+-                owned_upload_held(sends, piece, shadow, why);
++                owned_upload_held(sends, piece, shadow, why, Some(&mut sent));
+                 // (Made for another length: dropped unlocked.)
+                 drop(made);
+                 return;
+@@ -3892,6 +4028,60 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
      }
  }
  
@@ -13941,7 +14000,23 @@ index caf3753f..7f1ac184 100644
  /// No upload memory could be made for the copy `shadow`'s upload: its bytes
  /// did not go up (counted; said once).
  fn no_upload(shadow: &Shadow) {
-@@ -3938,10 +4119,22 @@ fn owned_upload_held(
+@@ -3908,12 +4098,14 @@ fn no_upload(shadow: &Shadow) {
+ 
+ /// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
+ /// piece of upload memory cut in that same section (`piece`, of
+-/// `shadow.len` bytes at least).
++/// `shadow.len` bytes at least); `sent`, the copy's [`Shadow::sent`] held
++/// by a close (a first use's upload keeps no fingerprints).
+ fn owned_upload_held(
+     mut sends: std::sync::MutexGuard<'static, Sends>,
+     piece: crate::staging::Piece,
+     shadow: &Arc<Shadow>,
+     why: Upload,
++    sent: Option<&mut Option<Vec<[u64; 4]>>>,
+ ) {
+     let len = shadow.len;
+     let crate::staging::Piece { buffer: upload, offset, data, arena } = piece;
+@@ -3938,10 +4130,24 @@ fn owned_upload_held(
              }
              #[cfg(not(feature = "diagnostics"))]
              {
@@ -13956,7 +14031,9 @@ index caf3753f..7f1ac184 100644
 +                    }
 +                    into.copy_from_slice(&last);
 +                    crate::bufobj::sent(object, why, &last);
-+                    *shadow.sent.lock().unwrap_or_else(|e| e.into_inner()) = Some(last.chunks(SENT_PAGE).map(fingerprint).collect());
++                    if let Some(sent) = sent {
++                        *sent = Some(last.chunks(SENT_PAGE).map(fingerprint).collect());
++                    }
 +                } else {
 +                    if !crate::host::read_title(shadow.start as *const u8, into) {
 +                        into.fill(0);
@@ -13967,7 +14044,7 @@ index caf3753f..7f1ac184 100644
              }
          }
          None => {
-@@ -3965,7 +4158,7 @@ fn owned_upload_held(
+@@ -3965,7 +4171,7 @@ fn owned_upload_held(
              }
          }
      }
@@ -13976,7 +14053,7 @@ index caf3753f..7f1ac184 100644
      OWNED_WAITING.store(true, Ordering::Release);
  }
  
-@@ -4372,7 +4565,7 @@ fn windows_in_heaps() -> (u64, u64) {
+@@ -4372,7 +4578,7 @@ fn windows_in_heaps() -> (u64, u64) {
  
  /// Small copies asked for this frame, by placement ([`SMALL`]).
  fn note_small(shadow: &Shadow) {
@@ -13985,7 +14062,16 @@ index caf3753f..7f1ac184 100644
          // Read first: most asks find it noted (a store each time made
          // every binding thread write the copy's line).
          let frame = crate::frame::current();
-@@ -4691,7 +4884,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
+@@ -4593,7 +4799,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
+             entry.shadow = Some(copy.clone());
+             drop(map);
+             match sends {
+-                Some((sends, piece)) => owned_upload_held(sends, piece, &copy, Upload::First),
++                Some((sends, piece)) => owned_upload_held(sends, piece, &copy, Upload::First, None),
+                 None if first => no_upload(&copy),
+                 None => {}
+             }
+@@ -4691,7 +4897,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
      }
      let mut shadow = Shadow::new(buffer, data, gpu, start, len);
      // A small one in the PC's memory alone: counted alive until its drop.
@@ -13994,7 +14080,7 @@ index caf3753f..7f1ac184 100644
          SMALL[0].fetch_add(1, Ordering::Relaxed);
      }
      shadow.card = card;
-@@ -4792,7 +4985,6 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
+@@ -4792,7 +4998,6 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
  
  #[track_caller]
  fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
@@ -14002,7 +14088,7 @@ index caf3753f..7f1ac184 100644
      let (start, len) = window_of(address, end, WINDOW);
      // A window that would begin in the first 64 KiB, for an ask above it
      // ([`NULL_PAGE`]): none either. One run refused every ask below
-@@ -4805,7 +4997,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
+@@ -4805,7 +5010,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
      // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
      // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
      if start < NULL_PAGE {
@@ -14010,7 +14096,7 @@ index caf3753f..7f1ac184 100644
          #[cfg(feature = "diagnostics")]
          say_null_ask(address, end - address, std::panic::Location::caller());
          NULL_ASKS.fetch_add(1, Ordering::Relaxed);
-@@ -4820,87 +5011,103 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
+@@ -4820,87 +5024,103 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
              shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
          }
      };
@@ -14184,7 +14270,7 @@ index caf3753f..7f1ac184 100644
  }
  
  /// For device-removed reports: the copy of title memory whose host range
-@@ -5206,4 +5413,24 @@ mod grid_start_tests {
+@@ -5206,4 +5426,24 @@ mod grid_start_tests {
      fn no_element_no_grid() {
          assert_eq!(grid_start(100, 0, LEAD), None);
      }
@@ -16322,7 +16408,7 @@ index 4d6ce34f..6ccfc7a6 100644
 +    }
 +}
 diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
-index a979f901..0a3fbd74 100644
+index a979f901..f4533e00 100644
 --- a/crates/larp-hle/src/settings.rs
 +++ b/crates/larp-hle/src/settings.rs
 @@ -233,7 +233,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
@@ -16349,6 +16435,15 @@ index a979f901..0a3fbd74 100644
              t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
          },
          Target::NvapiCvv => match text.trim().to_ascii_lowercase().as_str() {
+@@ -329,7 +330,7 @@ fn ours(target: Target, value: Option<f64>) {
+             Some(2.0) => Mode::Boost,
+             _ => Mode::On,
+         }),
+-        Target::AntiLag2 => larp_gpu::antilag::set(value == Some(1.0)),
++        Target::AntiLag2 => larp_gpu::antilag::set(value != Some(0.0)),
+         Target::FrameGeneration => {
+             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
+         }
 @@ -373,10 +374,12 @@ fn display_choice(target: Target, text: &str) -> String {
          "balanced" => Some("menu.choice.balanced"),
          "performance" => Some("menu.choice.performance"),

@@ -2,6 +2,10 @@
 
 [English](README.md) | **Português**
 
+## [⬇ Baixar port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest/download/port-gellhorn.exe)
+
+Um arquivo só, sem instalação. Abra: ele confere o PC, pede a sua cópia do jogo, baixa o motor sozinho e abre o jogo.
+
 *A cidade esquecida de Leonida, e este port para PC: GTA VI no hardware que ninguém planejou.*
 
 ![A primeira página do launcher: um pôr do sol em pixel art sobre a água com palmeiras, "Greetings from Port Gellhorn" e o botão de começar](launcher/pictures/welcome.png)
@@ -35,7 +39,7 @@ Como um jogo começa aqui:
    preset abaixo ligue. Ele compila o `larp.exe` e põe do lado o D3D12 Agility SDK 1.621.0 da
    Microsoft em `D3D12\` e os arquivos do FSR 2.4.0 da AMD em `fsr\`. Cada um desses arquivos precisa ter o seu
    SHA-256 e a assinatura de quem o fez. A compilação também compila os shaders de troca do larp, com o dxc do Windows
-   SDK. O launcher pode, em vez disso, baixar o mesmo motor pronto da página de versões, assinado por mim. Nenhum
+   SDK. O launcher pode, em vez disso, baixar o mesmo motor pronto do release dele (`engine-v<versão>`), assinado por mim. Nenhum
    arquivo da NVIDIA é baixado nem empacotado.
 2. O launcher abre `larp.exe run game_scarlett_master.exe --execute --console series-s` com os valores do
    `presets\larp-rx7600.txt`: FSR 3.1 desenhando na metade do tamanho e mostrando 1920x1080, geração de frames
@@ -208,7 +212,7 @@ Os problemas conhecidos, todas as medições e o que não deu certo estão no [R
 
 ## Como usar
 
-1. Baixe o **port-gellhorn.exe** na [página de versões](https://github.com/luannzin/port-gellhorn/releases/latest). É um
+1. Baixe o **[port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest/download/port-gellhorn.exe)** (clique e ele baixa). É um
    arquivo só, sem instalação, em português e inglês.
 2. Abra. São quatro passos: ele confere o PC, pede a sua cópia do jogo (`game_scarlett_master.exe`, versão 1.0.2.1),
    baixa o motor pronto e abre o jogo.

@@ -1,8 +1,9 @@
-//! Getting the engine, `larp.exe`, in one of two ways. Ready-made: a package on this launcher's own release, taken only
-//! when the owner signed the list of what is in it. Or built on the player's PC, what setup.ps1 does by hand: larp's
-//! source at a fixed commit, this repository's patch, Microsoft's Agility SDK and AMD's FSR. Every step can be stopped,
-//! or cut off by a power loss, and is done again or skipped next time. No file of NVIDIA's is fetched or kept: larp's
-//! source at that commit has none, a build takes only its own files, and a package with one is refused.
+//! Getting the engine, `larp.exe`, in one of two ways. Ready-made: a package on the engine release of this launcher's
+//! version, taken only when the owner signed the list of what is in it. Or built on the player's PC, what setup.ps1
+//! does by hand: larp's source at a fixed commit, this repository's patch, Microsoft's Agility SDK and AMD's FSR. Every
+//! step can be stopped, or cut off by a power loss, and is done again or skipped next time. No file of NVIDIA's is
+//! fetched or kept: larp's source at that commit has none, a build takes only its own files, and a package with one is
+//! refused.
 
 use std::fs;
 use std::io::Read;
@@ -18,7 +19,7 @@ use crate::settings::{self, Dirs, get};
 use crate::work::{Job, clean, first_line};
 use crate::{net, update, win};
 
-/// The ready-made engine on the release of this version. launcher\package.ps1 makes it.
+/// The ready-made engine on the engine release of this version, `engine-v<version>`. launcher\package.ps1 makes it.
 const PACKAGE: &str = concat!("port-gellhorn-engine-", env!("CARGO_PKG_VERSION"), "-win64.zip");
 
 const REPOSITORY: &str = "https://github.com/gamingwithhomie/larp";
@@ -161,11 +162,12 @@ pub fn log(dirs: &Dirs) -> PathBuf {
     dirs.own().join("build.log")
 }
 
-/// The ready-made engine, from this launcher's own release and from nowhere else. Microsoft's files come from Microsoft.
+/// The ready-made engine, from the engine release of this launcher's version and from nowhere else: a release apart
+/// from the launcher's own, so that the one players see holds only the launcher. Microsoft's files come from Microsoft.
 pub fn fetch(dirs: &Dirs, job: &Job) -> Result<(), String> {
     let new = dirs.engine().join("new");
     job.title("Get the engine");
-    let at = |name: &str| format!("{}/v{}/{name}", update::RELEASES, env!("CARGO_PKG_VERSION"));
+    let at = |name: &str| format!("{}/engine-v{}/{name}", update::RELEASES, env!("CARGO_PKG_VERSION"));
     let text = net::read(&at("engine-manifest.txt"), 1 << 16)?;
     let signature = net::read(&at("engine-manifest.sig"), 64)?;
     let package = package(&text, &signature, &update::KEY)?;

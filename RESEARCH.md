@@ -3443,3 +3443,96 @@ card runs everything on its graphics queue, 25 to 28 ms a frame, 94 to 97 % busy
 the title's five threads and its async compute on. Profile uncapped, one boot each. Prediction: with five, the
 compute queue takes 3 to 6 ms a frame of the card's work beside the graphics queue, and the frame, card-bound, runs
 1 to 3 ms faster; if the recording threads then hold the frame, it runs slower.
+
+Result (larp-20261209-114939, five threads): the compute queue took 3.6 to 3.9 ms a frame, the graphics queue timed
+27.2 to 27.7 with 7.7 to 8.4 between lists, and the frame ran 35.6 ms in the middle (32.8 with eight and no async
+compute): the five threads hold it. Eight threads with async compute need track slots for the added threads' second
+contexts; not done.
+
+### The transient pages' unchanged chunks (a measure, then a prediction)
+
+Measured (larp-20261209-115757, a fingerprint per 4 KiB chunk at each release, removed): of 2,650 to 2,725 chunks a
+frame of released transient pages, 1,586 to 1,635 (60 %) hold what they held at the page's last release; 11 to 14
+are all zero. Built: a send's blocks put up of the pool's chunks only those whose fingerprint
+(`shadow::fingerprint`, 256 bits) changed since a send last put them up (`heapfeed::pool_runs`); every other copy of
+the feed's into the pool forgets the chunks it writes. Arm 8: whole. Prediction: about 6.5 MB a frame less over the
+link, the card's wait for the copy queue from 2.5 to under 1.5 ms, the frame 1 to 1.5 ms faster uncapped at the
+profile, the pictures as before.
+
+Result (larp-20261209-120643, profile uncapped, arms of 15 s in one boot): the dedup sent 1,078 to 1,094 of 2,670 to
+2,698 chunks a frame (4.4 MB in place of 10.9), yet arm 0 ran 36.3 ms in the middle against 33.9 with arm 8 (whole
+pages). The card's wait for the copy queue stayed (2.46 against 2.58 ms) and the time between lists grew (9.69
+against 6.27): reading and fingerprinting 11 MB a frame on the submission thread, under its lock, costs more than the
+link saves. Removed. Fewer bytes over the link only pays where the bytes are not read again on the CPU to find them.
+
+### Where the render thread sleeps (a measure)
+
+The trace of larp-20261209-120643 (gpc-20261209-120642): the CPU path is the title's render thread for the whole
+frame, and 40 % of its samples are `NtDelayExecution` under `SleepEx` called by the AMD driver (amdxc64) inside
+larp's `Host::execute_late`, with `RtlQueryPerformanceCounter` beside it: the driver polls and sleeps inside a call
+larp makes while it submits. larp's own count: the title's ExecuteCommandLists 12.3 to 13.5 ms a frame inside
+(8 calls, the longest 7 to 8 ms), its present 20.6 to 21.5 ms; yet the card is idle about a third of the frame
+(work 23.9 ms of 33.9). Measure: each host ExecuteCommandLists (graphics, copy), Signal, Wait and the swap chain's
+Present timed, per frame. Prediction: one of them holds 10 ms or more a frame; that call is the lever.
+
+Result (larp-20261209-123538, profile, uncapped): the swap chain's Present holds 20.3 to 21.3 ms a frame (one call);
+the host's ExecuteCommandLists 1.2 ms (11.5 graphics, 7 copy), Signal 0.1, Wait 0.1. The layer's swap chain has two
+back buffers: a present waits until the card has finished the frame before it, so the render thread is at most one
+frame ahead, and the card runs dry at each frame's start until the next frame's lists come.
+
+### Three back buffers (prediction)
+
+Built: three back buffers (arm 8: two, made again at each arm change). Prediction: the Present's wait falls from 21
+to under 10 ms a frame, the card's time between lists from 6.3 to under 4 ms, the frame 3 to 6 ms faster uncapped at
+the profile (33.9 to about 29), one frame more of input latency (about 30 ms at 30 frames a second).
+
+Result (larp-20261209-124241, gpc-20261209-124241, arms of 15 s): three back buffers 32.06 ms in the middle, two
+32.00; the Present held 18.4 and 18.3 ms a frame. The back buffers are not what the present waits for. Removed.
+Measure next: the graphics submissions the card has not finished, right before and right after the Present.
+Prediction: close to zero after (the present waits for the card to finish the frame it shows).
+
+Result (larp-20261209-125222): 9 graphics submissions the card had not finished right before the Present, 3.1
+right after; the Present held 18.5 to 20.9 ms. The present waits until the card is nearly through the frame it
+shows. The driver's settings (read only): `KMD_DeLagEnabled = 1`, Radeon Anti-Lag on for every program; Anti-Lag
+sleeps in the Present so the CPU does not run ahead of the card, and this title's lists come through its frame, so
+the card runs dry at each frame's start.
+
+### Radeon Anti-Lag off for the process (prediction)
+
+Built: at each game tick, the driver's Anti-Lag 2 interface (`AmdExtD3DCreateInterface`, the one larp's Anti-Lag 2
+option uses) told off; an application that speaks Anti-Lag 2 takes the driver's Anti-Lag 1 off. Arm 8: told quiet
+(0) instead. Prediction: in arm 0 the Present holds under 5 ms, the card's time between lists falls by 2 ms or more,
+the frame 3 ms or more faster uncapped at the profile; latency one frame more, as any game without Anti-Lag.
+
+Result (larp-20261209-125935, gpc-20261209-125935, arms of 15 s): arm 0 (told off) 34.61 ms, arm 8 (quiet) 33.71;
+the Present held 20.3 and 20.5 ms, 3.1 submissions in the air after it in both. Telling the driver off changes
+nothing. Next, Anti-Lag 2 on (`LARP_ANTILAG2`): with it on the driver's Anti-Lag 1 is surely off and the wait moves
+to the tick's start. Prediction: if Anti-Lag 1 is the Present's wait, the Present falls under 5 ms; if the Present
+still holds about 20 ms, the wait is the swap chain's or the system's, not Anti-Lag.
+
+Result (larp-20261209-130550, Anti-Lag 2 on, no stepper): the Present 0.29 to 0.32 ms, 13.5 submissions in the air
+before it and 12.5 after; the frame 32.1 ms in the middle (31.2 fps) against 33.6 to 34.4 in the boots before. The
+Present's wait was the driver's Anti-Lag 1. Next, three arms in one boot: 0 Anti-Lag 2 on at every tick, 4 told off
+at every tick after it was once on, 8 quiet (the driver's own Anti-Lag 1). Prediction: arm 4 the fastest (no pacing
+at all, the CPU runs ahead as far as the title lets it), arm 0 1.5 ms faster than arm 8.
+
+Result (larp-20261209-131148, gpc-20261209-131148, arms of 15 s): Anti-Lag 2 on 31.67 ms in the middle and 34.61
+at the 90th (31.4 fps); told off after on 32.68 and 49.22 (its Present 19.3 ms: told off, the driver's own comes
+back); quiet 33.82 and 49.55 (Present 19.9). With Anti-Lag 2 on the Present held 1.0 ms, 10 submissions stayed in
+the air after it, and the card's time between lists fell from 5.55 to 2.33 ms. Built: Anti-Lag 2 on by default
+(the option's default; off in the settings or the menu gives the driver's own back). The measures removed.
+
+Gate prediction (the release build, against 0.8.5): the profile holds its 30 in City1 with fewer frames over 50 ms
+than 0.8.5's 5; the title's own detail under 36.3 ms in the middle; House1 and Cell1 at or under 33.7 and 33.4; no
+error lines.
+
+Gate result (release build, Anti-Lag 2 on by default): the RX 7600 profile 33.3 ms in City1 (its cap of 30), 4 frames
+over 50 ms in three minutes (0.8.5: 5); House1 33.3 (cap); Cell1 33.3 (cap); the title's own detail in City1 37.3 ms,
+214 frames over 50 ms and 2 over 100 in five minutes. The same evening, the same build told Anti-Lag 2 off
+(`LARP_ANTILAG2=off`, larp-20261209-134517): 36.8 ms, 514 frames over 50 ms, 5 over 100. At the title's own detail
+the frame is the sender's, not the card's, so the middle stays (0.5 ms, inside a run's spread) and the stutter falls
+to less than half. No error line in any run. Kept.
+
+Memory, sampled in that run: larp's private bytes 9.8 GB just after the world showed, 14.8 GB at the end of five
+minutes in City1 (working set 6.4 then 8.9 GB); the PC (16 GB) had 5.4 GB free at the start. Players with 16 GB and a
+small page file run out of memory; next, where the 14.8 GB are.

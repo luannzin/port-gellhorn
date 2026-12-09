@@ -1,6 +1,11 @@
 # Port Gellhorn
 
-**English** | [Português](README.pt-BR.md) · [Latest release](https://github.com/luannzin/port-gellhorn/releases/latest)
+**English** | [Português](README.pt-BR.md)
+
+## [⬇ Download port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest/download/port-gellhorn.exe)
+
+One file, nothing to install. Open it: it checks the PC, asks for your copy of the game, downloads the engine by
+itself and starts the game.
 
 *Leonida's forgotten town, and this PC port: GTA VI on the hardware nobody planned for.*
 
@@ -20,7 +25,7 @@ holds the first traced frames back so the device is not lost as the world first 
 answers by itself if it is lost anyway. FSR frame generation shows about double that, with the HUD kept out of the
 made frames; F11 turns it on and off in the game. The launcher picks a quality profile for the PC, down to 4 GB cards
 and 8 GB of memory, and 0.7.0's profiles run from **Potato**, the game made as ugly as it goes and at its 30 frames a
-second in the city here, up to Ultra; the RX 7600's own renders **30.0** there, its frame-rate cap, also through the heavier scene a minute in (0.8.4 and 0.8.5; at the game's own world detail 27.5 in 0.8.5, 24.8 in 0.8.4; 29.9 in 0.8.2 and 0.8.3 outside that scene, 29.8 in 0.8.1, 28.9 in 0.8.0, 26.4 in 0.7.0). This repository is what got it there: one patch on top of a pinned
+second in the city here, up to Ultra; the RX 7600's own renders **30.0** there, its frame-rate cap, also through the heavier scene a minute in (0.8.4 to 0.8.6; without the cap 31.4 in 0.8.6, where the driver's own Anti-Lag no longer holds the card back; at the game's own world detail 27.5 in 0.8.5, 24.8 in 0.8.4; 29.9 in 0.8.2 and 0.8.3 outside that scene, 29.8 in 0.8.1, 28.9 in 0.8.0, 26.4 in 0.7.0). This repository is what got it there: one patch on top of a pinned
 larp commit (a ReVIctory commit up to 0.2.0), a launcher with this PC's settings, and every run's numbers, the ones
 that failed too.
 
@@ -56,7 +61,7 @@ How a play starts here:
    fixes and the changes of other larp forks I ported, each off in larp unless the preset below turns it on. It builds `larp.exe` and puts beside it Microsoft's D3D12 Agility SDK 1.621.0
    in `D3D12\` and AMD's FSR 2.4.0 files in `fsr\`. Each of those files must have its SHA-256 and its maker's
    signature. The build also compiles larp's replacement shaders, with the Windows SDK's dxc. The launcher can instead
-   download the same engine ready-made from the release, signed by me. No file of NVIDIA's is fetched or packed.
+   download the same engine ready-made from its own release (`engine-v<version>`), signed by me. No file of NVIDIA's is fetched or packed.
 2. The launcher starts `larp.exe run game_scarlett_master.exe --execute --console series-s` with the values of
    `presets\larp-rx7600.txt`: FSR 3.1 drawing at half size and showing 1920x1080, frame generation off, a limit of 30
    frames a second, no mods, the game's world detail at 0.35 and held there, and the patch's switches, each line with
@@ -103,7 +108,7 @@ larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engin
 | Importing settings | Works (0.7.0) | The Video page takes another larp settings.ini, or one dropped on the launcher; Undo puts the old ones back |
 | Fewer people and cars | Not possible yet | The game has no setting for it, and the function that sets it every frame is not found |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0, and 0.4.x's cache serves 0.5.0 too (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
-| Launcher, English and Portuguese | [Version 0.8.5](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 50 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
+| Launcher, English and Portuguese | [Version 0.8.6](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 50 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
 | 30 frames a second rendered | Open | Measured 2026-12-08 at the game's own world detail: 51 ms a frame, of which the card's own work is 17.6 ms. The frame is the recording of the command lists on the game's twelve render threads: larp's translation of each draw, its graphics heap feed and the game's own code. The feed's one lock made those threads take turns; with a queue per thread (0.8.0) the same scene runs at 42.1 ms against 49.7 in one boot, and 41.4 ms (24.2 frames a second) over 5 minutes untraced. 0.8.1 sends the heap to the card in blocks (133 copies a frame, not 5,570) and looks up each heap view once a list: 40.9 ms at the game's own detail, 33.6 ms (29.8 frames a second) on the RX 7600's profile. 0.8.2 finds a table entry no shader of the draw reads only when one first reads it: 40.1 ms (24.9 frames a second) at the game's own detail, 33.4 ms on the profile. 0.8.3 keeps the heap views passes current on a thread of its own, so a render thread finds them done: 39.8 ms (25.1 frames a second) at the game's own detail. 0.8.4 sends a buffer object's changed pages, not the whole object, at each close of a write lock on it (23 MB a frame on the copy queue down to 0.6): the RX 7600's profile holds its cap of 30 through the heavier scene a minute into the city (36.7 ms before, measured the same evening), and the game's own detail runs 40.3 ms against 42.6. 0.8.5 has the game's recording threads take the two heaviest render phases of a frame first (lighting began 16.6 ms into the frame, last of the heavy ones, and its thread ran 9.5 ms past the others): 36.3 ms (27.5 frames a second) at the game's own detail. Next: the sending thread's reads of the fed heap (about 4 ms a frame, now at the frame's end), then the rest of larp's binding of each draw's descriptor tables, still the largest part of the processor's path ([RESEARCH.md](RESEARCH.md), section 14) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
@@ -245,13 +250,13 @@ It never gets game files for you, sends nothing, changes no Windows setting and 
 What it may download, and how each download is checked, is in [launcher/README.md](launcher/README.md).
 The drawings are made by the program itself, nothing in them is Rockstar's.
 
-**Download: [port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest)**, one file, nothing to
-install. It fetches the ready-made engine from the same release and offers newer launchers when there are some, each
+**Download: [port-gellhorn.exe](https://github.com/luannzin/port-gellhorn/releases/latest/download/port-gellhorn.exe)**, one file, nothing to
+install. It fetches the ready-made engine from the engine release of its version and offers newer launchers when there are some, each
 checked against my signature. When an update brings a new engine, the launcher asks for it after the restart, "Get the new
 engine"; from 0.4.0 on the shader cache is kept, so no long first start comes again. When the game ends badly there is
 nothing to set: the Play page says what happened and what the launcher changed by itself. It was made and tried on one PC, the one below. GitHub builds the launcher from this repository
 and signs that it did (`gh attestation verify port-gellhorn.exe -R luannzin/port-gellhorn`). The engine is built on my
-PC, and all of its source is on the release page. Windows may warn that it does not know the program, because it has no
+PC, and all of its source is on that engine release. Windows may warn that it does not know the program, because it has no
 paid certificate.
 
 Tried it on another PC? How it went, good or bad, is welcome in

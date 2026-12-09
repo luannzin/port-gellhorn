@@ -109,7 +109,7 @@ To remove it all, delete `port-gellhorn.exe` and these three folders, and the sh
 ## Check a download
 
 ```powershell
-Get-FileHash .\port-gellhorn.exe            # compare with SHA256SUMS.txt on the release page
+Get-FileHash .\port-gellhorn.exe            # compare with the SHA-256 on the release page
 gh attestation verify .\port-gellhorn.exe -R luannzin/port-gellhorn
 .\port-gellhorn.exe --version               # the version and the file's own SHA-256
 ```
@@ -218,11 +218,13 @@ here; put its path if it is elsewhere.
    cargo test --locked -- --ignored what_
    ```
 
-7. Put the files into the draft and publish it. The launcher looks for the engine only on the release of its own version,
-   so they must all be there before the last line:
+7. Put the engine on a release of its own, `engine-v0.1.0`, then the signed update list into the draft, and publish it.
+   The launcher looks for the engine only on the engine release of its own version, so that must be there before the
+   last line. The version's release, the one players see, keeps only the launcher and its update list:
 
    ```powershell
-   gh release upload v0.1.0 (Get-Item target\package\* -Exclude port-gellhorn.exe, SHA256SUMS.txt).FullName --clobber -R luannzin/port-gellhorn
+   gh release create engine-v0.1.0 (Get-Item target\package\* -Exclude port-gellhorn.exe, update.txt, update.sig).FullName --prerelease --target (git rev-parse 'v0.1.0^{commit}') --title "Engine of 0.1.0 (the launcher downloads it)" --notes "Nothing to download here: the launcher gets these files by itself. Players: https://github.com/luannzin/port-gellhorn/releases/latest/download/port-gellhorn.exe" -R luannzin/port-gellhorn
+   gh release upload v0.1.0 target\package\update.txt target\package\update.sig --clobber -R luannzin/port-gellhorn
    gh release edit v0.1.0 --draft=false --notes "What is new, for the release page." -R luannzin/port-gellhorn
    ```
 

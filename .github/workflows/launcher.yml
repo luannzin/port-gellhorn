@@ -5,11 +5,11 @@ name: launcher
 #
 # A tag makes a DRAFT release, which only the owner sees, with:
 #   port-gellhorn.exe   the launcher
-#   SHA256SUMS.txt      its SHA-256
 #   update.txt          what the launcher's updater reads
-# and an attestation, GitHub's signed note of which commit and workflow made the file. The owner then signs update.txt
-# on their own PC, adds update.sig and the engine's package, and publishes (launcher/README.md, "Make a release"). No key
-# is ever here, and the engine is not built here.
+# its SHA-256 in the draft's text, and an attestation, GitHub's signed note of which commit and workflow made the file.
+# The owner then signs update.txt on their own PC, adds update.sig, puts the engine's package on a release of its own
+# (engine-v<version>), and publishes (launcher/README.md, "Make a release"). No key is ever here, and the engine is not
+# built here.
 #
 # Every action is pinned to a commit: a tag can be moved, a commit cannot.
 on:
@@ -85,4 +85,4 @@ jobs:
         run: |
           gh run download $env:GITHUB_RUN_ID --name launcher --dir dist
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release create $env:GITHUB_REF_NAME dist/port-gellhorn.exe dist/SHA256SUMS.txt dist/update.txt --draft --verify-tag --title "Port Gellhorn launcher $env:GITHUB_REF_NAME" --notes "Draft. Add update.sig and the engine's package before publishing."
+          gh release create $env:GITHUB_REF_NAME dist/port-gellhorn.exe dist/update.txt --draft --verify-tag --title "Port Gellhorn $env:GITHUB_REF_NAME" --notes "Draft. SHA-256 of port-gellhorn.exe: $((Get-Content dist/SHA256SUMS.txt).Split()[0]). Add update.sig and the engine release before publishing."
