@@ -501,10 +501,10 @@ index 00000000..2a382c4b
 +workspace = true
 diff --git a/crates/gellhorn-pc/src/bin/gellhorn-map.rs b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
 new file mode 100644
-index 00000000..34c5c160
+index 00000000..404e7925
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/bin/gellhorn-map.rs
-@@ -0,0 +1,903 @@
+@@ -0,0 +1,904 @@
 +//! `gellhorn-map <prefix> [--log <larp log>] [--target <ms>]`: reads one
 +//! boot's `<prefix>.trace.bin` and `<prefix>.samples.bin` (`gellhorn_pc`'s
 +//! trace and sampler) and prints the frame's four numbers, its critical
@@ -1233,11 +1233,12 @@ index 00000000..34c5c160
 +    if let Some(what) = flag("--who") {
 +        let mut by: HashMap<(u64, u64), u64> = HashMap::new();
 +        let (mut tops, mut calls): (HashMap<u64, u64>, HashMap<u64, u64>) = (HashMap::new(), HashMap::new());
-+        let mut n = 0u64;
-+        for list in s.by_thread.values() {
-+            for (_, keys) in list {
++        let (mut n, mut on) = (0u64, 0u64);
++        for (&thread, list) in &s.by_thread {
++            for (t, keys) in list {
 +                if let Some(i) = keys.iter().position(|&k| name(k).contains(&what)) {
 +                    n += 1;
++                    on += u64::from(inside(thread, *t));
 +                    let at = |j: usize| keys.get(i + j).copied().unwrap_or(0);
 +                    *by.entry((at(1), at(2))).or_default() += 1;
 +                    *tops.entry(keys[0]).or_default() += 1;
@@ -1246,7 +1247,7 @@ index 00000000..34c5c160
 +            }
 +        }
 +        let share = |c: u64| 100.0 * c as f64 / n.max(1) as f64;
-+        writeln!(r, "\n== samples with {what} on the stack: {n} ({:.2} % of all), by its caller and theirs:", 100.0 * n as f64 / all_samples.max(1) as f64).ok();
++        writeln!(r, "\n== samples with {what} on the stack: {n} ({:.2} % of all; {on} on the path, {:.1} % of the path's), by its caller and theirs:", 100.0 * n as f64 / all_samples.max(1) as f64, 100.0 * on as f64 / on_path.max(1) as f64).ok();
 +        let mut by: Vec<_> = by.into_iter().collect();
 +        by.sort_by_key(|x| std::cmp::Reverse(x.1));
 +        for ((a, b), c) in by.into_iter().take(16) {
@@ -3265,7 +3266,7 @@ index 3fd5a5c3..daf6875c 100644
  }
 +
 diff --git a/crates/larp-gpu/src/descriptor.rs b/crates/larp-gpu/src/descriptor.rs
-index 545b1eea..5edfa2ba 100644
+index 545b1eea..ae4df22e 100644
 --- a/crates/larp-gpu/src/descriptor.rs
 +++ b/crates/larp-gpu/src/descriptor.rs
 @@ -115,9 +115,15 @@ impl Heap {
@@ -3314,9 +3315,12 @@ index 545b1eea..5edfa2ba 100644
  /// Makes the host descriptor for what the title wrote at `handle`, if it
  /// is in a shader-visible heap.
  fn mirror(handle: u64, by: host::By) {
-@@ -325,10 +352,11 @@ impl Drop for Heap {
+@@ -324,11 +351,14 @@ pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32) {
+ impl Drop for Heap {
      fn drop(&mut self) {
          let at = std::ptr::from_ref::<Heap>(self) as usize;
++        // port-gellhorn: before any field goes (`memory` first).
++        crate::draw::heap_gone(at);
          shader_heaps_change(|heaps| heaps.retain(|&(_, _, h)| h != at));
 -        // Both caches are keyed by the HostHeap's address, which a later
 -        // Box<Heap> may reuse. Drop them before this heap's fields go.
@@ -3329,7 +3333,7 @@ index 545b1eea..5edfa2ba 100644
              crate::memory::forget_heap(host);
          }
      }
-@@ -841,15 +869,15 @@ impl Views {
+@@ -841,15 +871,15 @@ impl Views {
  
      /// The record words of `view` as a table entry: its entry (a new or a
      /// freed one if the view is not there yet) and that entry's generation.
@@ -3348,7 +3352,7 @@ index 545b1eea..5edfa2ba 100644
          let words = self.entry_made(view);
          if ownerless && fresh {
              self.ownerless.push_back((words[0], words[1]));
-@@ -880,8 +908,8 @@ impl Views {
+@@ -880,8 +910,8 @@ impl Views {
          self.free.push(i);
      }
  
@@ -3359,7 +3363,7 @@ index 545b1eea..5edfa2ba 100644
              Some(&i) => i,
              None => {
                  let i = match self.free.pop() {
-@@ -897,7 +925,7 @@ impl Views {
+@@ -897,7 +927,7 @@ impl Views {
                  for r in view.resources().into_iter().filter(|&r| r != 0) {
                      self.by_resource.entry(r).or_default().push(i);
                  }
@@ -3368,7 +3372,7 @@ index 545b1eea..5edfa2ba 100644
                  i
              }
          };
-@@ -907,8 +935,8 @@ impl Views {
+@@ -907,8 +937,8 @@ impl Views {
  
  /// The two words that name `view` in a record: the view itself where its
  /// kind allows ([`Views`]), else its table entry.
@@ -3379,7 +3383,7 @@ index 545b1eea..5edfa2ba 100644
          View::Constant(address, size) => {
              if let Some(words) = constant_words(*address, *size) {
                  #[cfg(feature = "diagnostics")]
-@@ -1144,23 +1172,42 @@ pub(crate) fn make_waiting() {
+@@ -1144,23 +1174,42 @@ pub(crate) fn make_waiting() {
  }
  
  fn record(handle: u64, view: View) {
@@ -3427,7 +3431,7 @@ index 545b1eea..5edfa2ba 100644
  }
  
  /// Writes the record words of view entry `i` of `generation` at `handle`
-@@ -1426,6 +1473,23 @@ pub(crate) fn forget(resource: usize) {
+@@ -1426,6 +1475,23 @@ pub(crate) fn forget(resource: usize) {
      }
  }
  
@@ -3451,7 +3455,7 @@ index 545b1eea..5edfa2ba 100644
  /// The view the record words `i` and `generation` name: the one they hold
  /// whole, or the view of entry `i` if `generation` is still its own.
  fn view_at(i: u32, generation: u32) -> Option<View> {
-@@ -1512,6 +1576,26 @@ pub(crate) fn staged_record(handle: u64) -> Option<Record> {
+@@ -1512,6 +1578,26 @@ pub(crate) fn staged_record(handle: u64) -> Option<Record> {
      (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [a, b, c, d, e] })
  }
  
@@ -3478,7 +3482,7 @@ index 545b1eea..5edfa2ba 100644
  /// A description of `N` words, if the title passes one.
  fn words<const N: usize>(desc: *const [u32; N]) -> Option<[u32; N]> {
      // SAFETY: the title passes a description or null.
-@@ -1606,9 +1690,8 @@ pub(crate) fn write_mip_view(handle: u64, view: View) {
+@@ -1606,9 +1692,8 @@ pub(crate) fn write_mip_view(handle: u64, view: View) {
  /// under that lock ([`apart_from_makings`]), so a making reads both before
  /// the write or both after it.
  fn event_record(handle: u64, view: View) {
@@ -3490,7 +3494,7 @@ index 545b1eea..5edfa2ba 100644
      #[cfg(feature = "diagnostics")]
      RECORDS[EVENT_WRITES].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
      apart_from_makings(handle, || {
-@@ -1666,9 +1749,8 @@ fn placed_record(handle: u64, view: View) {
+@@ -1666,9 +1751,8 @@ fn placed_record(handle: u64, view: View) {
      if handle == 0 {
          return;
      }
@@ -3502,7 +3506,7 @@ index 545b1eea..5edfa2ba 100644
      write_words(handle, i, generation, Some(carried));
      // With the padding normalized ([`normalize_placed_desc`]) a view of a
      // texture placed where one of the same shape was gets the record that
-@@ -1683,6 +1765,9 @@ fn placed_record(handle: u64, view: View) {
+@@ -1683,6 +1767,9 @@ fn placed_record(handle: u64, view: View) {
          host.remake(index, handle, host::By::Write);
          return;
      }
@@ -3512,7 +3516,7 @@ index 545b1eea..5edfa2ba 100644
      mirror(handle, host::By::Write);
  }
  
-@@ -1703,6 +1788,12 @@ pub(crate) extern "system" fn create_sampler_x(_: This, desc: *const [u32; 27],
+@@ -1703,6 +1790,12 @@ pub(crate) extern "system" fn create_sampler_x(_: This, desc: *const [u32; 27],
  /// Device method: `count` descriptors of `kind` from `src` to `dst`.
  pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u64, kind: u32) {
      let _zone = larp_tracy::zone_fine!("views: the title copies views");
@@ -3525,7 +3529,7 @@ index 545b1eea..5edfa2ba 100644
      let step = u64::from(increment(kind).unwrap_or(0));
      let len = u64::from(count) * step;
      if dst != 0 && src != 0 {
-@@ -1716,8 +1807,12 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
+@@ -1716,8 +1809,12 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
              // SAFETY: both ranges are descriptor slots the title owns.
              unsafe { std::ptr::copy((src + at) as *const u8, (dst + at) as *mut u8, step as usize) };
          }
@@ -3540,7 +3544,7 @@ index 545b1eea..5edfa2ba 100644
          }
          // The only writes into the title's persistent tables.
          if kind == VIEWS_KIND {
-@@ -1726,6 +1821,44 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
+@@ -1726,6 +1823,44 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
      }
  }
  
@@ -3585,7 +3589,7 @@ index 545b1eea..5edfa2ba 100644
  /// Device method: ranges of descriptors (start and count each) gathered
  /// from the sources and scattered to the destinations, in order.
  #[allow(clippy::too_many_arguments)] // the method's own arguments
-@@ -1761,6 +1894,36 @@ pub(crate) extern "system" fn copy(
+@@ -1761,6 +1896,36 @@ pub(crate) extern "system" fn copy(
      if dst_starts.is_null() || src_starts.is_null() {
          return;
      }
@@ -3622,7 +3626,7 @@ index 545b1eea..5edfa2ba 100644
      let src = ranges(src_ranges, src_starts, src_sizes);
      let mut dst = ranges(dst_ranges, dst_starts, dst_sizes).into_iter();
      let (mut to, mut room) = dst.next().unwrap_or((0, 0));
-@@ -1771,7 +1934,7 @@ pub(crate) extern "system" fn copy(
+@@ -1771,7 +1936,7 @@ pub(crate) extern "system" fn copy(
                  (to, room) = next;
              }
              let n = left.min(room);
@@ -4636,7 +4640,7 @@ index b3495435..b9a971f6 100644
              static SAID: AtomicBool = AtomicBool::new(false);
              if !SAID.swap(true, Relaxed) {
 diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
-index 787cff5a..b453094d 100644
+index 787cff5a..882aa36d 100644
 --- a/crates/larp-gpu/src/draw.rs
 +++ b/crates/larp-gpu/src/draw.rs
 @@ -338,20 +338,17 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
@@ -5203,7 +5207,7 @@ index 787cff5a..b453094d 100644
      /// The counts of copy changes (`descriptor::stage::seq`) and of ended
      /// views (`descriptor::ended_count`) the last pass began at.
      seq: u64,
-@@ -1700,18 +1946,33 @@ struct Picks {
+@@ -1700,18 +1946,37 @@ struct Picks {
      slots: crate::host::FastMap<u32, Picked>,
      /// (entry, slot) of the slots whose record names a table entry.
      by_entry: std::collections::BTreeSet<(u32, u32)>,
@@ -5231,6 +5235,10 @@ index 787cff5a..b453094d 100644
 +    cache_live: bool,
      /// The slots whose view reads a copy.
      views: u32,
++    /// port-gellhorn: the title heap's address, for the passes ahead of the
++    /// recorders ([`heap_passes_ahead`]); 0 before the first pass with the
++    /// fast bind, and from the heap's drop on ([`heap_gone`]).
++    heap: usize,
  }
  
 +/// The longest watched range [`Picks::by_watch_small`] keeps.
@@ -5239,7 +5247,7 @@ index 787cff5a..b453094d 100644
  /// The views of [`Picks`]' slots that read one host copy: where they begin
  /// and end in title memory, each with the number of views there. The span
  /// they cover is from the lowest beginning to the highest end.
-@@ -1719,33 +1980,28 @@ struct Span {
+@@ -1719,33 +1984,28 @@ struct Span {
      shadow: std::sync::Arc<crate::shadow::Shadow>,
      from: std::collections::BTreeMap<u64, u32>,
      to: std::collections::BTreeMap<u64, u32>,
@@ -5293,7 +5301,7 @@ index 787cff5a..b453094d 100644
  }
  
  impl Picks {
-@@ -1757,47 +2013,194 @@ impl Picks {
+@@ -1757,47 +2017,194 @@ impl Picks {
          if let Some((shadow, from, to)) = &was.copy {
              let key = std::sync::Arc::as_ptr(shadow) as usize;
              if let Some(span) = self.spans.get_mut(&key) {
@@ -5503,7 +5511,7 @@ index 787cff5a..b453094d 100644
      /// What a look at a slot no event named found changed, as an index of
      /// [`HEAP_SWEEP_FOUND`]: `before` and `now` what was kept of the slot
      /// and what is, `alive` whether its record names a view now.
-@@ -1816,6 +2219,311 @@ impl Picks {
+@@ -1816,6 +2223,352 @@ impl Picks {
      }
  }
  
@@ -5761,6 +5769,47 @@ index 787cff5a..b453094d 100644
 +    spans
 +}
 +
++/// port-gellhorn: the heap buffer views pass run every millisecond on a
++/// thread of the layer's own, over every view heap a recorder passed over
++/// with the fast bind. The picks stay current, so the pass at a frame's first
++/// draw that needs the heap ([`State::heap_buffers`]) has only the last
++/// millisecond's slots left to look at, and the recorders wait on
++/// [`HEAP_PICKS`] for that much instead of a whole pass (5 % of the path at
++/// the game's own detail). Its spans are made as theirs are and dropped: the
++/// recorder's pass publishes, at the same moment as before. The stepper's
++/// arm 4 leaves the pass to the recorders, as before.
++fn heap_passes_ahead() {
++    loop {
++        std::thread::sleep(std::time::Duration::from_millis(1));
++        if gellhorn_pc::trace::arm() == 4 {
++            continue;
++        }
++        let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
++        for picks in kept.iter_mut().flat_map(|k| k.values_mut()) {
++            if picks.heap == 0 {
++                continue;
++            }
++            // SAFETY: a heap's drop clears `heap` under this lock before
++            // any of its fields goes ([`heap_gone`]).
++            let heap = unsafe { &*(picks.heap as *const crate::descriptor::Heap) };
++            if let Some(host) = heap.host() {
++                drop(heap_pass(heap, host, picks, true));
++            }
++        }
++    }
++}
++
++/// port-gellhorn: the title heap at `at` is being dropped: no pass ahead of
++/// the recorders looks at it from now on ([`heap_passes_ahead`]).
++pub(crate) fn heap_gone(at: usize) {
++    let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
++    for picks in kept.iter_mut().flat_map(|k| k.values_mut()) {
++        if picks.heap == at {
++            picks.heap = 0;
++        }
++    }
++}
++
 +/// Per host heap with passes since the last call: `(heap number, passes,
 +/// microseconds)` of its heap buffer views passes since then.
 +pub(crate) fn heap_pass_counts() -> Vec<(u64, u64, u64)> {
@@ -5815,7 +5864,7 @@ index 787cff5a..b453094d 100644
  /// `ranges` in order, those that meet joined.
  fn joined(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
      ranges.sort_unstable();
-@@ -1854,6 +2562,11 @@ pub(crate) fn dispatched() -> u64 {
+@@ -1854,6 +2607,11 @@ pub(crate) fn dispatched() -> u64 {
      DISPATCHED.load(Ordering::Relaxed)
  }
  
@@ -5827,7 +5876,7 @@ index 787cff5a..b453094d 100644
  /// The host address of a root constant buffer view: its buffer's host
  /// copy, or for a constant buffer not 256-byte aligned there (the console
  /// needs 16) a copy in upload memory.
-@@ -1861,34 +2574,37 @@ pub(crate) fn dispatched() -> u64 {
+@@ -1861,34 +2619,37 @@ pub(crate) fn dispatched() -> u64 {
  /// (cut at their buffer's end).
  ///
  /// `size`: what the engine's setter stored for the view (0: nothing).
@@ -5872,7 +5921,7 @@ index 787cff5a..b453094d 100644
  }
  
  /// The user-data dword `USER_VIEW_BIAS` of the root view at `slot` of
-@@ -1901,7 +2617,7 @@ fn view_bias(
+@@ -1901,7 +2662,7 @@ fn view_bias(
      roots: &[Root],
      blocks: &[UploadBlock],
      slot: u8,
@@ -5881,7 +5930,7 @@ index 787cff5a..b453094d 100644
  ) -> u32 {
      let Some(&Root::View(address, _)) = roots.get(usize::from(slot)) else {
          return 0;
-@@ -1909,11 +2625,19 @@ fn view_bias(
+@@ -1909,11 +2670,19 @@ fn view_bias(
      if blocks.iter().any(|b| b.start <= address && address - b.start < b.len) {
          return (address & 15) as u32;
      }
@@ -5905,7 +5954,7 @@ index 787cff5a..b453094d 100644
  }
  
  /// Brings a root shader resource view at `address` in `shadow` up to date
-@@ -2094,7 +2818,10 @@ fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
+@@ -2094,7 +2863,10 @@ fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
  
  impl State {
      pub(crate) fn reset(&mut self, pipeline: This) {
@@ -5917,7 +5966,7 @@ index 787cff5a..b453094d 100644
          self.pipeline = pipeline as usize;
      }
  
-@@ -2162,6 +2889,25 @@ impl State {
+@@ -2162,6 +2934,25 @@ impl State {
              input_vertex,
              input_index,
              input_copies,
@@ -5943,7 +5992,7 @@ index 787cff5a..b453094d 100644
          } = self;
          for &(heap, first, n) in dynamic.iter() {
              crate::descriptor::release_dynamic(heap, first, n);
-@@ -2204,7 +2950,11 @@ impl State {
+@@ -2204,7 +2995,11 @@ impl State {
          *host_heaps = [0; 2];
          *heap_tables = [(0, [0; 2], 0); 2];
          dynamic.reuse();
@@ -5956,7 +6005,7 @@ index 787cff5a..b453094d 100644
          live.end();
          seen.clear();
          root_uav_slots.reuse();
-@@ -2231,6 +2981,75 @@ impl State {
+@@ -2231,6 +3026,75 @@ impl State {
          *input_vertex = None;
          *input_index = None;
          input_copies.reuse();
@@ -6032,7 +6081,7 @@ index 787cff5a..b453094d 100644
      }
  
      /// The list handed `[at, at + len)` out to the title (`list.rs`,
-@@ -2238,6 +3057,7 @@ impl State {
+@@ -2238,6 +3102,7 @@ impl State {
      pub(crate) fn upload_block(&mut self, at: u64, len: u64) {
          if len > 0 {
              self.upload_blocks.push(UploadBlock { start: at, len, copy: None });
@@ -6040,7 +6089,7 @@ index 787cff5a..b453094d 100644
          }
      }
  
-@@ -2416,6 +3236,8 @@ impl State {
+@@ -2416,6 +3281,8 @@ impl State {
      pub(crate) fn set_heaps(&mut self, heaps: &[This]) {
          self.heaps = [0; 2];
          self.heap_tables = Default::default();
@@ -6049,7 +6098,7 @@ index 787cff5a..b453094d 100644
          for &h in heaps {
              if !h.is_null() {
                  let samplers = crate::descriptor::heap(h).samplers();
-@@ -2456,10 +3278,12 @@ impl State {
+@@ -2456,10 +3323,12 @@ impl State {
              (at.table, at.described, at.built.made) = (handle, crate::tablefill::unfilled(handle), false);
          }
          set(self.roots(compute), slot, Root::Table(handle));
@@ -6062,7 +6111,7 @@ index 787cff5a..b453094d 100644
      }
  
      pub(crate) fn set_constants(&mut self, compute: bool, slot: u32, values: &[u32], offset: u32) {
-@@ -2475,6 +3299,7 @@ impl State {
+@@ -2475,6 +3344,7 @@ impl State {
              }
              c[offset as usize..end].copy_from_slice(values);
          }
@@ -6070,7 +6119,7 @@ index 787cff5a..b453094d 100644
      }
  
      pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
-@@ -2632,6 +3457,7 @@ impl State {
+@@ -2632,6 +3502,7 @@ impl State {
      pub(crate) fn host_compute_lost(&mut self) {
          self.host_pipeline = 0;
          self.host_roots[1] = 0;
@@ -6078,7 +6127,7 @@ index 787cff5a..b453094d 100644
      }
  
      /// `list` is a new host list that continues the title's list (it was
-@@ -2645,7 +3471,10 @@ impl State {
+@@ -2645,7 +3516,10 @@ impl State {
      /// given back when the title's list has run or is reset.
      pub(crate) fn replay(&mut self, list: &HostList) {
          crate::cardzones::own(list, crate::cardzones::START);
@@ -6089,7 +6138,7 @@ index 787cff5a..b453094d 100644
          for block in &mut self.upload_blocks {
              block.copy = None;
          }
-@@ -2666,6 +3495,7 @@ impl State {
+@@ -2666,6 +3540,7 @@ impl State {
          self.host_pipeline = 0;
          self.host_roots = [0; 2];
          self.host_heaps = [0; 2];
@@ -6097,7 +6146,7 @@ index 787cff5a..b453094d 100644
          self.input_vertex = None;
          self.input_index = None;
          if self.topology_set {
-@@ -2764,7 +3594,7 @@ impl State {
+@@ -2764,7 +3639,7 @@ impl State {
              // ([`view_bias`]; a bind takes it with the list's memo,
              // `State::bind`.)
              return view_bias(self.roots_ref(compute), &self.upload_blocks, slot, |a| {
@@ -6106,7 +6155,7 @@ index 787cff5a..b453094d 100644
              });
          }
          if kind.wrapping_sub(larp_shader::emit::sites::USER_RTAS) < u32::from(larp_shader::emit::sites::RTAS_VIEWS) {
-@@ -2854,6 +3684,11 @@ impl State {
+@@ -2854,6 +3729,11 @@ impl State {
          let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
              return false;
          };
@@ -6118,7 +6167,7 @@ index 787cff5a..b453094d 100644
          if p.compute || p.mesh != mesh {
              once!(mesh, "draw: a draw or mesh dispatch with another kind of pipeline is dropped");
              return false;
-@@ -2895,6 +3730,12 @@ impl State {
+@@ -2895,6 +3775,12 @@ impl State {
          let index_key = (at.0, at.1, at.2, 0);
          let vertex_stands = self.input_vertex == Some(vertex_key);
          let index_stands = !indexed || self.input_index == Some(index_key);
@@ -6131,7 +6180,7 @@ index 787cff5a..b453094d 100644
          // What stands: its copies' use noted.
          for (index, shadow, address, len) in &self.input_copies {
              let (stands, who) = if *index { (indexed && index_stands, Who::Index) } else { (vertex_stands, Who::Vertex) };
-@@ -2947,6 +3788,7 @@ impl State {
+@@ -2947,6 +3833,7 @@ impl State {
              self.input_copies.retain(|c| !c.0);
              let v = self.index;
              let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Index) else {
@@ -6139,7 +6188,7 @@ index 787cff5a..b453094d 100644
                  return false;
              };
              shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Index, u64::from(v.size)));
-@@ -2960,6 +3802,10 @@ impl State {
+@@ -2960,6 +3847,10 @@ impl State {
              self.input_copies.push((true, shadow, v.address, u64::from(v.size)));
              self.input_index = Some(index_key);
          }
@@ -6150,7 +6199,7 @@ index 787cff5a..b453094d 100644
          true
      }
  
-@@ -3034,6 +3880,9 @@ impl State {
+@@ -3034,6 +3925,9 @@ impl State {
      /// could not be given a view.
      pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
          let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
@@ -6160,7 +6209,7 @@ index 787cff5a..b453094d 100644
          // Scope thread-local weak shadow lookups (`descriptor::host::find_in_list`)
          // to this list while binding this draw/dispatch (zero TLS traffic when off).
          let _memo = crate::descriptor::host::copy_memo()
-@@ -3072,9 +3921,11 @@ impl State {
+@@ -3072,9 +3966,11 @@ impl State {
              unsafe { l.SetDescriptorHeaps(&heaps[..n]) };
              self.host_heaps = self.heaps;
              self.host_roots = [0; 2];
@@ -6173,7 +6222,7 @@ index 787cff5a..b453094d 100644
              // SAFETY: an open list and a live root signature.
              unsafe {
                  if compute {
-@@ -3083,20 +3934,65 @@ impl State {
+@@ -3083,20 +3979,65 @@ impl State {
                      l.SetGraphicsRootSignature(&p.root);
                  }
              }
@@ -6247,7 +6296,7 @@ index 787cff5a..b453094d 100644
          for stage in &p.stages {
              let t = stage.translated();
              let plan = &stage.plan;
-@@ -3180,7 +4076,11 @@ impl State {
+@@ -3180,7 +4121,11 @@ impl State {
                      if u.root == RootType::Other(larp_shader::emit::USER_VIEW_BIAS) {
                          let roots = if compute { &self.compute } else { &self.graphics };
                          values[u.index as usize] = view_bias(roots, &self.upload_blocks, u.slot, |a| {
@@ -6260,7 +6309,7 @@ index 787cff5a..b453094d 100644
                          });
                          continue;
                      }
-@@ -3189,9 +4089,12 @@ impl State {
+@@ -3189,9 +4134,12 @@ impl State {
                              self.host_word(compute, kind, u.slot, u.dword, memory.as_ref());
                          continue;
                      }
@@ -6276,7 +6325,7 @@ index 787cff5a..b453094d 100644
                      values[u.index as usize] = match listed {
                          Some(&(_, offset)) => offset,
                          None => self.user_value(compute, u.slot, u.root, u.dword),
-@@ -3262,6 +4165,10 @@ impl State {
+@@ -3262,6 +4210,10 @@ impl State {
                          }
                          continue;
                      }
@@ -6287,7 +6336,7 @@ index 787cff5a..b453094d 100644
                      let Some(&Root::View(address, size)) = self.roots_ref(compute).get(usize::from(slot))
                      else {
                          once!(slot, "root view: a shader reads one the title did not set");
-@@ -3275,7 +4182,12 @@ impl State {
+@@ -3275,7 +4227,12 @@ impl State {
                          #[cfg(feature = "diagnostics")]
                          crate::nullviews::clear();
                          // The shader adds the bytes a raw view begins early by.
@@ -6300,7 +6349,7 @@ index 787cff5a..b453094d 100644
                          if !root_srv_at(&mut self.sent, list, gpu, param, compute) {
                              return false;
                          }
-@@ -3287,11 +4199,23 @@ impl State {
+@@ -3287,11 +4244,23 @@ impl State {
                      // out: the block's bytes (on 256 bytes of it only).
                      let block = self
                          .upload_view(list, address)
@@ -6327,7 +6376,7 @@ index 787cff5a..b453094d 100644
                      // SAFETY: an open list; the address is in live memory.
                      unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
                  }
-@@ -3329,6 +4253,22 @@ impl State {
+@@ -3329,6 +4298,22 @@ impl State {
                      }
                      continue;
                  }
@@ -6350,7 +6399,7 @@ index 787cff5a..b453094d 100644
                  let address = match self.roots_ref(compute).get(usize::from(slot)) {
                      Some(&Root::View(address, _)) => Some(address),
                      _ => {
-@@ -3338,8 +4278,19 @@ impl State {
+@@ -3338,8 +4323,19 @@ impl State {
                  };
                  #[cfg(feature = "diagnostics")]
                  crate::nullviews::clear();
@@ -6371,7 +6420,7 @@ index 787cff5a..b453094d 100644
                  }
                  #[cfg(feature = "diagnostics")]
                  crate::nullviews::root_made(stage.shader.stage, &stage.shader.hash);
-@@ -3349,6 +4300,21 @@ impl State {
+@@ -3349,6 +4345,21 @@ impl State {
          if CAST_USE.with_borrow(|c| c.both) {
              crate::formatviews::both_ways(&p.name);
          }
@@ -6393,7 +6442,7 @@ index 787cff5a..b453094d 100644
          true
      }
  
-@@ -3356,11 +4322,19 @@ impl State {
+@@ -3356,11 +4367,19 @@ impl State {
      /// host copy from `address` on, as a one-view table (a null view
      /// without an address, without a host copy shaders can write, or at an
      /// address not on 16 bytes). With `writes`, what the shader stored is copied
@@ -6416,7 +6465,7 @@ index 787cff5a..b453094d 100644
          const UNORDERED: i32 = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0;
          let find = |a: u64| {
              let s = crate::descriptor::host::find_in_list(a, 1)?;
-@@ -3371,7 +4345,7 @@ impl State {
+@@ -3371,7 +4390,7 @@ impl State {
              }
              Some(s)
          };
@@ -6425,7 +6474,7 @@ index 787cff5a..b453094d 100644
              let len = s.left(a);
              #[cfg(feature = "diagnostics")]
              crate::rootsize::used(true, a, 0, len, s.left(a));
-@@ -3379,6 +4353,7 @@ impl State {
+@@ -3379,6 +4398,7 @@ impl State {
              if writes {
                  s.gpu_writes(list, a, len);
              }
@@ -6433,7 +6482,7 @@ index 787cff5a..b453094d 100644
          };
          let heap = match self.heaps[0] {
              0 => None,
-@@ -3386,22 +4361,38 @@ impl State {
+@@ -3386,22 +4406,38 @@ impl State {
          };
          let Some((heap, host)) = heap.and_then(|h| Some((h, h.host()?))) else {
              once!("draw: dropped, a root UAV without a bound view heap");
@@ -6480,7 +6529,7 @@ index 787cff5a..b453094d 100644
                      let offset = s.gpu(*a) - base;
                      // Raw views start on 16 bytes: from the 16 bytes
                      // below, and the shader adds the rest to its offsets
-@@ -3421,16 +4412,18 @@ impl State {
+@@ -3421,16 +4457,18 @@ impl State {
                  }
                  self.root_uav_slots
                      .insert(key, (index, shadow.as_ref().map(|(_, s)| s.clone())));
@@ -6503,7 +6552,7 @@ index 787cff5a..b453094d 100644
      }
  
      /// The host address a root SRV at `address` is bound at
-@@ -3472,14 +4465,19 @@ impl State {
+@@ -3472,14 +4510,19 @@ impl State {
              };
              (gpu, offset)
          } else {
@@ -6527,7 +6576,7 @@ index 787cff5a..b453094d 100644
              (s.gpu(address), s.gpu(address) - base)
          };
          match (biased, offset & 15) {
-@@ -3548,7 +4546,6 @@ impl State {
+@@ -3548,7 +4591,6 @@ impl State {
      /// copy. A list refreshes them where it first runs such a shader;
      /// title writes recorded later in the same list are not seen.
      fn heap_buffers(&mut self, list: &HostList) -> Option<u64> {
@@ -6535,7 +6584,7 @@ index 787cff5a..b453094d 100644
          let id = list.id();
          if Self::fast_heap_tables()
              && self.heap_tables[0].0 == id
-@@ -3570,256 +4567,66 @@ impl State {
+@@ -3570,256 +4612,75 @@ impl State {
              return Some(gpu);
          }
          self.heap_tables[0] = asked;
@@ -6635,6 +6684,15 @@ index 787cff5a..b453094d 100644
 +                        if picks.published.is_none() {
 +                            picks.published = Some(published.clone());
                          }
++                        if fast_bind {
++                            picks.heap = std::ptr::from_ref(heap) as usize;
++                            static AHEAD: std::sync::Once = std::sync::Once::new();
++                            AHEAD.call_once(|| {
++                                let _ = std::thread::Builder::new()
++                                    .name("larp: heap passes ahead".into())
++                                    .spawn(heap_passes_ahead);
++                            });
++                        }
 +                        let spans = heap_pass(heap, host, picks, fast_bind);
 +                        // Published before the lock is let go: a recorder
 +                        // that waited on it finds the pass complete.
@@ -6840,7 +6898,7 @@ index 787cff5a..b453094d 100644
          }
          Some(gpu)
      }
-@@ -4051,7 +4858,7 @@ impl State {
+@@ -4051,7 +4912,7 @@ impl State {
          crate::passrec::after(list, recorded);
          #[cfg(feature = "diagnostics")]
          self.note_views(list, true, None);
@@ -6849,7 +6907,7 @@ index 787cff5a..b453094d 100644
      }
  
      /// With the pass recorder on (`crate::passrec`), before an execution of
-@@ -4870,7 +5677,7 @@ impl State {
+@@ -4870,7 +5731,7 @@ impl State {
                      self.cells_after(list, cells);
                      #[cfg(feature = "diagnostics")]
                      self.note_views(list, false, None);
@@ -6858,7 +6916,7 @@ index 787cff5a..b453094d 100644
                      true
                  }
                  Err(_) => false,
-@@ -5034,7 +5841,17 @@ impl State {
+@@ -5034,7 +5895,17 @@ impl State {
          };
          let host = heap.host()?;
          let heap_key = std::ptr::from_ref(heap) as usize;
@@ -6877,7 +6935,7 @@ index 787cff5a..b453094d 100644
          // Live from here, before any look at a staged view
          // (`crate::descriptor::stage::Live`): what the lists name and made
          // readable stands while the state stays live.
-@@ -5118,11 +5935,28 @@ impl State {
+@@ -5118,11 +5989,28 @@ impl State {
                  &selected[..]
              };
              let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
@@ -6911,7 +6969,7 @@ index 787cff5a..b453094d 100644
              let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
              // The entries at which the shader is shown the unsigned twin of
              // a 16-bit float or signed view (`crate::halves`).
-@@ -5136,16 +5970,42 @@ impl State {
+@@ -5136,16 +6024,42 @@ impl State {
              // The entries named by their bytes' place that the stage reads
              // and whose word its program takes as a slot alone
              // (`slot_views`): each with the class the layout names it as.
@@ -6964,7 +7022,7 @@ index 787cff5a..b453094d 100644
                  starts.push(Placed { slot, source: Source::Table(at), len, chunk: built.chunk, offset: built.offset });
              } else {
                  if reach > built.count {
-@@ -5181,9 +6041,9 @@ impl State {
+@@ -5181,9 +6095,9 @@ impl State {
                      }
                  }
                  if table_plan.every_slot {
@@ -6976,7 +7034,7 @@ index 787cff5a..b453094d 100644
                      let word = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind)?;
                      if let Some(w) = words.get_mut(start + k as usize) {
                          *w = word;
-@@ -5191,6 +6051,9 @@ impl State {
+@@ -5191,6 +6105,9 @@ impl State {
                  }
                  starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
              }
@@ -6986,7 +7044,7 @@ index 787cff5a..b453094d 100644
              // Diagnostics: the constant views in the heap view this stage
              // reads past their size (`crate::constcheck::read_past`).
              #[cfg(feature = "diagnostics")]
-@@ -5272,8 +6135,23 @@ impl State {
+@@ -5272,8 +6189,23 @@ impl State {
                  crate::shows::listed(list_words, |slot| host.cpu(slot).ptr, || program_of(self.pipeline, t));
              }
          }
@@ -7012,7 +7070,7 @@ index 787cff5a..b453094d 100644
              _ => {
                  once!("draw: dropped, a stage's table lists could not be put in one scratch chunk");
                  return None;
-@@ -5301,6 +6179,19 @@ impl State {
+@@ -5301,6 +6233,19 @@ impl State {
      /// layout, an entry needs a single slot and none is free, or there is no
      /// scratch memory.
      #[allow(clippy::too_many_arguments)]
@@ -7032,7 +7090,7 @@ index 787cff5a..b453094d 100644
      fn stand(
          &mut self,
          list: &HostList,
-@@ -5318,14 +6209,10 @@ impl State {
+@@ -5318,14 +6263,10 @@ impl State {
              Described::Persistent(i) => tablefill::writes(i),
              _ => 0,
          };
@@ -7049,7 +7107,7 @@ index 787cff5a..b453094d 100644
          let title = |k: u32| (k < in_heap).then_some(first + k);
          let handle = |k: u32| table + u64::from(k) * 32;
          if !stands {
-@@ -5347,17 +6234,43 @@ impl State {
+@@ -5347,17 +6288,43 @@ impl State {
                  && built.live == self.live.serial()
                  && built.heap == heap_key
                  && built.counts.moved == now.moved;
@@ -7103,7 +7161,7 @@ index 787cff5a..b453094d 100644
              if !from_before {
                  built.words.clear();
                  built.words.resize(count.max(1) as usize, host.title_null());
-@@ -5374,39 +6287,100 @@ impl State {
+@@ -5374,39 +6341,100 @@ impl State {
              // draws recorded before read that list where it lies).
              let mut changed = !from_before;
              let (mut carried, mut next_bytes) = (0u64, 0);
@@ -7218,7 +7276,7 @@ index 787cff5a..b453094d 100644
                              built.bytes.push(slot);
                          }
                          carried += 1;
-@@ -5419,27 +6393,99 @@ impl State {
+@@ -5419,27 +6447,99 @@ impl State {
                      _ => None,
                  };
                  if from_before {
@@ -7328,7 +7386,7 @@ index 787cff5a..b453094d 100644
              (built.part, built.list, built.live, built.heap, built.writes) =
                  (self.part, list.id(), self.live.serial(), heap_key, writes);
              (built.counts, built.count, built.layout, built.made) = (now, count, layout, true);
-@@ -5481,7 +6527,7 @@ impl State {
+@@ -5481,7 +6581,7 @@ impl State {
                  };
                  changed |= entry.word != *word;
                  *word = entry.word;
@@ -7337,7 +7395,7 @@ index 787cff5a..b453094d 100644
              }
              built.owe();
              if changed {
-@@ -5527,29 +6573,60 @@ impl State {
+@@ -5527,29 +6627,60 @@ impl State {
          // The work owed by the entries this stage reads: those it names,
          // then those the bind selects beside them.
          let mut worked = 0;
@@ -7403,7 +7461,7 @@ index 787cff5a..b453094d 100644
          if !stands {
              // (A list just built: not a bind of a standing list.)
          } else if worked == 0 {
-@@ -5651,7 +6728,8 @@ impl State {
+@@ -5651,7 +6782,8 @@ impl State {
                  count_view(Sight::Repeat);
                  return Some(lasts);
              }
@@ -7413,7 +7471,7 @@ index 787cff5a..b453094d 100644
                  && taken.index() == word
              {
                  return match readable(list, kind, taken.view(), Some(&taken)) {
-@@ -5682,6 +6760,15 @@ impl State {
+@@ -5682,6 +6814,15 @@ impl State {
      }
  
      /// The list at `at`, which [`State::built_mut`] has made.
@@ -7429,7 +7487,7 @@ index 787cff5a..b453094d 100644
      fn built_ref(&self, compute: bool, at: At) -> &Built {
          match at {
              At::Slot(slot) => &self.table_slots[usize::from(compute)][usize::from(slot)].built,
-@@ -5702,6 +6789,9 @@ impl State {
+@@ -5702,6 +6843,9 @@ impl State {
          host: &crate::descriptor::host::HostHeap,
          n: usize,
      ) -> Option<(usize, u64, *mut u32)> {
@@ -7439,7 +7497,7 @@ index 787cff5a..b453094d 100644
          // (The chunk's buffer is lent for this call, not counted: the list
          // holds the chunk until its reset, `HostList::scratch_view`.)
          let Some((buffer, offset, _, to)) = list.scratch_view(n as u64 * 4) else {
-@@ -5713,7 +6803,12 @@ impl State {
+@@ -5713,7 +6857,12 @@ impl State {
              let view = self.single(heap_key, host)?;
              // SAFETY: a live buffer.
              let width = unsafe { buffer.GetDesc() }.Width;
@@ -7453,7 +7511,7 @@ index 787cff5a..b453094d 100644
              self.list_views.insert((heap_key, chunk), view);
          }
          Some((chunk, offset, to.cast()))
-@@ -5721,6 +6816,65 @@ impl State {
+@@ -5721,6 +6870,65 @@ impl State {
  
      /// `words` written into `list`'s scratch memory ([`State::place`]):
      /// their chunk and byte offset.
@@ -7519,7 +7577,7 @@ index 787cff5a..b453094d 100644
      fn put(
          &mut self,
          list: &HostList,
-@@ -5774,6 +6928,25 @@ impl State {
+@@ -5774,6 +6982,25 @@ impl State {
          kind: ResourceType,
          read: bool,
          kept: Option<(Own, u32)>,
@@ -7545,7 +7603,7 @@ index 787cff5a..b453094d 100644
      ) -> Option<Entry> {
          use crate::descriptor::stage::{self, Found, Got};
          #[cfg(feature = "diagnostics")]
-@@ -5802,19 +6975,34 @@ impl State {
+@@ -5802,19 +7029,34 @@ impl State {
              count(null_kind);
              return Some(Entry { word: host.title_null(), owed: false, lasts: Lasts::List, own: Own::None });
          }
@@ -7584,7 +7642,7 @@ index 787cff5a..b453094d 100644
                  count_view(if q.carried { Sight::Carried } else { Sight::Table });
                  count_view(Sight::Repeat);
                  count(staged_kind);
-@@ -5822,6 +7010,7 @@ impl State {
+@@ -5822,6 +7064,7 @@ impl State {
                  let lasts = ready.unwrap_or(Lasts::Counts);
                  return Some(Entry { word: q.index, owed: ready.is_none(), lasts, own: Own::None });
              }
@@ -7592,7 +7650,7 @@ index 787cff5a..b453094d 100644
          }
          // What follows a view's slot: its memory made readable if the stage
          // reads the entry.
-@@ -5839,7 +7028,11 @@ impl State {
+@@ -5839,7 +7082,11 @@ impl State {
              }
          };
          let view = match record {
@@ -7605,7 +7663,7 @@ index 787cff5a..b453094d 100644
                  Got::Staged(taken) => {
                      // What its making noted (a structured view read raw).
                      #[cfg(feature = "diagnostics")]
-@@ -5867,7 +7060,16 @@ impl State {
+@@ -5867,7 +7114,16 @@ impl State {
                              }
                          }
                      }
@@ -7623,7 +7681,7 @@ index 787cff5a..b453094d 100644
                      // (A view whose making noted something is made
                      // readable at every use: the note is counted so.)
                      if !n.is_some_and(|n| self.seen.ready(list, n, kind, texture).is_some())
-@@ -5904,7 +7106,10 @@ impl State {
+@@ -5904,7 +7160,10 @@ impl State {
                  Got::Gone => None,
              },
              _ => {
@@ -7635,7 +7693,7 @@ index 787cff5a..b453094d 100644
                  if record.is_some() && view.as_ref().is_some_and(|v| !matches!(v, View::Constant(..))) {
                      count(elsewhere_kind);
                  }
-@@ -5948,14 +7153,21 @@ impl State {
+@@ -5948,14 +7207,21 @@ impl State {
                      }
                      constants(larp_shader::emit::CONSTANTS_IN_HEAP | units)
                  }
@@ -7662,7 +7720,7 @@ index 787cff5a..b453094d 100644
                  }
                  None => {
                      count(null_kind);
-@@ -6255,7 +7467,7 @@ impl State {
+@@ -6255,7 +7521,7 @@ impl State {
              self.cells_after(list, cells);
              #[cfg(feature = "diagnostics")]
              self.note_views(list, false, None);
@@ -7671,7 +7729,7 @@ index 787cff5a..b453094d 100644
          }
          self.queried(list, ran);
          if !ran {
-@@ -6543,7 +7755,7 @@ impl State {
+@@ -6543,7 +7809,7 @@ impl State {
              self.cells_after(list, cells);
              #[cfg(feature = "diagnostics")]
              self.note_views(list, false, None);
@@ -7680,7 +7738,7 @@ index 787cff5a..b453094d 100644
          }
          self.queried(list, ran);
          if !ran {
-@@ -6567,6 +7779,23 @@ impl State {
+@@ -6567,6 +7833,23 @@ impl State {
          (kind, stride, max): (u32, u32, u32),
          arguments: u64,
          count: Option<u64>,
@@ -7704,7 +7762,7 @@ index 787cff5a..b453094d 100644
      ) -> bool {
          // Skip before the argument clamp can mutate the indirect buffer.
          if crate::pipeline::is_skipped(self.pipeline as This) {
-@@ -6639,12 +7868,26 @@ impl State {
+@@ -6639,12 +7922,26 @@ impl State {
              },
              None => None,
          };
@@ -7737,7 +7795,7 @@ index 787cff5a..b453094d 100644
          };
          let offset = args.offset(arguments);
          // A dispatch by a program that takes the number of its first group,
-@@ -6659,13 +7902,24 @@ impl State {
+@@ -6659,13 +7956,24 @@ impl State {
          let exempt = based
              .and(p.stages.first())
              .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()));
@@ -7767,7 +7825,7 @@ index 787cff5a..b453094d 100644
              }
              // The title's own record is executed where it is, in its host
              // copy: an indirect execution as the title made it. By the
-@@ -6680,14 +7934,16 @@ impl State {
+@@ -6680,14 +7988,16 @@ impl State {
              // binds a compute pipeline of its own and copies clamped active
              // records into a place of a scratch buffer.
              let unclamped = parts.is_none();
@@ -7791,7 +7849,7 @@ index 787cff5a..b453094d 100644
              };
              #[cfg(feature = "diagnostics")]
              note_based(exempt, parts.is_some().then_some(p));
-@@ -6696,7 +7952,8 @@ impl State {
+@@ -6696,7 +8006,8 @@ impl State {
              #[cfg(feature = "diagnostics")]
              let checked = exempt.is_some() && {
                  let tag = p.stages.first().and_then(|s| u32::from_str_radix(s.shader.hash.get(..8)?, 16).ok());
@@ -7801,7 +7859,7 @@ index 787cff5a..b453094d 100644
              };
              #[cfg(not(feature = "diagnostics"))]
              let checked = false;
-@@ -6704,14 +7961,28 @@ impl State {
+@@ -6704,14 +8015,28 @@ impl State {
              if !unclamped || checked {
                  self.host_pipeline = 0;
                  self.host_roots[1] = 0;
@@ -7833,7 +7891,7 @@ index 787cff5a..b453094d 100644
              DISPATCH => self.bind(list, p, true),
              _ => false,
          };
-@@ -6749,19 +8020,19 @@ impl State {
+@@ -6749,19 +8074,19 @@ impl State {
          // SAFETY: an open list with everything set; the scratch buffer and
          // host copies are kept alive by the list, and the signature is cached.
          unsafe {
@@ -7860,7 +7918,7 @@ index 787cff5a..b453094d 100644
                      at,
                      counter.as_ref().map(|(s, _)| &s.buffer),
                      counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
-@@ -6775,14 +8046,44 @@ impl State {
+@@ -6775,14 +8100,44 @@ impl State {
          #[cfg(feature = "diagnostics")]
          self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
          if kind == DISPATCH {
@@ -7907,7 +7965,7 @@ index 787cff5a..b453094d 100644
  /// The thread groups that hold `threads` threads in each dimension of a
  /// compute pipeline's program: each count divided by the console program's
  /// group size, rounded up. The host starts every lane of the last group.
-@@ -6861,7 +8162,11 @@ fn split_report(frames: f64) {
+@@ -6861,7 +8216,11 @@ fn split_report(frames: f64) {
  /// Where a compute pipeline's program takes the number of its first thread
  /// group (`larp_shader::emit::USER_GROUP_BASE`): the root parameter of
  /// its user data and the dword in it.
@@ -7919,7 +7977,7 @@ index 787cff5a..b453094d 100644
      let stage = p.stages.first().filter(|_| p.compute)?;
      let (param, _) = stage.user_data?;
      let base = RootType::Other(larp_shader::emit::USER_GROUP_BASE);
-@@ -6873,28 +8178,57 @@ fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
+@@ -6873,28 +8232,57 @@ fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
  /// `stride` bytes apart (no root arguments, so no root signature), made
  /// once.
  fn host_signature(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
@@ -7987,7 +8045,7 @@ index 787cff5a..b453094d 100644
      }
      let argument = D3D12_INDIRECT_ARGUMENT_DESC {
          Type: D3D12_INDIRECT_ARGUMENT_TYPE(kind as i32),
-@@ -6922,8 +8256,10 @@ fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature>
+@@ -6922,8 +8310,10 @@ fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature>
      let signature = signature?;
      #[cfg(feature = "diagnostics")]
      crate::passes::signature(&signature, kind);
@@ -8000,7 +8058,7 @@ index 787cff5a..b453094d 100644
  }
  
  /// For the table at `table`, the entries among the shader's half places
-@@ -6980,7 +8316,12 @@ fn entry_kind(entry: u32) -> ResourceType {
+@@ -6980,7 +8370,12 @@ fn entry_kind(entry: u32) -> ResourceType {
  /// heap view does not show on 16 bytes (or with no heap view): that entry
  /// is a view like any other.
  fn bytes_word(list: &HostList, host: &crate::descriptor::host::HostHeap, handle: u64) -> Option<u32> {
@@ -8014,7 +8072,7 @@ index 787cff5a..b453094d 100644
      let (at, len) = crate::descriptor::stage::carried_bytes(&r)?;
      let units = host.heap_view(at, len)?;
      let copy = crate::heapfeed::copy_holding(at, u64::from(len))?;
-@@ -7452,7 +8793,7 @@ mod tests {
+@@ -7452,7 +8847,7 @@ mod tests {
  
      #[test]
      fn forgetting_a_heap_drops_only_that_heaps_picks() {
@@ -8023,7 +8081,7 @@ index 787cff5a..b453094d 100644
          {
              let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
              let picks = guard.get_or_insert_with(Default::default);
-@@ -7460,13 +8801,70 @@ mod tests {
+@@ -7460,13 +8855,70 @@ mod tests {
              picks.insert(kept, Picks::default());
          }
  
@@ -9078,7 +9136,7 @@ index b29efb8b..a5a14442 100644
      let mut free = BTreeMap::new();
      if HEAP > len {
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index bee38bd0..f30eabfa 100644
+index bee38bd0..08f8ed5e 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -297,6 +297,34 @@ struct GenSpans {
@@ -9158,7 +9216,7 @@ index bee38bd0..f30eabfa 100644
      #[test]
      fn copy_runs_matches_reference_fuzz() {
          let mut seed: u64 = 0x1234_5678_9ABC_DEF0;
-@@ -588,6 +644,84 @@ mod copy_runs_tests {
+@@ -588,6 +644,108 @@ mod copy_runs_tests {
      }
  }
  
@@ -9224,6 +9282,30 @@ index bee38bd0..f30eabfa 100644
 +        .as_ref()
 +}
 +
++/// port-gellhorn: the bytes waiting to go up by the copy queue (buffer
++/// objects', taken buffers', the fed heap's, pieces') are sent every
++/// millisecond under the submission lock, as the next submission would send
++/// them ([`Host::small_and_heap_send`], numbered as it will be), instead of
++/// with it. That submission still goes behind them ([`Host::behind_copies`]),
++/// but they have run by then: the card no longer stands idle behind a copy
++/// sent with the lists it holds up (2.6 ms a frame at the RX 7600's profile).
++/// A write the title made is on the card sooner, as on the console, where the
++/// card sees it at once. The stepper's arm 5 leaves them to the submission.
++fn copies_ahead() {
++    loop {
++        std::thread::sleep(std::time::Duration::from_millis(1));
++        if gellhorn_pc::trace::arm() == 5
++            || !crate::perf_flags::opt_copy_batch()
++            || !(crate::shadow::owned_sends_waiting() || crate::heapfeed::queued())
++        {
++            continue;
++        }
++        let Some(host) = host() else { continue };
++        let _submitting = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
++        host.small_and_heap_send(STARTED.load(Ordering::Acquire) + 1);
++    }
++}
++
 +/// Synchronously drains any in-flight `larp-copy` batches before the submit
 +/// thread touches `copy_queue` directly (e.g., after a live toggle of
 +/// `LARP_OPT_ASYNC_COPY` or `LARP_OPT_COPY_BATCH`). Fast-paths to a single
@@ -9243,7 +9325,7 @@ index bee38bd0..f30eabfa 100644
  /// The report's line of the copy queue, per frame: copies and
  /// megabytes by [`CopyClass`], lists and fence signals, and the host
  /// submissions put behind it ([`Host::behind_copies`]) with those it had
-@@ -705,6 +839,20 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
+@@ -705,6 +863,20 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
      ok.then_some(m.ullAvailPhys)
  }
  
@@ -9264,7 +9346,7 @@ index bee38bd0..f30eabfa 100644
  /// Effective idle timeout (in milliseconds) for system-RAM caches (loose
  /// shadows), scaled down
  /// when free physical RAM is low. Never returns less than 2,000 ms.
-@@ -725,27 +873,45 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+@@ -725,27 +897,45 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
      }
  }
  
@@ -9320,7 +9402,7 @@ index bee38bd0..f30eabfa 100644
  /// physical RAM: always when the floor is off or RAM could not be asked
  /// (an unanswerable host counts as room, as in Kelvaroq's gate).
  fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
-@@ -765,16 +931,54 @@ mod host_ram_floor_tests {
+@@ -765,16 +955,54 @@ mod host_ram_floor_tests {
      use super::*;
  
      #[test]
@@ -9381,7 +9463,7 @@ index bee38bd0..f30eabfa 100644
          assert!(!host_ram_ok_for(Some(147 << 20), 768));
          assert!(host_ram_ok_for(Some(768 << 20), 768));
          assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
-@@ -1134,8 +1338,8 @@ pub(crate) fn retire<T: 'static>(object: T) {
+@@ -1134,8 +1362,8 @@ pub(crate) fn retire<T: 'static>(object: T) {
  }
  
  /// Bounded background reaper for release-only GPU objects (upload buffers,
@@ -9392,7 +9474,7 @@ index bee38bd0..f30eabfa 100644
  type ReleaseEntry = (u64, usize, Box<dyn std::any::Any + Send>);
  static RETIRED_RELEASE: Mutex<Vec<ReleaseEntry>> = Mutex::new(Vec::new());
  /// Approximate upload bytes currently queued in `larp-reaper`; batches that
-@@ -1145,37 +1349,64 @@ const REAPER_BYTE_BUDGET: usize = 64 * 1024 * 1024;
+@@ -1145,37 +1373,64 @@ const REAPER_BYTE_BUDGET: usize = 64 * 1024 * 1024;
  
  pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
      let started = STARTED.load(Ordering::Acquire);
@@ -9477,7 +9559,7 @@ index bee38bd0..f30eabfa 100644
                      }
                  }
              })
-@@ -1185,6 +1416,31 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
+@@ -1185,6 +1440,31 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
      .as_ref()
  }
  
@@ -9509,7 +9591,7 @@ index bee38bd0..f30eabfa 100644
  /// Drops what waited for submissions up to `finished`.
  /// `RETIRED` (which may hold completion actions like `rt::Remake`) is always
  /// dropped synchronously before returning; `RETIRED_RELEASE` (release-only COM
-@@ -1228,14 +1484,14 @@ fn bury(finished: u64) {
+@@ -1228,14 +1508,14 @@ fn bury(finished: u64) {
          let prev = REAPER_BYTES.fetch_add(batch_bytes, Ordering::Relaxed);
          if prev.saturating_add(batch_bytes) <= REAPER_BYTE_BUDGET {
              if let Err(
@@ -9530,7 +9612,7 @@ index bee38bd0..f30eabfa 100644
              }
              return;
          }
-@@ -1247,28 +1503,11 @@ fn bury(finished: u64) {
+@@ -1247,28 +1527,11 @@ fn bury(finished: u64) {
  /// Immediately offloads an already-settled release-only object to `larp-reaper`
  /// when `LARP_OPT_RELEASE_HELD` is active and within budget; else drops inline.
  pub(crate) fn reap_now<T: Send + 'static>(bytes: usize, object: T) {
@@ -9563,7 +9645,7 @@ index bee38bd0..f30eabfa 100644
  }
  
  /// Objects [`retire`] dropped at once (no submission was running) and
-@@ -1879,11 +2118,84 @@ pub fn on_frame_thread(start: fn()) {
+@@ -1879,11 +2142,84 @@ pub fn on_frame_thread(start: fn()) {
  /// threads (pipeline compiles, writers, watchers, the window) do not call
  /// it.
  pub(crate) fn frame_thread() {
@@ -9648,7 +9730,7 @@ index bee38bd0..f30eabfa 100644
  /// Ends the run on a host GPU failure: what failed, the removal reason and
  /// the debug layer's first error, if any (`LARP_D3D12_DEBUG=1` names
  /// the command, on a D3D12 that has the layer).
-@@ -3179,6 +3491,14 @@ impl Drop for Scratch {
+@@ -3179,6 +3515,14 @@ impl Drop for Scratch {
      }
  }
  
@@ -9663,7 +9745,7 @@ index bee38bd0..f30eabfa 100644
  const SCRATCH_CHUNK: u64 = 4 << 20;
  /// A list's first chunk: most
  /// lists put a few constants or a rectangle's corners there, and every
-@@ -3831,6 +4151,12 @@ struct Deferred {
+@@ -3831,6 +4175,12 @@ struct Deferred {
      /// Host copies whose card buffer is the layer's that the list's commands
      /// read or write, each once, by pointer ([`HostList::hold_copy`]).
      copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
@@ -9676,7 +9758,7 @@ index bee38bd0..f30eabfa 100644
      /// What else the list's commands need alive until it has run: a DLSS
      /// feature it evaluated (`crate::dlss`).
      held: Vec<Box<dyn std::any::Any + Send>>,
-@@ -3909,6 +4235,7 @@ impl Deferred {
+@@ -3909,6 +4259,7 @@ impl Deferred {
              kept,
              kept_ids,
              copies_held,
@@ -9684,7 +9766,7 @@ index bee38bd0..f30eabfa 100644
              held,
              refreshed,
              textures,
-@@ -3931,11 +4258,49 @@ impl Deferred {
+@@ -3931,11 +4282,49 @@ impl Deferred {
          ALIVE[6].fetch_sub(uploads.len() as u64, Ordering::Relaxed);
          ALIVE[7].fetch_sub(*upload_bytes, Ordering::Relaxed);
          copies.reuse();
@@ -9736,7 +9818,7 @@ index bee38bd0..f30eabfa 100644
          held.reuse();
          refreshed.reuse();
          textures.reuse();
-@@ -5264,6 +5629,136 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
+@@ -5264,6 +5653,136 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
      }
  }
  
@@ -9873,7 +9955,7 @@ index bee38bd0..f30eabfa 100644
  /// Before a submission sent ahead is checked against the flights: which of
  /// its steps the card can do in queue order instead ([`copy_late`],
  /// [`refresh_late`]); and, with [`fill_late`], counts its fills that meet
-@@ -5919,6 +6414,10 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
+@@ -5919,6 +6438,10 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
  /// width), they are settled and memory is asked again. If it is met: per
  /// host queue (`crate::queues`) the fence value it waits behind (0: none).
  pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
@@ -9884,7 +9966,7 @@ index bee38bd0..f30eabfa 100644
      let (address, bytes) = wait.place();
      {
          let line = line();
-@@ -5961,7 +6460,7 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
+@@ -5961,7 +6484,7 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
                  _ => unsure = true,
              }
          }
@@ -9893,7 +9975,7 @@ index bee38bd0..f30eabfa 100644
              return None;
          }
      }
-@@ -6012,7 +6511,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
+@@ -6012,7 +6535,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
  /// the air ([`LATE_MOST`]) leaves landed lists out. It never ends; the
  /// process ends it.
  fn lander() {
@@ -9904,7 +9986,18 @@ index bee38bd0..f30eabfa 100644
      loop {
          let landed = {
              let mut line = line();
-@@ -7010,71 +7511,106 @@ impl Host {
+@@ -6994,6 +7519,10 @@ impl Host {
+     /// `copy_send_refs` submission with zero per-copy COM clones and batched retirement.
+     fn small_and_heap_send(&self, number: u64) {
+         let _zone = larp_tracy::zone!("small_and_heap_send");
++        static AHEAD: std::sync::Once = std::sync::Once::new();
++        AHEAD.call_once(|| {
++            let _ = std::thread::Builder::new().name("larp: copies ahead".into()).spawn(copies_ahead);
++        });
+         let pieces = crate::pieces::take();
+         let owned_all = if crate::shadow::owned_sends_waiting() {
+             crate::shadow::owned_sends(number)
+@@ -7010,71 +7539,106 @@ impl Host {
          };
          let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
          if total > 0 {
@@ -10070,7 +10163,18 @@ index bee38bd0..f30eabfa 100644
              }
          }
          if owned.is_empty() {
-@@ -7265,13 +7801,116 @@ impl Host {
+@@ -7124,7 +7688,9 @@ impl Host {
+             held.push(send.copy);
+         }
+         if !retired_up.is_empty() {
+-            retire_release(retired_bytes, retired_up);
++            // port-gellhorn: `number`, not the submissions started: sent
++            // ahead ([`copies_ahead`]), the list runs behind the last of them.
++            retire_release_at(number, retired_bytes, retired_up);
+         }
+         keep_small(number, (lease, list), held);
+     }
+@@ -7265,13 +7831,116 @@ impl Host {
          self.copy_send_refs(number, &refs);
      }
  
@@ -10188,7 +10292,7 @@ index bee38bd0..f30eabfa 100644
          if runs.is_empty() {
              return;
          }
-@@ -7319,9 +7958,79 @@ impl Host {
+@@ -7319,9 +7988,79 @@ impl Host {
                  }
              }
          };
@@ -10269,7 +10373,7 @@ index bee38bd0..f30eabfa 100644
                  fail(format_args!("no list for the copy queue"));
              };
              if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
-@@ -7342,14 +8051,20 @@ impl Host {
+@@ -7342,14 +8081,20 @@ impl Host {
                  // enhanced barrier orders overlapping runs on a COPY queue.
                  let sent = unsafe {
                      crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -10296,7 +10400,7 @@ index bee38bd0..f30eabfa 100644
                          Ok(())
                      })
                  };
-@@ -7363,14 +8078,19 @@ impl Host {
+@@ -7363,14 +8108,19 @@ impl Host {
                      }
                  }
                  COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -10318,7 +10422,7 @@ index bee38bd0..f30eabfa 100644
                  fail(format_args!("no list for the copy queue"));
              };
              let mut local = [0u64; 2 * COPY_CLASSES];
-@@ -7378,9 +8098,15 @@ impl Host {
+@@ -7378,9 +8128,15 @@ impl Host {
              // caller keeps them until this one has).
              let sent = unsafe {
                  crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -10337,7 +10441,7 @@ index bee38bd0..f30eabfa 100644
                      Ok(())
                  })
              };
-@@ -7394,7 +8120,9 @@ impl Host {
+@@ -7394,7 +8150,9 @@ impl Host {
                  }
              }
              COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -10348,7 +10452,7 @@ index bee38bd0..f30eabfa 100644
          }
      }
  
-@@ -7408,13 +8136,13 @@ impl Host {
+@@ -7408,13 +8166,13 @@ impl Host {
      /// under the lock of [`Host::copy_waited`], so that whatever any thread
      /// sends to the queue after it returns is behind the copies.
      fn behind_copies(&self, queue: usize) {
@@ -10366,7 +10470,7 @@ index bee38bd0..f30eabfa 100644
              COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
          }
          let value = self.copy_sent.load(Ordering::Acquire);
-@@ -7428,8 +8156,8 @@ impl Host {
+@@ -7428,8 +8186,8 @@ impl Host {
          if unsafe { self.copy_fence.GetCompletedValue() } >= value {
              return;
          }
@@ -10377,7 +10481,7 @@ index bee38bd0..f30eabfa 100644
          if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
              fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
          }
-@@ -7687,7 +8415,7 @@ impl Host {
+@@ -7687,7 +8445,7 @@ impl Host {
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                                  };
                                  let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -10386,7 +10490,7 @@ index bee38bd0..f30eabfa 100644
                                      Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                                  };
-@@ -7815,7 +8543,7 @@ impl Host {
+@@ -7815,7 +8573,7 @@ impl Host {
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                          };
                          let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -10395,7 +10499,7 @@ index bee38bd0..f30eabfa 100644
                              Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                          };
-@@ -9317,13 +10045,15 @@ impl Host {
+@@ -9317,13 +10075,15 @@ impl Host {
      /// Tile mappings of reserved buffers (`crate::sparse`) go to the
      /// graphics queue ahead of the submission's lists: `send` puts them on
      /// the queue it is given. With `unmaps` (mappings taken out) the queue
@@ -10416,7 +10520,7 @@ index bee38bd0..f30eabfa 100644
              self.graphics_send(crate::queues::SEND_TILES, |_| false);
          } else {
              self.sends_made.store(true, Ordering::Relaxed);
-@@ -9355,6 +10085,19 @@ impl Host {
+@@ -9355,6 +10115,19 @@ impl Host {
      /// queue's wait for the copy queue ([`Host::behind_copies`]) is for a
      /// signal the copy queue got before or gets behind this.
      fn copies_behind_tiles(&self) {
@@ -10436,7 +10540,7 @@ index bee38bd0..f30eabfa 100644
          let value = self.tiles_sent.load(Ordering::Relaxed);
          if value <= self.tiles_waited.load(Ordering::Relaxed) {
              return;
-@@ -9706,6 +10449,10 @@ impl Host {
+@@ -9706,6 +10479,10 @@ impl Host {
          crate::submitzones::to(crate::submitzones::Place::Plan);
          let was_working = working(true);
          submitting(1, runs.len());
@@ -10447,7 +10551,7 @@ index bee38bd0..f30eabfa 100644
          // Flights in the air ([`late`]): a submission that is waited for
          // settles them first, one sent ahead only if preparing it reads
          // what they write.
-@@ -9996,9 +10743,12 @@ impl Host {
+@@ -9996,9 +10773,12 @@ impl Host {
              self.settle(&mut submitted, WHY_MOST);
              settled += settling.elapsed();
          }
@@ -10461,7 +10565,7 @@ index bee38bd0..f30eabfa 100644
              crate::submitzones::to(crate::submitzones::Place::PiecesSend);
              self.pieces_send(this_submission);
          }
-@@ -10042,7 +10792,7 @@ impl Host {
+@@ -10042,7 +10822,7 @@ impl Host {
          // Taken buffers' and buffer objects' bytes
          // (`crate::shadow::owned_sends`): up ahead of everything.
          crate::submitzones::to(crate::submitzones::Place::SmallSend);
@@ -10470,7 +10574,7 @@ index bee38bd0..f30eabfa 100644
              self.small_and_heap_send(this_submission);
          } else {
              if crate::shadow::owned_sends_waiting() {
-@@ -11504,6 +12254,169 @@ impl HostList {
+@@ -11504,6 +12284,169 @@ impl HostList {
          }
      }
  
@@ -10640,7 +10744,7 @@ index bee38bd0..f30eabfa 100644
      /// Brings exactly `[address, address + len)` of a buffer's host copy up
      /// to date when the list is submitted, copied whole (`Step::Exact`),
      /// once per range until a title copy intervenes; keeps the copy alive
-@@ -11647,7 +12560,7 @@ impl HostList {
+@@ -11647,7 +12590,7 @@ impl HostList {
      /// `len` bytes of upload memory (256-byte aligned) until the list is
      /// reset: the host GPU address and the CPU pointer.
      pub(crate) fn scratch(&self, len: u64) -> Option<(u64, *mut u8)> {
@@ -10649,7 +10753,7 @@ index bee38bd0..f30eabfa 100644
      }
  
      /// As [`Self::scratch`], for a view of the bytes: the buffer they are
-@@ -11663,15 +12576,51 @@ impl HostList {
+@@ -11663,15 +12606,51 @@ impl HostList {
      /// takes a count of its own (`InterfaceRef::to_owned`).
      #[allow(clippy::type_complexity)]
      pub(crate) fn scratch_view(&self, len: u64) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
@@ -10704,7 +10808,7 @@ index bee38bd0..f30eabfa 100644
          // SAFETY: a buffer the list holds until its reset or release, which
          // a recording call that borrows the list does not see happen
          // ([`Self::scratch_view`]).
-@@ -11680,36 +12629,51 @@ impl HostList {
+@@ -11680,36 +12659,51 @@ impl HostList {
          };
          let host = host()?;
          let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -10779,7 +10883,7 @@ index bee38bd0..f30eabfa 100644
      }
  
      /// The bytes of scratch chunks the list holds now (after a reset:
-@@ -11977,6 +12941,14 @@ impl HostList {
+@@ -11977,6 +12971,14 @@ impl HostList {
          first
      }
  
@@ -10794,7 +10898,7 @@ index bee38bd0..f30eabfa 100644
      /// Diagnostics (the repeat check): whether the list holds `shadow`.
      #[cfg(feature = "diagnostics")]
      pub(crate) fn holds_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
-@@ -12000,6 +12972,22 @@ impl HostList {
+@@ -12000,6 +13002,22 @@ impl HostList {
          self.deferred().kept_ids.contains(&(object.as_raw() as usize))
      }
  
@@ -10817,7 +10921,7 @@ index bee38bd0..f30eabfa 100644
      /// Whether this is the list's first sight of `id` since its reset: the
      /// address of a thing alive that the list then holds as one
      /// ([`HostList::hold`]), among the objects' own ([`HostList::keep`]).
-@@ -13000,6 +13988,7 @@ impl Host {
+@@ -13000,6 +14018,7 @@ impl Host {
          match made {
              Ok(()) => buffer.inspect(|b| {
                  crate::hostmem::committed(pool, &heap, b);
@@ -10825,7 +10929,7 @@ index bee38bd0..f30eabfa 100644
                  note_buffer("read-back", b, size);
              }),
              Err(e) => {
-@@ -13072,6 +14061,7 @@ impl Host {
+@@ -13072,6 +14091,7 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &heap, b);
@@ -10833,7 +10937,7 @@ index bee38bd0..f30eabfa 100644
                      note_buffer("upload", b, size);
                  })?,
                  data.cast(),
-@@ -13273,7 +14263,9 @@ impl Meter {
+@@ -13273,7 +14293,9 @@ impl Meter {
      /// the frames reach the screen, which the frame line's average does
      /// not say. The title moves its world by the time its frame before took,
      /// so what shows as uneven motion is the change from
@@ -10844,7 +10948,7 @@ index bee38bd0..f30eabfa 100644
      fn intervals_line(&mut self) {
          let mut times = std::mem::take(&mut self.intervals);
          if times.len() >= 2 {
-@@ -13283,9 +14275,12 @@ impl Meter {
+@@ -13283,9 +14305,12 @@ impl Meter {
              let at = |sorted: &[u32], share: f64| {
                  f64::from(sorted[((sorted.len() - 1) as f64 * share).round() as usize]) / 1e3
              };
@@ -10858,7 +10962,7 @@ index bee38bd0..f30eabfa 100644
                  times.len(),
                  at(&times, 0.0),
                  at(&times, 0.5),
-@@ -13295,6 +14290,8 @@ impl Meter {
+@@ -13295,6 +14320,8 @@ impl Meter {
                  at(&steps, 0.5),
                  at(&steps, 0.95),
                  at(&steps, 1.0),
@@ -10867,7 +10971,7 @@ index bee38bd0..f30eabfa 100644
              );
          }
          times.clear();
-@@ -13472,6 +14469,14 @@ impl Meter {
+@@ -13472,6 +14499,14 @@ impl Meter {
              crate::draw::HEAP_BUFFER_MICROS.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
          let [picked_views, picked_copies] =
              [0, 1].map(|i| crate::draw::HEAP_PASS_VIEWS[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -10882,7 +10986,7 @@ index bee38bd0..f30eabfa 100644
          // Copies between depth textures and their colour twins, each way.
          let [twin_to_depth, twin_to_colour] =
              [2, 3].map(|i| crate::resource::TWINS[i].swap(0, Ordering::Relaxed) as f64 / frames);
-@@ -13578,7 +14583,7 @@ impl Meter {
+@@ -13578,7 +14613,7 @@ impl Meter {
              }
              tracing::debug!(
                  "heap buffer views picked by index per frame: {picked:.1} passes, {picked_ms:.1} ms, {picked_views:.0} \
@@ -10891,7 +10995,7 @@ index bee38bd0..f30eabfa 100644
                   placed, {objects} of objects; buffer views left null as the host would refuse them, so far: {refused}",
                  placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                  objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed),
-@@ -13629,16 +14634,9 @@ impl Meter {
+@@ -13629,16 +14664,9 @@ impl Meter {
                  }
              }
          }
@@ -10911,7 +11015,7 @@ index bee38bd0..f30eabfa 100644
          let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
          text.push(0);
          // Setting the text waits for the window's thread (a title thread,
-@@ -14827,6 +15825,7 @@ impl Host {
+@@ -14827,6 +15855,7 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &heap, b);
@@ -10919,7 +11023,7 @@ index bee38bd0..f30eabfa 100644
                      note_buffer("shared", b, size);
                  })?,
                  data.cast(),
-@@ -14967,6 +15966,11 @@ impl Host {
+@@ -14967,6 +15996,11 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &reported_heap, b);
@@ -10931,7 +11035,7 @@ index bee38bd0..f30eabfa 100644
                      note_buffer("mapped in the card's memory", b, size);
                  })?,
                  data.cast(),
-@@ -15019,6 +16023,7 @@ impl Host {
+@@ -15019,6 +16053,7 @@ impl Host {
          match made {
              Ok(()) => buffer.inspect(|b| {
                  crate::hostmem::committed(pool, &heap, b);
@@ -10939,7 +11043,7 @@ index bee38bd0..f30eabfa 100644
                  note_buffer("unordered access", b, size);
              }),
              Err(e) => {
-@@ -15071,6 +16076,7 @@ impl Host {
+@@ -15071,6 +16106,7 @@ impl Host {
                  ).map(|()| {
                      if let Some(buffer) = &buffer {
                          crate::hostmem::committed(Pool::Copies, &heap, buffer);
@@ -10947,7 +11051,7 @@ index bee38bd0..f30eabfa 100644
                          note_buffer("unordered access", buffer, size);
                      }
                  })
-@@ -15118,6 +16124,7 @@ impl Host {
+@@ -15118,6 +16154,7 @@ impl Host {
              }
          };
          crate::hostmem::heap(pool, &heap);
@@ -18898,22 +19002,22 @@ index 00000000..bf712081
 +$lock.ReleaseMutex()
 diff --git a/gellhorn/run-mem.ps1 b/gellhorn/run-mem.ps1
 new file mode 100644
-index 00000000..70abb0cf
+index 00000000..5842841d
 --- /dev/null
 +++ b/gellhorn/run-mem.ps1
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +param(
 +    [hashtable]$More = @{},     # LARP_* variables for this run (passed to run-larp.ps1)
 +    [int]$StreamBudget = 2500,
++    [int]$InWorld = 240,
 +    [int]$Every = 3             # seconds between samples
 +)
-+# port-gellhorn mem16: one City1 boot through C:\vt-pr\tools\run-larp.ps1 (it holds the run lock itself) with
-+# the build in C:\vt-pr\larp-mem-target, and a sampling log beside larp's log (<log>.mem.csv): the larp
++# port-gellhorn mem16: one City1 boot of the gellhorn-pc build through run-pc.ps1 (run-larp.ps1 holds the run
++# lock itself), and a sampling log beside larp's log (<log>.mem.csv): the larp
 +# process's private bytes and working set, the PC's commit, free memory and hard paging, the card's memory
 +# as the system counts it for the process. Then the peaks before and after the world's first frame.
 +$pairs = ($More.GetEnumerator() | ForEach-Object { "$($_.Key)='$($_.Value)'" }) -join '; '
-+$call = "& 'C:\vt-pr\tools\run-larp.ps1' -Target 'C:\vt-pr\larp-mem-target' -Source 'C:\vt-pr\larp-mem' " +
-+    "-StreamBudget $StreamBudget -More @{ $pairs }"
++$call = "& 'C:\vt-pr\larp-pc\gellhorn\run-pc.ps1' -Trace '' -InWorld $InWorld -StreamBudget $StreamBudget -More @{ $pairs }"
 +$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 +$runOut = "C:\vt-pr\larp-run\logs\run-mem-$stamp.out"
 +$runner = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $call `
@@ -18957,24 +19061,26 @@ index 00000000..70abb0cf
 +foreach ($phase in @(@{ n = 'menu and loading'; w = '0' }, @{ n = 'world'; w = '1' })) {
 +    $r = @($rows | Where-Object world -eq $phase.w | Where-Object { [int]$_.private_mb -gt 0 })
 +    if (-not $r) { continue }
-+    $max = { param($k) ($r | Measure-Object { [int]$_.$k } -Maximum).Maximum }
-+    $avg = { param($k) [int]($r | Measure-Object { [int]$_.$k } -Average).Average }
++    # Windows PowerShell's Measure-Object takes no script block: the column's numbers first.
++    $max = { param($k) ($r | ForEach-Object { [int]$_.$k } | Measure-Object -Maximum).Maximum }
++    $avg = { param($k) [int]($r | ForEach-Object { [int]$_.$k } | Measure-Object -Average).Average }
 +    '{0} ({1} samples): private at most {2} MB, working set at most {3} MB ({4} MB private), PC commit at most {5} of {6} MB, free memory at least {7} MB; pages read from disk {8}/s on average, at most {9}/s; written {10}/s on average; the card {11} MB at most, the PC''s shared with it {12} MB at most' -f `
 +        $phase.n, $r.Count, (& $max private_mb), (& $max ws_mb), (& $max ws_private_mb), (& $max commit_mb), $r[0].commit_limit_mb,
-+        ($r | Measure-Object { [int]$_.avail_mb } -Minimum).Minimum, (& $avg pages_in_s), (& $max pages_in_s), (& $avg pages_out_s),
++        ($r | ForEach-Object { [int]$_.avail_mb } | Measure-Object -Minimum).Minimum, (& $avg pages_in_s), (& $max pages_in_s), (& $avg pages_out_s),
 +        (& $max card_mb), (& $max shared_mb)
 +}
 diff --git a/gellhorn/run-pc.ps1 b/gellhorn/run-pc.ps1
 new file mode 100644
-index 00000000..75c27b8a
+index 00000000..7114d761
 --- /dev/null
 +++ b/gellhorn/run-pc.ps1
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,37 @@
 +param(
 +    [string]$Save = 'City1',     # a save copy in C:\vt-pr\updata\7952987A\save-profiles
 +    [int]$InWorld = 150,         # seconds from the world's first frame line to the end
 +    [string]$Trace = '100,30',   # GELLHORN_TRACE: start seconds after larp starts, seconds traced ('' for none)
 +    [string]$Step = '',          # GELLHORN_STEP: seconds an arm runs[,arms] ('' for none)
++    [int]$StreamBudget = 2500,   # --stream-budget, MB (the release preset's)
 +    [hashtable]$More = @{}       # more variables, set last
 +)
 +# port-gellhorn: one boot of the gellhorn-pc build (C:\vt-pr\larp-pc-target) through C:\vt-pr\tools\run-larp.ps1,
@@ -18995,11 +19101,17 @@ index 00000000..75c27b8a
 +if ($Trace) { $vars.GELLHORN_TRACE = $Trace }
 +if (-not $Step) { $vars.Remove('GELLHORN_STEP') }
 +foreach ($k in $More.Keys) { $vars[$k] = $More[$k] }
-+& C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-pc-target' -Source 'C:\vt-pr\larp-050' -Save $Save -InWorld $InWorld -More $vars
++& C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-pc-target' -Source 'C:\vt-pr\larp-050' -Save $Save -InWorld $InWorld -StreamBudget $StreamBudget -More $vars
 +"GELLHORN $out"
-+$map = 'C:\vt-pr\larp-pc-target\release\gellhorn-map.exe'
 +$log = (Get-ChildItem 'C:\vt-pr\larp-run\logs\larp-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
-+if ($Trace -and (Test-Path $map) -and (Test-Path "$out.trace.bin")) { & $map $out --log $log }
++# The map names larp's functions from the larp.exe and larp.pdb beside it: a copy of the build that ran, kept with
++# the boot, reads it right after later builds too ("$out.bin\gellhorn-map.exe").
++$bin = "$out.bin"
++if ($Trace -and (Test-Path "$out.trace.bin")) {
++    New-Item -ItemType Directory -Force $bin | Out-Null
++    foreach ($f in 'gellhorn-map.exe', 'larp.exe', 'larp.pdb') { Copy-Item "C:\vt-pr\larp-pc-target\release\$f" $bin }
++    & "$bin\gellhorn-map.exe" $out --log $log
++}
 diff --git a/gellhorn/score-larp.ps1 b/gellhorn/score-larp.ps1
 new file mode 100644
 index 00000000..a29e6084

@@ -2892,3 +2892,116 @@ seconds an arm hid it: at the heavier detail the job workers need more than five
 then they hold the frame. The split moves the wait from one side to the other; it does not shorten the work. Set
 aside: the default is removed (the stepper's list form and the map's reader stay). What is left is less work on the
 path itself.
+
+### The streamed memory's refusals at the game's own detail (prediction)
+
+The owner reports players' 16 GB of RAM running out. The process's commit in the game's own detail is about 16.6 GB
+(the memory lines, larp-20261209-022343). The title's streamed pool is held at 2,500 MB (`--stream-budget`, from
+3,977), and at the own detail the title asks past it 35 to 47 million times a minute (about 650,000 refusals a
+second, some 120 GB a second asked); on the RX 7600's profile 10,000 a minute. A traced boot of the own detail, no
+stepper: which threads ask, how much processor time the asking takes, and whether it lies on the path. If it is a
+core's worth or more, or on the path, the asking is the next cut (and a lower budget for RAM becomes affordable).
+
+Result (gpc-20261209-023645, own detail, 42.1 ms): the refusals cost nothing that matters. `pager::alloc_map` is on
+the stack in 750 of 2.2 million samples (0.03 %), a third of them in `NtAllocateVirtualMemory` (a hand-out's
+commit), not in the refusals. Not a cut.
+
+### Where the 16.6 GB go (the game's own detail, 240 s in the world)
+
+`LARP_MEMORY_REPORT=1` and the PC's counters every 3 s (`gellhorn\run-mem.ps1`, larp-20261209-030716; its summary
+now works on Windows PowerShell). In the world: private 16.8 GB at most, working set 9.2 GB (8.2 GB private), free
+memory 2.0 GB at least, the PC's commit 27.0 GB (9.7 GB before larp started), pages read from disk 661 a second on
+average and 10,441 at most.
+
+| Kind | Committed | In memory |
+|---|---|---|
+| Write-combined: the card's allocations as the process sees them | 7,450 MB | 1,376 MB |
+| The title's heaps (console addresses; the streamed pool's arena among them) | 4,412 MB | 2,888 MB |
+| Process heap segments | 3,235 MB | 3,173 MB |
+| Other private allocations of 1 MB and more | 1,388 MB | 1,039 MB |
+| Files and other mappings at host addresses (the shader cache and pipeline files) | 5,902 MB | 610 MB |
+| Views of the title's pages | 282 MB | 280 MB |
+| Programs and libraries | 541 MB | 221 MB |
+
+- The write-combined 7.45 GB are the card's memory, not the PC's: 16 heaps of 128 MB (the layer's placed buffers),
+  23 of 64 MB (the streamed textures' heaps), 68 of 32 MB, the 536 MB alias pool. The card's own memory in use is
+  6,771 MB and the PC's shared with the card 998 MB: together the write-combined sum. Windows charges them to the
+  commit (their backing if evicted), so they explain why the commit is twice the working set, but they take no RAM
+  while on the card. Cutting them means cutting the card's use, which already sits at its budget.
+- The RAM the process holds is the working set's 8.2 GB private: the title's own heaps 2.9 GB (its memory, not
+  ours to shrink), the process heap 3.2 GB, the rest 2 GB.
+- The biggest single part of the process heap the layer can name is the translator's: 19,067 translations kept,
+  854 MB, and 19,120 shader containers, 188 MB, all held after their pipelines were made (6,252 pipelines kept).
+  About 1 GB of RAM that the driver no longer needs once a pipeline exists. It lives in `shader_cache.rs`, which is
+  touched only in phase 4's one batch: written down for that batch (drop a translation once every pipeline made
+  from it exists; read it back from the cache file if a new pipeline needs it).
+
+Decision: no RAM cut now. On this PC 2 GB stay free and the paging is reads of mapped files at 2.6 MB a second on
+average; the owner's dead-end list already holds "RAM paging (2 GB free)" for the frame. The 1 GB of translations
+goes into phase 4's batch; the frame work goes on with the bind.
+
+### The heap buffer views pass off the path (prediction)
+
+`gellhorn-map --who` now says how much of a function's time lies on the path. At the own detail (gpc-20261209-023645)
+the bind's direct lock is `draw::HEAP_PICKS`: the recording threads wait on it 18.2 ms a frame in all (5.2 waits),
+and `draw::heap_pass`, the pass that runs under it once a frame per view heap at the first draw that needs it, is
+5.2 % of the path (about 2.2 ms a frame; 894 of its 1,572 samples on the path). The pass is incremental: it looks
+again only at the slots named since the last pass (written, released, or whose copies changed). So a thread of the
+layer's own that runs it every millisecond keeps the picks current, and the pass at the first draw of a frame only
+has the last millisecond's slots left: the same result, published at the same moment, with the work done off the
+recording threads.
+
+Prediction, profile at 1440p High with ray tracing, cap 60, one stepper boot with arms 0 (the background passes) and
+4 (as before): arm 0's middle frame 1 to 2 ms shorter than arm 4's. 0.8 ms or more: on by default and released;
+less: set aside.
+
+Result (gpc-20261209-033456, profile, cap 60, arms 0 and 4 by turns of 30 s): arm 0 34.79 ms in the middle (90th
+40.06), arm 4 34.75 (38.46): the frame is the same. The pass's own counters moved as foreseen: the recording threads'
+waits on `HEAP_PICKS` fell from 18.2 ms a frame in all to 0.01 ms on the path (0.8 waits), and `heap_pass` from
+5.2 % of the path to 1.5 % (both arms together). The frame did not follow because the card holds it now: busy 98 %
+by the layer's count, 25.6 ms of its own work, 5.3 ms between lists, of which 2.6 ms behind a wait for the copy
+queue. The pass stays on by the owner's rule for small gains (it lowers the threads' time, the frame is equal) and
+is measured again, by arm 4, in the next boot, once the card's gaps are cut.
+
+### The copy queue's bytes sent ahead of the submission (prediction)
+
+At the profile the copy queue carries about 44 MB a frame in 8.4 batches: buffer objects 23 to 25 MB (73 copies),
+the fed heap 15.7 MB (117), taken buffers 4.4 MB (8). Each batch is sent with the submission it goes ahead of, and
+that submission waits for it on the card: 2.6 ms a frame stood sent and not begun behind the copy queue, 1.7 ms of
+it in about one stretch a frame of 1.9 ms where the card had nothing else to do. The bytes are taken at the title's
+events (a write lock's close, the heap's announcements), mostly well before the submission. A thread of the layer's
+own now sends whatever waits every millisecond, under the submission lock and numbered as the next submission, so
+that the copy has run when the submission comes; that submission still goes behind it. The title sees no change: on
+the console the card sees a CPU write at once, so it already keeps work still to run from depending on old bytes.
+
+Prediction, profile, cap 60, one stepper boot with arms 0 (both threads), 4 (no heap passes ahead) and 5 (copies
+with the submission, as before): the wait behind the copy queue falls under 1 ms a frame, and arm 0's middle frame
+is 1 to 2.5 ms shorter than arm 5's. 0.8 ms or more: on by default and released as 0.8.3; less: set aside. Arm 4
+against arm 0 says whether the heap passes ahead now show in the frame.
+
+Result (gpc-20261209-035043, profile, cap 60, three arms by turns of 30 s, 1,665 to 1,999 frames each):
+
+| Arm | Middle | 90th | Frames a second |
+|---|---|---|---|
+| 0: both threads | 34.48 ms | 37.65 | 28.6 |
+| 4: no heap passes ahead | 34.78 | 38.07 | 28.4 |
+| 5: copies with the submission | 34.68 | 43.44 | 27.7 |
+
+The wait behind the copy queue fell from 2.6 ms a frame to 0.65 (0.27 of it where the card had nothing else), as
+foreseen; the copy queue now carries 22 batches a frame instead of 8.4. The middle frame moved 0.2 ms, under the
+stop line of 0.8 ms; the mean moved 1.1 ms (28.6 frames a second against 27.7) and the 90th 5.8 ms: the copies
+held up the slow frames more than the middle one. The card stays the limit: the title's present waits 25.7 ms a
+frame inside the layer, and the graphics queue's timed work is 31 ms a frame (29 ms the boot before, when 2.6 ms
+more of it was waiting). The heap passes ahead: 0.3 ms in the middle, 0.4 at the 90th, within the arms' noise.
+
+Both stay on (the card's waits and the threads' waits fell; the frame is not slower in any arm). A first version
+retired a readback object's upload memory at the submissions started, not at the number the copies are sent for:
+sent ahead, their list runs behind the last started submission, so its memory could have gone while the card read
+it. Fixed before the gate (`retire_release_at(number, ...)`, the same at a submission).
+
+### Release 0.8.3's gate (prediction)
+
+The copies and heap passes ahead over 0.8.2: on the RX 7600's profile in City1, three minutes untraced at its cap
+of 30, 33.4 ms or less in the middle and fewer than 8 frames over 50 ms; the game's own detail, five minutes, at or
+under 0.8.2's 40.1 ms; House1 at the profile, two minutes. Released if none is slower than 0.8.2 and no run has an
+error line or a device error.
