@@ -80,9 +80,10 @@ pub fn look(dirs: &Dirs) -> Pc {
 }
 
 impl Pc {
-    /// The card every number here was measured on.
+    /// The card every number here was measured on: the desktop RX 7600 alone, not the laptop parts (7600S, 7600M,
+    /// 7600M XT, with less power and a narrower link) nor the 16 GB 7600 XT.
     pub fn measured(&self) -> bool {
-        self.card.contains("RX 7600") && !self.card.contains("XT")
+        self.card.split_once("RX 7600").is_some_and(|(_, rest)| rest.trim().is_empty())
     }
 
     /// An AMD card, whose device larp can lose as the world shows (RESEARCH.md, section 13).
@@ -234,6 +235,9 @@ mod tests {
         assert!(!old.able());
         let small = Pc { ram: 8 << 30, page_file: 4 << 30, card: "Radeon RX 7600 XT".into(), ..pc() };
         assert!(small.able() && !small.measured());
+        for laptop in ["AMD Radeon RX 7600S", "AMD Radeon RX 7600M", "AMD Radeon RX 7600M XT"] {
+            assert!(!Pc { card: laptop.into(), ..pc() }.measured(), "{laptop}");
+        }
         assert_eq!(small.rows().iter().filter(|r| r.state == State::Doubt).count(), 2);
         // Every doubt says what it is about.
         assert!(small.rows().iter().all(|r| r.state == State::Good || !r.note.is_empty()));
