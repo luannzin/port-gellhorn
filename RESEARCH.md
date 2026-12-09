@@ -2723,3 +2723,56 @@ card gets.
 The next boot traces the same profile with the blocks (100 s), for what the path is made of there. Prediction: as on
 the game's own detail, running on the render threads, larp's draw translation the largest share of the samples; the
 title's jobs about 5 ms on the path. Whatever share is largest is the next step.
+
+### What the path is made of on the RX 7600's profile (gpc-20261208-225410)
+
+Traced, 100 s: 35.35 ms in the middle. The path is running on the title's render threads, 3.1 to 3.7 ms of each,
+handed on through the title's events (0.16 ms of waking a frame). Of its samples, larp's `draw::State::bind` is on the
+stack in 39 % (about 14 ms a frame): `stage_lists` 25 % of them, `list_entry_read` 10 %, `execute_indirect`'s binds 31 %.
+`stage_lists`' own code is 29 % of its samples with nothing below it, so the sampler now also keeps each sample's top
+address, and `gellhorn-map --at <function>` counts the path's samples by source line. The next boot (the same profile,
+traced) gives those lines: no prediction of the frame, only which lines hold the bind.
+
+The line boot (gpc-20261208-230530, 34.91 ms) and one with `State::stand` and its helpers kept out of line
+(gpc-20261208-232217, 34.96 ms): the sampler takes each thread that ran every ~11 ms (3.2 samples a frame each),
+so the "9 %" of the path's samples is its rate, not blocked time. `stand` is 21 % of the path (7.4 ms): half of it
+`list_entry_read` (about 35,000 entries a frame found anew, each a few cache misses: the staged view's lookup,
+the slot's bits, the resource), 22 % its own loop, 17 % owed work; the bytes of the fed heap only 2 %. The title
+records on eight threads already (larp's subrender, the most its byte mask holds), so the path shortens only
+by less work a draw.
+
+### Entries found again by record (prediction)
+
+A build carries an entry from the fill before at the same root slot when its record's 32 bytes are the same.
+The same record recurs across other tables of the same host list (a material's textures, the frame's constant
+views), and each is found anew. `Records` remembers, per draw state, the carriable entries builds found (word and
+what the walk found) by record and class, under the same part, host list, live serial, view heap and counts, and a
+later build takes them as carried; one whose work is owed and that the stage reads is found anew. Arm 1 of the
+stepper turns it off. Prediction: 15,000 to 25,000 of the 35,000 entries a frame taken so, `stand` a third
+smaller, the frame 1.5 to 2.5 ms shorter in arm 0. Kept at 1 ms or more with no new error lines; under 0.5 ms
+removed.
+
+Result (gpc-20261208-233741, then gpc-20261208-234504 with three arms): keyed on the counts too, the memo was
+emptied by every write lock opened and took nothing; keyed on the host list alone, with each slot's counts kept
+and the carry's rule applied, it took 15,500 to 24,900 entries a frame, as predicted. But arm 0 (memo) ran
+36.09 ms in the middle against 35.32 in arm 2 (without): the entries found again were the cheap ones (a slot
+named and ready), the memo's own look-ups cost more than they saved. Removed. (Arm 1, the global feed path
+of before 0.8.0, 41.33 ms.) What `list_entry_read` costs is the first sight of a slot in a host list: the
+staged view taken again (`take_quicked`, 27 % of it), the resource read for its kind (32 % of its own code)
+and the memory made readable.
+
+### Staged views kept for the live period (prediction)
+
+A slot a draw state named once stays with its view while the state is live (`stage::Live`), but each later host
+list's first sight of it takes the view again (`take_quicked`, 27 % of `list_entry_read`) and reads its resource
+for its kind (`is_texture_view`, a third of its own code). `Seen` now keeps, by slot (512, direct-mapped), the view
+taken and its kind until the state is live anew; arm 2 of the stepper turns it off. Prediction: a third of
+`list_entry_read` gone where a slot is named already, the frame 0.5 to 1 ms shorter in arm 0 than in arm 2. Kept
+at 0.3 ms or more with no new error lines.
+
+Result (gpc-20261208-235517, three arms of about 1,150 frames each): arm 0 (kept views) 33.59 ms in the middle,
+90th 36.68; arm 2 (without) 33.93 and 37.07; arm 1 (the global feed path of before 0.8.0) 39.18. 0.34 ms in the
+middle, 0.39 at the 90th, no error lines: kept. Of the path's samples (10,978), larp is 49 %, the title 21 %, the
+driver 12 %; `State::bind` 36 %, inside it `stage_lists` 64 % (its own loop 19 % of `bind`, `list_entry_read` 42 %
+of `stage_lists`). The owned buffers' copy into upload memory (`shadow::owned_upload_held`, `larp_read_in_place`)
+is 5 % of the path; the heap pass's lock (`HEAP_PICKS`) under 0.1 ms.
