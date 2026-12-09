@@ -3189,3 +3189,31 @@ Result at the game's own detail (five minutes each, one arm held, back to back):
 larp-20261209-063938) 40.3 ms in the middle, 24.8 fps, 347 frames over 50 ms; arm 5 (whole, larp-20261209-064622)
 42.6 ms, 23.5 fps, 485 over 50 ms and 3 over 100. No error line in either. The pages are 2.3 ms better in the middle
 there too, the same evening (0.8.3's 39.8 ms was another evening's run). Kept, on by default, and released in 0.8.4.
+
+### The fed heap's blocks send their changed pages (prediction)
+
+After 0.8.4 the copy queue carries, a frame, the fed heap's blocks 15 MB at the profile and 19 MB at the game's own
+detail (the threads' announced ranges joined, read at the send), taken buffers 4.4 MB and pieces 0.3 to 5 MB. The
+blocks' bytes were measured 8.0 MB in changed 4 KiB pages of 14.9 at the profile. Taken buffers are left as they are:
+shaders rewrite them in place, so the card's copy is not what was last sent.
+
+Change (larp-pc heapfeed.rs `printed`, `read_blocks`, `mark_written`): the blocks are read page by page on the card
+buffer's 4 KiB grid. A whole page whose fingerprint is that of the bytes a block last sent there whole, and that no
+copy of the feed's numbered at or past that send's bound has written since (each feed copy marks its pages with its
+number), is left out; a part of a page goes and forgets the page. What goes up is the bytes that were compared, read
+once. The card's own writes stay out of the blocks as before (`cards_own`), the assumption the large ranges' dedup
+has run on since 0.8.0. Whole in diagnostics builds and with the stepper's arm 6.
+
+Prediction, the game's own detail, five minutes each, one arm held, back to back: arm 6 (whole blocks) then arm 0.
+The fed heap's bytes fall from about 19 to under 11 MB a frame; the submission thread's added reading and
+fingerprinting costs under 1 ms of its time; the frame's middle 0.5 to 1.5 ms shorter. A frame equal with the bytes
+fallen: kept by the copy queue's own counter, unless the frame is longer. Pictures wrong in arm 0, or an error line:
+removed.
+
+Result (the game's own detail, five minutes each): arm 6, whole blocks (larp-20261209-071530), 38.4 ms in the middle,
+292 frames over 50 ms; arm 0, pages (larp-20261209-072215), 39.4 ms, 956 over 50 ms, the 5 s windows' 95th
+percentile 51 to 64 ms against 42 to 56. The fed heap's bytes fell as predicted, 18.8 to 11.8 MB a frame, but its
+copies rose from about 140 to 205 a frame, and the submission thread now reads every block page by page,
+fingerprints it and copies what goes twice: the frames it sends late are the long ones. Removed. The blocks' bytes
+are cut only where the work is not on the submission thread's path (read where they are announced, or by a thread
+of their own ahead of the send).
