@@ -25,7 +25,7 @@ holds the first traced frames back so the device is not lost as the world first 
 answers by itself if it is lost anyway. FSR frame generation shows about double that, with the HUD kept out of the
 made frames; F11 turns it on and off in the game. The launcher picks a quality profile for the PC, down to 4 GB cards
 and 8 GB of memory, and 0.7.0's profiles run from **Potato**, the game made as ugly as it goes and at its 30 frames a
-second in the city here, up to Ultra; the RX 7600's own renders **30.8** there in 0.9.0, **33.9** in the prologue's cell and 30.8 inside a house, with the cap at 60: the aim is 60 on High, and every frame over 30 is shown (30.0, its old cap, through the heavier scene a minute in from 0.8.4 to 0.8.6; 31.4 uncapped in 0.8.6, where the driver's own Anti-Lag no longer holds the card back; 0.9.0 also takes 832 MB of memory back; at the game's own world detail 27.5 in 0.8.5, 24.8 in 0.8.4; 29.9 in 0.8.2 and 0.8.3 outside that scene, 29.8 in 0.8.1, 28.9 in 0.8.0, 26.4 in 0.7.0). Release 0.10.0 brings Port Gellhorn's own look into the game: [settings on F10, a performance panel on F9 and a toast while shaders load](#in-the-game), and its frame generation shows every made picture at its step ([58 to 61 a second, from 22 to 43](#frame-generation)). This repository is what got it there: one patch on top of a pinned
+second in the city here, up to Ultra; the RX 7600's own renders **30.8** there in 0.9.0, **33.9** in the prologue's cell and 30.8 inside a house, with the cap at 60: the aim is 60 on High, and every frame over 30 is shown (30.0, its old cap, through the heavier scene a minute in from 0.8.4 to 0.8.6; 31.4 uncapped in 0.8.6, where the driver's own Anti-Lag no longer holds the card back; 0.9.0 also takes 832 MB of memory back; at the game's own world detail 27.5 in 0.8.5, 24.8 in 0.8.4; 29.9 in 0.8.2 and 0.8.3 outside that scene, 29.8 in 0.8.1, 28.9 in 0.8.0, 26.4 in 0.7.0). Release 0.10.0 brought Port Gellhorn's own look into the game ([settings on F10, a performance panel on F9 and a toast while shaders load](#in-the-game)), though F10 still opened larp's panel until 0.10.1, which also makes both readable over a bright city; its frame generation shows every made picture at its step ([58 to 61 a second, from 22 to 43](#frame-generation)). This repository is what got it there: one patch on top of a pinned
 larp commit (a ReVIctory commit up to 0.2.0), a launcher with this PC's settings, and every run's numbers, the ones
 that failed too.
 
@@ -66,7 +66,7 @@ How a play starts here:
    `presets\larp-rx7600.txt`: FSR 3.1 drawing at half size and showing 1920x1080, frame generation off, a limit of 30
    frames a second, no mods, the game's world detail at 0.35 and held there, and the patch's switches, each line with
    its reason. The
-   four that larp's menu in the game (F10) changes too are kept in larp's `settings.ini`, the others are environment
+   four that the menu in the game (F10) changes too are kept in larp's `settings.ini`, the others are environment
    variables. On an RX 7600 it adds `--stream-budget 2500`, 2,500 MB for streamed textures and geometry, which is
    larp's own advice for 8 GB cards.
 3. The first start is slow: larp makes the card's pipelines at the game's menu and keeps them in its cache. There is no
@@ -108,14 +108,14 @@ larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engin
 | Importing settings | Works (0.7.0) | The Video page takes another larp settings.ini, or one dropped on the launcher; Undo puts the old ones back |
 | Fewer people and cars | Not possible yet | The game has no setting for it, and the function that sets it every frame is not found |
 | Pipelines | Works | All made at the game's menu: the first start takes about 23 minutes in 0.4.0, and 0.4.x's cache serves 0.5.0 too (34 to 35 up to 0.3.3), later ones 34 to 46 seconds, none made while playing. The cache's folder can be chosen in the launcher |
-| Launcher, English and Portuguese | [Version 0.10.0](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 51 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
+| Launcher, English and Portuguese | [Version 0.10.1](https://github.com/luannzin/port-gellhorn/releases/latest), on larp | Its own 51 tests pass. Measured on this PC only; its NVIDIA shader-heap row not yet on an NVIDIA card |
 | 60 frames a second on High | The aim (40 reachable first) | 0.9.0 lifts the cap to 60 and runs 30.8 frames a second in the city on the RX 7600's profile, 33.9 in the cell. Before: Measured 2026-12-08 at the game's own world detail: 51 ms a frame, of which the card's own work is 17.6 ms. The frame is the recording of the command lists on the game's twelve render threads: larp's translation of each draw, its graphics heap feed and the game's own code. The feed's one lock made those threads take turns; with a queue per thread (0.8.0) the same scene runs at 42.1 ms against 49.7 in one boot, and 41.4 ms (24.2 frames a second) over 5 minutes untraced. 0.8.1 sends the heap to the card in blocks (133 copies a frame, not 5,570) and looks up each heap view once a list: 40.9 ms at the game's own detail, 33.6 ms (29.8 frames a second) on the RX 7600's profile. 0.8.2 finds a table entry no shader of the draw reads only when one first reads it: 40.1 ms (24.9 frames a second) at the game's own detail, 33.4 ms on the profile. 0.8.3 keeps the heap views passes current on a thread of its own, so a render thread finds them done: 39.8 ms (25.1 frames a second) at the game's own detail. 0.8.4 sends a buffer object's changed pages, not the whole object, at each close of a write lock on it (23 MB a frame on the copy queue down to 0.6): the RX 7600's profile holds its cap of 30 through the heavier scene a minute into the city (36.7 ms before, measured the same evening), and the game's own detail runs 40.3 ms against 42.6. 0.8.5 has the game's recording threads take the two heaviest render phases of a frame first (lighting began 16.6 ms into the frame, last of the heavy ones, and its thread ran 9.5 ms past the others): 36.3 ms (27.5 frames a second) at the game's own detail. Next: the sending thread's reads of the fed heap (about 4 ms a frame, now at the frame's end), then the rest of larp's binding of each draw's descriptor tables, still the largest part of the processor's path ([RESEARCH.md](RESEARCH.md), section 14) |
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
 | Sound | Works | 97 to 100 % of real time in the cutscene (0.2.0's engine) |
 | Saves | Works | The game's own; larp keeps them in `%LOCALAPPDATA%\larp`, and the launcher copies ReVIctory's there. From 0.9.0 the Saves page finds other ports' saves on this PC and brings them in with one button, after a backup |
 | Memory | 832 MB back in 0.9.0 | larp holds 15.3 GB of private memory at the city's load and 17.0 GB at most, no leak. Of it, the translated shaders' code was 0.84 GB, needed only to make pipelines: 0.9.0 reads it back from the shader cache on disk instead (process heap 2,488 MB against 3,320). The AMD driver's own pipelines hold 0.95 GB more |
-| Port Gellhorn's own look in the game | Works (0.10.0) | The settings (F10), the performance panel (F9) and a toast while shaders load, in the launcher's look and language. Changing FSR or frame generation from F10 while playing is not yet tried here (a test boot presses no keys) |
+| Port Gellhorn's own look in the game | Works (0.10.1) | The settings (F10), the performance panel (F9) and a toast while shaders load, in the launcher's look and language, checked on the screen in the game; the window has Port Gellhorn's icon. In 0.10.0, F10 still opened larp's panel. A change of the upscaler in F10 takes effect at the next start: changed while playing, the game kept the old picture's card memory and ran at 9 frames a second |
 | Random crashes on a laptop RX 7600S | Answered by the launcher (0.10.0) | [Sherlock](https://discord.com/users/605865353494659108) found the settings that held it together; after a crash while playing the launcher turns them on by itself, and laptop cards no longer get the desktop RX 7600's own settings. The cause is not found yet |
 | "Gone Fishing", the crash of [issue #3](https://github.com/luannzin/port-gellhorn/issues/3) | Passes | I played it to the end on the 0.5.0 engine, the island included; not yet on larp |
 | Drawn at 1440p, shown in 4K (Series X) | Works, slow | [10 to 11 frames a second](#drawn-at-1440p-shown-in-4k) in the first room (0.2.0's engine) |
@@ -246,7 +246,7 @@ It is in English and Portuguese, and works with the keyboard alone.
 | ![Page "Your PC": Windows, card, driver, processor, memory, page file and disk, each with a check mark](launcher/pictures/your-pc.png) | ![Page "Play": ready to play, the intro movie shown or skipped, the picture in words and this PC's settings](launcher/pictures/play.png) |
 | **The first time**: four steps, from a look at the PC to the first play. Every step that is done stays done, even after a power cut. | **Play**: what is ready, and one button. The window closes while you play, because the game needs the memory. After a run that ended badly it says what happened, and what the launcher changed by itself for the next start. |
 | ![Page "Video": seven quality profiles from Potato to Ultra, texture detail, ray tracing and a settings file to import](launcher/pictures/video.png) | ![Page "Controls": keyboard and mouse, and which key is which gamepad button](launcher/pictures/controls.png) |
-| **Video**: a profile for your PC from Potato to Ultra, texture detail, ray tracing, another settings file to import, screen, upscaler, frame generation (F11 in the game), frame limit, and, for those who know larp, its own variables by hand. Those with F10 also change while you play, in larp's menu. | **Controls**: keyboard and mouse, and what every key does. |
+| **Video**: a profile for your PC from Potato to Ultra, texture detail, ray tracing, another settings file to import, screen, upscaler, frame generation (F11 in the game), frame limit, and, for those who know larp, its own variables by hand. Those with F10 also change in the game's menu. | **Controls**: keyboard and mouse, and what every key does. |
 | ![Page "Saves": a list of backups with restore, save as zip and delete](launcher/pictures/saves.png) | **Saves**: a backup before and after each play, named ones, restore with undo, zips in and out, and other ports' saves brought in with one button.<br><br>**Logs**: one button makes a report with names and folders taken out. It goes nowhere unless you send it.<br><br>**Updates**: the launcher's version, the engine's, the way back to the engine before, and where the shader cache lives (another disk, or a cache another install made). |
 
 It never gets game files for you, sends nothing, changes no Windows setting and loads no unsigned DLLs.
@@ -276,15 +276,15 @@ cargo build --locked --release
 
 ### In the game
 
-From 0.10.0 the engine speaks the launcher's look too. **F10** opens the settings: what each one does, and whether it
+From 0.10.1 the engine speaks the launcher's look too (0.10.0 drew it, but F10 still opened larp's panel). **F10** opens the settings: what each one does, and whether it
 takes effect at once or at the next start. **F9** goes through the performance panel's sizes: frames a second, the last
 frames' times, the 1% and 0.1% lows, the processor, the card, the PC's memory and the card's by what holds it. While the
 shaders load or are made, a toast at the top says how far it is.
 
 | | |
 |---|---|
-| ![The F10 settings menu: "Settings" in large serif letters, tabs for Graphics, HUD and stats, Display, Controls and Advanced, the upscaler row chosen, and on the right what the upscaler does, that it takes effect at once, and its options](pictures/f10.png) | ![The F9 panel in the city: 31 frames a second, 32.7 ms, a graph of the last frames, 1% low 13, processor 51%, card 100%, memory 13.3 of 15.8 GB and the card's 6.6 of 7.1 GB by what holds it](pictures/f9.png) |
-| **F10**, drawn by the engine's own test. | **F9**, a frame saved in the game on this PC (Portuguese, as the PC is). |
+| ![The F10 settings menu in Portuguese: "Configurações" in large serif letters, tabs for graphics, HUD and stats, screen, controls and advanced, then the game's own quality, shadows, textures, water and volumetrics; the upscaler AMD FSR and its mode, performance at 960 x 544, each marked for the next start, and frame generation 2x](pictures/f10.png) | ![The F9 panel in the city: 30 frames a second, 33.3 ms, 60 on the screen with FSR frame generation, a graph of the last frames, 1% low 18, processor 36%, card 96%, memory 13.4 of 15.8 GB and the card's 6.6 of 7.0 GB by what holds it](pictures/f9.png) |
+| **F10** in the game on this PC (Portuguese, as the PC is; the buttons at its foot are a pad's because the test started the game with one, with the keyboard they are keys). | **F9**, the same run a few seconds later. |
 
 ![The toast at the top: the Port Gellhorn sunset, "Carregando shaders salvos" (loading saved shaders), 84200 of 84200 and a full bar](pictures/toast.png)
 
@@ -525,8 +525,8 @@ launcher's "Keyboard and mouse" sets, the keys always work. A left click in the 
 
 The launcher's "Keyboard and mouse" also sets `LARP_KEYBOARD_DRIVING=1`: in the driver's seat `W` and `S` are gas and
 brake, `Shift` and `Ctrl` lean, and the right and left mouse buttons are LB and RB. What each button does in the game is
-larp's description, not checked here one by one. `F10` opens larp's menu in the game (upscaler, frame generation, the
-frame limit and more), and `F9` its counters.
+larp's description, not checked here one by one. `F10` opens Port Gellhorn's settings in the game (upscaler, frame
+generation, the frame limit and more), and `F9` the performance panel.
 
 ### Memory
 

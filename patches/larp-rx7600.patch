@@ -2533,7 +2533,7 @@ index 00000000..78e16c9e
 +}
 diff --git a/crates/gellhorn-pc/src/trace.rs b/crates/gellhorn-pc/src/trace.rs
 new file mode 100644
-index 00000000..416f4b48
+index 00000000..38680143
 --- /dev/null
 +++ b/crates/gellhorn-pc/src/trace.rs
 @@ -0,0 +1,338 @@
@@ -2608,10 +2608,10 @@ index 00000000..416f4b48
 +static ON: AtomicBool = AtomicBool::new(false);
 +static IMAGE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 +/// The stepper (`GELLHORN_STEP=<seconds>[,<arms>]`, or `<seconds>,<arm>,<arm>,...`
-+/// for chosen arms, up to eight): its period on the counter (0 without it),
++/// for chosen arms, up to thirty-two): its period on the counter (0 without it),
 +/// its count of arms, the arms, and the arm now.
 +static STEP: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(2)];
-+static ARMS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++static ARMS: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
 +static ARM: AtomicU64 = AtomicU64::new(0);
 +/// 20 µs on the counter: a wait that short did not block (`gellhorn-map`
 +/// counts it as running), so the busiest waits leave it out ([`short`]).
@@ -2755,7 +2755,7 @@ index 00000000..416f4b48
 +        let n: Vec<u64> = v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
 +        let arms: Vec<u64> = match n.len() {
 +            1 | 2 => (0..n.get(1).copied().unwrap_or(2).min(8)).collect(),
-+            _ => n[1..].iter().copied().take(8).collect(),
++            _ => n[1..].iter().copied().take(ARMS.len()).collect(),
 +        };
 +        Some((n[0], arms))
 +    }) && seconds > 0
@@ -13654,9 +13654,20 @@ index 10a8132e..dd80483b 100644
      let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
      let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
-index b3495435..b9a971f6 100644
+index b3495435..622c1f33 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -88,8 +88,8 @@ use windows::Win32::Graphics::Direct3D12::{
+     D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
+     D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
+-    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12Fence,
+-    ID3D12GraphicsCommandList, ID3D12Resource,
++    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12CommandQueue, ID3D12Fence,
++    ID3D12GraphicsCommandList, ID3D12Resource, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_PRIORITY_HIGH,
+ };
+ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
+ use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 @@ -821,7 +821,10 @@ pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES)
      let mut made: Option<ID3D12Resource> = None;
      // SAFETY: plain creation of a texture.
@@ -13669,6 +13680,946 @@ index b3495435..b9a971f6 100644
          Err(e) => {
              static SAID: AtomicBool = AtomicBool::new(false);
              if !SAID.swap(true, Relaxed) {
+@@ -1090,6 +1093,41 @@ struct OwnList {
+     sent: u64,
+ }
+ 
++/// A list of `lists` whose last run has finished (its fence at `finished`; a new one if none
++/// has), with `record` recorded into it and closed.
++fn recorded<'a>(
++    host: &Host,
++    lists: &'a mut Vec<OwnList>,
++    finished: u64,
++    record: impl FnOnce(&ID3D12GraphicsCommandList),
++) -> windows::core::Result<&'a mut OwnList> {
++    let index = match lists.iter().position(|l| l.sent <= finished) {
++        Some(i) => i,
++        None => {
++            // SAFETY: plain object creation.
++            let made = unsafe {
++                let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
++                let list: ID3D12GraphicsCommandList =
++                    host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
++                list.Close()?;
++                OwnList { allocator, list, sent: 0 }
++            };
++            lists.push(made);
++            lists.len() - 1
++        }
++    };
++    let own = &mut lists[index];
++    // SAFETY: the list's last run has finished; `record` records into an open list; the
++    // list is closed before it runs.
++    unsafe {
++        own.allocator.Reset()?;
++        own.list.Reset(&own.allocator, None)?;
++        record(&own.list);
++        own.list.Close()?;
++    }
++    Ok(own)
++}
++
+ /// The pictures of ours a frame goes through: the title's own, kept until
+ /// it is shown, and the generated ones; and our copies of the planes the
+ /// title lays over its picture, each with the format it is read in.
+@@ -1158,13 +1196,13 @@ enum Shown {
+ 
+ /// A late pacer cannot display pictures at deadlines already passed.
+ /// Keep the newest one due, but never skip the title's own picture.
+-fn take_due(waiting: &mut VecDeque<(Instant, Shown)>, now: Instant) -> Option<(Shown, u64)> {
++fn take_due(waiting: &mut VecDeque<Waiting>, now: Instant) -> Option<(Waiting, u64)> {
++    let due = |w: &Waiting| w.at.is_some_and(|at| at <= now);
+     let mut skipped = 0;
+-    while let Some(&(at, shown)) = waiting.front() {
+-        if at > now { break; }
+-        waiting.pop_front();
+-        if shown == Shown::Kept || waiting.front().is_none_or(|&(next, _)| next > now) {
+-            return Some((shown, skipped));
++    while waiting.front().is_some_and(due) {
++        let w = waiting.pop_front()?;
++        if w.shown == Shown::Kept || !waiting.front().is_some_and(due) {
++            return Some((w, skipped));
+         }
+         skipped += 1;
+     }
+@@ -1176,18 +1214,40 @@ fn take_due(waiting: &mut VecDeque<(Instant, Shown)>, now: Instant) -> Option<(S
+ fn late_pacer_skips_only_superseded_generated_pictures() {
+     let t = Instant::now();
+     let at = |ms| t + Duration::from_millis(ms);
+-    let batch = || VecDeque::from([(at(8), Shown::Generated(1)), (at(16), Shown::Generated(2)), (at(24), Shown::Kept)]);
++    let waiting = |ms: Option<u64>, shown| Waiting {
++        at: ms.map(at),
++        after: Duration::ZERO,
++        made: 0,
++        since: t,
++        frame: 0,
++        shown,
++        set: 0,
++    };
++    let batch = || {
++        VecDeque::from([
++            waiting(Some(8), Shown::Generated(1)),
++            waiting(Some(16), Shown::Generated(2)),
++            waiting(Some(24), Shown::Kept),
++        ])
++    };
++    let took = |q: &mut VecDeque<Waiting>, ms| take_due(q, at(ms)).map(|(w, skipped)| (w.shown, skipped));
+     let mut q = batch();
+-    assert!(take_due(&mut q, at(7)).is_none());
++    assert!(took(&mut q, 7).is_none());
+     for (ms, want) in [(8, Shown::Generated(1)), (16, Shown::Generated(2)), (24, Shown::Kept)] {
+-        assert!(take_due(&mut q, at(ms)) == Some((want, 0)));
++        assert!(took(&mut q, ms) == Some((want, 0)));
+     }
+     let mut q = batch();
+-    assert!(take_due(&mut q, at(17)) == Some((Shown::Generated(2), 1)));
+-    assert!(take_due(&mut q, at(24)) == Some((Shown::Kept, 0)));
++    assert!(took(&mut q, 17) == Some((Shown::Generated(2), 1)));
++    assert!(took(&mut q, 24) == Some((Shown::Kept, 0)));
+     let mut q = batch();
+-    assert!(take_due(&mut q, at(40)) == Some((Shown::Kept, 2)));
++    assert!(took(&mut q, 40) == Some((Shown::Kept, 2)));
+     assert!(q.is_empty());
++    // The next frame's first generated picture, not yet made, is not due: the one before it is
++    // shown, not skipped.
++    let mut q = VecDeque::from([waiting(Some(8), Shown::Generated(0)), waiting(None, Shown::Generated(0))]);
++    assert!(took(&mut q, 40) == Some((Shown::Generated(0), 0)));
++    assert!(took(&mut q, 40).is_none());
++    assert_eq!(q.len(), 1);
+ }
+ 
+ /// Everything the presenting side has, under one lock: the thread that
+@@ -1200,14 +1260,23 @@ struct Presenting {
+     /// The value last signalled behind a list of ours.
+     sent: u64,
+     lists: Vec<OwnList>,
+-    pictures: Option<Arc<Pictures>>,
++    /// Our pictures, by set: a frame's are written while the frame before it may still be
++    /// shown from the other (only set 0 without [`Shows`], where every picture of a frame is
++    /// shown before the next is made).
++    sets: [Option<Arc<Pictures>>; 2],
++    /// The title's frames generated to so far: the last one's number.
++    frame: u64,
+     feature: Option<Arc<Feature>>,
+     /// What a feature that could not be made was asked for: not asked again.
+     refused: Option<Made>,
+-    /// Things lists of ours name, each until our fence passes its value.
+-    retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
+-    /// The pictures still to show of the title's last frame, with their times.
+-    waiting: VecDeque<(Instant, Shown)>,
++    /// Things lists of ours name, each until our fence and the show queue's
++    /// ([`Shows`]) pass their values.
++    retiring: Vec<(u64, u64, Box<dyn std::any::Any + Send>)>,
++    /// The queue the pictures are shown on, while the swap chain presents on it.
++    shows: Option<Shows>,
++    /// The pictures still to show, in order: of the title's last frame, and with [`Shows`]
++    /// of the one before it too.
++    waiting: VecDeque<Waiting>,
+     /// The title's last present, and the time between its presents.
+     last: Option<Instant>,
+     interval: Duration,
+@@ -1219,19 +1288,105 @@ struct Presenting {
+     /// The time between the title's last two presents.
+     step: Duration,
+     failures: u32,
+-    /// The first generated picture of the title's last frame, until the card
+-    /// has made it: our fence's value behind it, and the title's present.
+-    /// The pictures that wait are shown at their steps from when it is made
+-    /// ([`pacer`]), not from the present: it is shown the moment it is made,
+-    /// a generation's time after the present, and the title's own picture,
+-    /// ready long before its time, would otherwise follow it by that much
+-    /// less than a step (short and long steps in turn).
+-    anchor: Option<(u64, Instant)>,
+     /// Every picture [`Self::show`] presents, from the title's present (the first generated
+     /// one, and the title's own when generation fails) and from [`pacer`] (the rest).
+     meter: ShownMeter,
+ }
+ 
++/// A picture to show ([`pacer`]).
++struct Waiting {
++    /// When: none until the card has made the first generated picture of its frame (our
++    /// fence at `made`), from which the steps count (`after`): shown the moment it is made,
++    /// a generation's time after the title's present, the first would otherwise be followed
++    /// by the others that much less than a step (short and long steps in turn).
++    at: Option<Instant>,
++    after: Duration,
++    made: u64,
++    /// The title's present of its frame, and that frame's number ([`Presenting::frame`]).
++    since: Instant,
++    frame: u64,
++    shown: Shown,
++    /// The set of pictures it is in ([`Presenting::sets`]).
++    set: usize,
++}
++
++/// A queue of our own that the swap chain presents on while frame generation runs
++/// (`GELLHORN_FG_QUEUE`, on unless `0`), and the lists that put our pictures into its buffers.
++///
++/// On the graphics queue a picture's copy and present wait behind all the title has sent
++/// before them. The card runs most of a frame behind the title (here 31 ms of 37), so the
++/// title's own picture, sent half a frame after the generated one, found the title's next
++/// frame on the queue before it and reached the screen when the card was through that
++/// frame: a refresh before the next generated picture, which mostly took that refresh's
++/// place (`GELLHORN_PACING`: 6.4 ms into a generated picture, 25.8 ms into the title's,
++/// 13 to 22 pictures a second never shown). On a queue of its own a picture is copied and
++/// shown when it is sent: each frame's pictures are sent at their steps from when the card
++/// has made them ([`pacer`]), the title's next frame meanwhile made into the other set.
++struct Shows {
++    queue: ID3D12CommandQueue,
++    fence: ID3D12Fence,
++    /// The value last signalled behind a list of ours on it.
++    sent: u64,
++    lists: Vec<OwnList>,
++    /// The swap chain whose buffers present on it (its pointer; 0: none).
++    bound: usize,
++}
++
++impl Shows {
++    fn make(host: &Host) -> windows::core::Result<Shows> {
++        // SAFETY: plain object creation.
++        unsafe {
++            let queue: ID3D12CommandQueue = host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
++                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
++                Priority: D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0,
++                ..Default::default()
++            })?;
++            let fence = host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE)?;
++            Ok(Shows { queue, fence, sent: 0, lists: Vec::new(), bound: 0 })
++        }
++    }
++
++    /// Waits until every list sent to it has run (bounded, as [`Presenting::wait`]).
++    fn wait(&self) {
++        let until = Instant::now() + Duration::from_secs(2);
++        // SAFETY: our fence.
++        while unsafe { self.fence.GetCompletedValue() } < self.sent && Instant::now() < until {
++            std::thread::sleep(Duration::from_micros(200));
++        }
++    }
++}
++
++/// Makes the swap chain's buffers again, as they are, presenting on `queue`.
++fn present_on(swap_chain: &IDXGISwapChain3, (size, format): ([u32; 2], DXGI_FORMAT), queue: &ID3D12CommandQueue) -> windows::core::Result<()> {
++    let count = crate::host::buffers();
++    let masks = vec![1u32; count as usize];
++    let queues = vec![Some(queue.cast::<windows::core::IUnknown>()?); count as usize];
++    // SAFETY: no list of ours or the host's that names a buffer still runs, and no buffer is
++    // held (the callers' waits); arrays of one entry per buffer.
++    unsafe {
++        swap_chain.ResizeBuffers1(
++            count,
++            size[0],
++            size[1],
++            format,
++            crate::host::swap_chain_flags(),
++            masks.as_ptr(),
++            queues.as_ptr(),
++        )?;
++    }
++    crate::hdr::apply_swap_chain(swap_chain, format);
++    Ok(())
++}
++
++/// The queue of [`Shows`] could not be had in this run: not tried again.
++static NO_OWN_QUEUE: AtomicBool = AtomicBool::new(false);
++
++/// `GELLHORN_FG_QUEUE`: the pictures are shown on a queue of their own (on unless `0`).
++fn own_queue() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("GELLHORN_FG_QUEUE").map_or(true, |v| v.trim() != "0"))
++}
++
+ // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
+ // used by whoever holds the lock) and plain values.
+ unsafe impl Send for Presenting {}
+@@ -1255,10 +1410,12 @@ impl Presenting {
+             fence,
+             sent: 0,
+             lists: Vec::new(),
+-            pictures: None,
++            sets: [None, None],
++            frame: 0,
+             feature: None,
+             refused: None,
+             retiring: Vec::new(),
++            shows: None,
+             waiting: VecDeque::new(),
+             last: None,
+             interval: Duration::from_micros(33_333),
+@@ -1266,7 +1423,6 @@ impl Presenting {
+             anew: true,
+             step: Duration::from_micros(33_333),
+             failures: 0,
+-            anchor: None,
+             meter: ShownMeter::new(),
+         })
+     }
+@@ -1276,50 +1432,25 @@ impl Presenting {
+     /// signals our fence behind it. False if there was no list or it did
+     /// not run.
+     fn run(&mut self, host: &Host, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
++        self.release();
+         // SAFETY: our fence.
+         let finished = unsafe { self.fence.GetCompletedValue() };
+-        self.retiring.retain(|(value, _)| *value > finished);
+-        let index = match self.lists.iter().position(|l| l.sent <= finished) {
+-            Some(i) => i,
+-            None => {
+-                // SAFETY: plain object creation.
+-                let made = unsafe {
+-                    (|| -> windows::core::Result<OwnList> {
+-                        let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+-                        let list: ID3D12GraphicsCommandList =
+-                            host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+-                        list.Close()?;
+-                        Ok(OwnList { allocator, list, sent: 0 })
+-                    })()
+-                };
+-                match made {
+-                    Ok(list) => {
+-                        self.lists.push(list);
+-                        self.lists.len() - 1
+-                    }
+-                    Err(e) => {
+-                        tracing::warn!(error = %e, "frame generation: no host list");
+-                        return false;
+-                    }
+-                }
++        // Our pictures are written again only once the shows sent so far, which read them,
++        // have run (the set this frame writes was last shown from two frames ago).
++        let after = self.shows.as_ref().filter(|s| s.bound != 0 && s.sent != 0).map(|s| (&s.fence, s.sent));
++        let ran = recorded(host, &mut self.lists, finished, record).and_then(|own| {
++            if let Some((fence, value)) = after {
++                // SAFETY: the graphics queue and the shows' fence, at a value whose signal is
++                // on their queue.
++                unsafe { host.graphics_queue().Wait(fence, value)? };
+             }
+-        };
+-        let own = &mut self.lists[index];
+-        // SAFETY: the list's last run has finished; `record` records into
+-        // an open list; the list is closed before it runs.
+-        let ran = unsafe {
+-            (|| -> windows::core::Result<()> {
+-                own.allocator.Reset()?;
+-                own.list.Reset(&own.allocator, None)?;
+-                record(&own.list);
+-                own.list.Close()?;
+-                host.run_own(&own.list, &self.fence, self.sent + 1)
+-            })()
+-        };
++            host.run_own(&own.list, &self.fence, self.sent + 1)?;
++            own.sent = self.sent + 1;
++            Ok(())
++        });
+         match ran {
+             Ok(()) => {
+                 self.sent += 1;
+-                own.sent = self.sent;
+                 true
+             }
+             Err(e) => {
+@@ -1329,15 +1460,144 @@ impl Presenting {
+         }
+     }
+ 
+-    /// Keeps `thing` until the list of ours run last has finished.
++    /// [`Self::run`] on the queue of [`Shows`], once our fence has reached `made`.
++    fn run_shown(&mut self, host: &Host, made: u64, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
++        let Some(shows) = self.shows.as_mut() else { return false };
++        // SAFETY: our fence.
++        let finished = unsafe { shows.fence.GetCompletedValue() };
++        let value = shows.sent + 1;
++        let ran = recorded(host, &mut shows.lists, finished, record).and_then(|own| {
++            // SAFETY: our queue, a closed list and our fences (the graphics one at a value
++            // whose signal is on the graphics queue).
++            unsafe {
++                shows.queue.Wait(&self.fence, made)?;
++                shows.queue.ExecuteCommandLists(&[Some(own.list.cast()?)]);
++                shows.queue.Signal(&shows.fence, value)?;
++            }
++            own.sent = value;
++            Ok(())
++        });
++        match ran {
++            Ok(()) => {
++                shows.sent = value;
++                true
++            }
++            Err(e) => {
++                tracing::warn!(error = %e, "frame generation: a list of ours did not run on its queue");
++                false
++            }
++        }
++    }
++
++    /// Lets go what lists of ours named once they have run.
++    fn release(&mut self) {
++        // SAFETY: our fences.
++        let finished = unsafe { self.fence.GetCompletedValue() };
++        let shown = self.shows.as_ref().map_or(u64::MAX, |s| unsafe { s.fence.GetCompletedValue() });
++        self.retiring.retain(|(value, on_shows, _)| *value > finished || *on_shows > shown);
++    }
++
++    /// Keeps `thing` until the lists of ours sent so far have run.
+     fn retire(&mut self, thing: Box<dyn std::any::Any + Send>) {
+-        self.retiring.push((self.sent, thing));
++        let on_shows = self.shows.as_ref().map_or(0, |s| s.sent);
++        self.retiring.push((self.sent, on_shows, thing));
++    }
++
++    /// Whether the swap chain presents on the queue of [`Shows`].
++    fn bound(&self) -> bool {
++        self.shows.as_ref().is_some_and(|s| s.bound != 0)
+     }
+ 
+-    /// Shows one of our pictures: put into the swap chain's buffer on a
+-    /// list of ours, with the planes over it, then presented.
+-    fn show(&mut self, host: &Host, shown: Shown) {
+-        let Some(pictures) = self.pictures.clone() else { return };
++    /// Moves the swap chain's presents to the queue of [`Shows`] (made the first time); false
++    /// where that cannot be, said once. Nothing of ours waits or runs after.
++    fn bind(&mut self, host: &Host) -> bool {
++        if self.shows.is_none() {
++            match Shows::make(host) {
++                Ok(shows) => self.shows = Some(shows),
++                Err(e) => {
++                    tracing::warn!(error = %e, "frame generation: no queue of its own; its pictures are shown on the graphics queue");
++                    NO_OWN_QUEUE.store(true, Relaxed);
++                    return false;
++                }
++            }
++        }
++        crate::host::settle_for_swap_chain();
++        self.catch_up(host, u64::MAX);
++        self.wait();
++        let Some(shows) = self.shows.as_mut() else { return false };
++        shows.wait();
++        match present_on(&self.swap_chain, self.window, &shows.queue) {
++            Ok(()) => {
++                shows.bound = self.swap_chain.as_raw() as usize;
++                tracing::info!(
++                    "frame generation: its pictures are shown on a queue of their own, each at its step from when \
++                     the card has made it"
++                );
++                true
++            }
++            Err(e) => {
++                tracing::warn!(error = %e, "frame generation: the swap chain does not present on a queue of ours; its pictures are shown on the graphics queue");
++                NO_OWN_QUEUE.store(true, Relaxed);
++                false
++            }
++        }
++    }
++
++    /// Moves the swap chain's presents back to the graphics queue, if they are on ours.
++    /// Nothing of ours waits or runs after. False if they stay on ours (the swap chain of a
++    /// destroyed window refuses, "access denied"): only we write its buffers.
++    fn unbind(&mut self, host: &Host) -> bool {
++        if !self.bound() {
++            return true;
++        }
++        crate::host::settle_for_swap_chain();
++        self.catch_up(host, u64::MAX);
++        self.wait();
++        let Some(shows) = self.shows.as_mut() else { return true };
++        shows.wait();
++        if let Err(e) = present_on(&self.swap_chain, self.window, host.graphics_queue()) {
++            tracing::warn!(error = %e, "frame generation: the swap chain's presents not moved back to the graphics queue");
++            return false;
++        }
++        shows.bound = 0;
++        // Only one set is used on the graphics queue.
++        if let Some(spare) = self.sets[1].take() {
++            self.retire(Box::new(spare));
++        }
++        true
++    }
++
++    /// Shows the title's frame as it is, where the swap chain presents on the queue of
++    /// [`Shows`]: its picture and planes copied into the next set, shown at once. False if it
++    /// could not be. A buffer that presents on our queue is written on no other: DXGI holds
++    /// back writes to a buffer still on the screen only on the queue it presents on, and the
++    /// host's copy on the graphics queue wrote into one (the device was removed, "access
++    /// denied", 0x887A002B).
++    fn show_as_it_is(
++        &mut self,
++        host: &Host,
++        shown: &crate::resource::HostTexture,
++        over: &[Over],
++        size: [u32; 2],
++        format: DXGI_FORMAT,
++        count: usize,
++    ) -> bool {
++        let frame = self.frame + 1;
++        let set = (frame % 2) as usize;
++        let Some(pictures) = self.pictures_for(set, size, format, count, over) else { return false };
++        let ran = self.run(host, |list| copy_in(list, &pictures, shown, over, PICTURE_REST));
++        self.retire(Box::new(pictures));
++        if ran {
++            self.frame = frame;
++            self.show(host, Shown::Kept, set, self.sent);
++        }
++        ran
++    }
++
++    /// Shows one of our pictures (of set `set`, made when our fence reached `made`): put
++    /// into the swap chain's buffer on a list of ours, with the planes over it, then presented.
++    fn show(&mut self, host: &Host, shown: Shown, set: usize, made: u64) {
++        let Some(pictures) = self.sets[set].clone() else { return };
+         let source = match shown {
+             Shown::Kept => &pictures.kept,
+             Shown::Generated(i) => &pictures.generated[i],
+@@ -1355,7 +1615,7 @@ impl Presenting {
+             && crate::planes::aspect_viewport(size).is_none();
+         // The layer's panel over the picture, if one shows: its buffer.
+         let mut panel = None;
+-        let ran = self.run(host, |list| {
++        let record = |list: &ID3D12GraphicsCommandList| {
+             let mut state = D3D12_RESOURCE_STATE_PRESENT;
+             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
+                 if *state != next {
+@@ -1387,41 +1647,52 @@ impl Presenting {
+                 }
+                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
+             }
+-        });
++        };
++        let bound = self.bound();
++        let ran = if bound { self.run_shown(host, made, record) } else { self.run(host, record) };
+         if let Some(panel) = panel {
+             // Until that list has run (or at once, if it did not).
+             self.retire(Box::new(panel));
+         }
+         if ran {
+-            self.present();
+-            // The first generated picture is counted when the card has made it
+-            // (`ShownMeter::anchored`), where the pacer waits for that.
+-            if !(shown == Shown::Generated(0) && pace_from_made()) {
++            self.present(shown);
++            // On the graphics queue the first generated picture is presented at the title's
++            // present and counted when the card has made it (`ShownMeter::anchored`).
++            if bound || !(shown == Shown::Generated(0) && pace_from_made()) {
+                 self.meter.shown(shown, 0, Instant::now());
+             }
+         }
+     }
+ 
+-    fn present(&self) {
++    fn present(&self, shown: Shown) {
+         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
+-        // SAFETY: our swap chain, whose current buffer a list on the queue writes.
+-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
++        let kind = match shown {
++            Shown::Generated(_) => crate::pacing::Kind::Generated,
++            Shown::Kept => crate::pacing::Kind::Kept,
++        };
++        crate::host::presented(crate::pacing::present(&self.swap_chain, kind, || {
++            // SAFETY: our swap chain, whose current buffer a list on the queue writes.
++            unsafe { self.swap_chain.Present(0, crate::host::present_flags()) }
++        }));
+         PRESENTED.fetch_add(1, Relaxed);
+     }
+ 
+-    /// The title's next frame is here: of what still waits, the generated
+-    /// pictures are let go and the title's own picture is shown now.
+-    fn catch_up(&mut self, host: &Host) {
+-        self.anchor = None;
++    /// The title's next frame is here: of what still waits of frames before frame
++    /// `before`, the generated pictures are let go and the title's own picture is shown now.
++    fn catch_up(&mut self, host: &Host, before: u64) {
+         let waiting = std::mem::take(&mut self.waiting);
+-        for (_, shown) in waiting {
+-            match shown {
++        for w in waiting {
++            if w.frame >= before {
++                self.waiting.push_back(w);
++                continue;
++            }
++            match w.shown {
+                 Shown::Generated(_) => {
+                     DROPPED.fetch_add(1, Relaxed);
+                 }
+                 Shown::Kept => {
+                     LATE.fetch_add(1, Relaxed);
+-                    self.show(host, Shown::Kept);
++                    self.show(host, Shown::Kept, w.set, w.made);
+                 }
+             }
+         }
+@@ -1437,13 +1708,13 @@ impl Presenting {
+         }
+     }
+ 
+-    /// Our pictures for a frame of this size and format, with `count`
++    /// Our pictures of set `set` for a frame of this size and format, with `count`
+     /// generated ones, and our copies for the planes `over` it.
+-    fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
++    fn pictures_for(&mut self, set: usize, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
+         let key = (size[0], size[1], format.0);
+         let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
+         if let Some(p) =
+-            self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
++            self.sets[set].as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
+         {
+             return Some(p.clone());
+         }
+@@ -1472,13 +1743,45 @@ impl Presenting {
+             })
+             .collect::<Option<Vec<_>>>()?;
+         let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
+-        if let Some(old) = self.pictures.replace(made.clone()) {
++        if let Some(old) = self.sets[set].replace(made.clone()) {
+             self.retire(Box::new(old));
+         }
+         Some(made)
+     }
+ }
+ 
++/// Records on `list` (an open list of ours) the copies of the title's picture `shown` and its
++/// planes `over` into `pictures`, whose copies are left at rest and `kept` in `then`.
++fn copy_in(
++    list: &ID3D12GraphicsCommandList,
++    pictures: &Pictures,
++    shown: &crate::resource::HostTexture,
++    over: &[Over],
++    then: D3D12_RESOURCE_STATES,
++) {
++    // SAFETY: an open list of ours; the title's textures, read where the layouts they have
++    // hold a copy's read or bracketed to where one does (`crate::barriers::bracket`); our
++    // pictures and copies in their states of rest.
++    unsafe {
++        let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
++        for plane in over {
++            let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
++            read.extend(there);
++            unread.extend(from);
++        }
++        crate::barriers::record_textures(list, &read);
++        list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
++        list.CopyResource(&pictures.kept, &shown.texture);
++        for ((ours, _), plane) in pictures.over.iter().zip(over) {
++            list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
++            list.CopyResource(ours, &plane.0.texture);
++            list.ResourceBarrier(&[transition(ours, D3D12_RESOURCE_STATE_COPY_DEST, OVER_REST)]);
++        }
++        crate::barriers::record_textures(list, &unread);
++        list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_COPY_DEST, then)]);
++    }
++}
++
+ /// Makes the feature `made` names (NGX's on `list`).
+ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature> {
+     let _zone = larp_tracy::zone!("frame generation: make the feature");
+@@ -1911,9 +2214,15 @@ fn switch(
+     if wanted == 0 {
+         if let Some(mut p) = presenting.take() {
+             // The last frame's own picture before the caller presents this
+-            // one; then nothing of ours runs when all of it is released.
+-            p.catch_up(host);
++            // one; then nothing of ours runs when all of it is released, and
++            // the swap chain presents on the graphics queue again.
++            p.catch_up(host, u64::MAX);
+             p.wait();
++            if !p.unbind(host) {
++                // Its buffers are still written by us alone: off at a later present.
++                *presenting = Some(p);
++                return current;
++            }
+         }
+         forget_inputs();
+         GENERATED_EACH.store(0, Relaxed);
+@@ -1988,10 +2297,18 @@ pub(crate) fn present(
+     let generator = target.0;
+     let Some(p) = presenting.as_mut() else { return false };
+     if p.swap_chain != *swap_chain {
++        // Another swap chain (the host's own is let go first, `before_resize`): on the
++        // graphics queue until bound again.
+         p.swap_chain = swap_chain.clone();
++        if let Some(shows) = p.shows.as_mut() {
++            shows.bound = 0;
++        }
+     }
+-    // What still waits is shown in the window as it was when it was made.
+-    p.catch_up(host);
++    // What still waits is shown in the window as it was when it was made: on the graphics
++    // queue all of it, on ours what is older than the last frame (whose set this frame's
++    // pictures are made into).
++    let older = if p.bound() { p.frame } else { u64::MAX };
++    p.catch_up(host, older);
+     p.window = (window, format);
+     TITLE_FRAMES.fetch_add(1, Relaxed);
+     let now = Instant::now();
+@@ -2003,11 +2320,20 @@ pub(crate) fn present(
+         p.interval = (p.interval + step) / 2;
+     }
+     let inputs = held(&SUBMITTED).take();
+-    // Why this frame is presented as it is, if it is.
++    // Why this frame is presented as it is, if it is: all of ours is shown first, then the
++    // frame, by the caller on the graphics queue, by us on ours (`Presenting::show_as_it_is`)
++    // but for a frame read back at once, for which the swap chain goes back to the graphics
++    // queue.
+     let aside = |p: &mut Presenting, counter: &AtomicU64| {
+         counter.fetch_add(1, Relaxed);
+         p.anew = true;
+         p.earlier = None;
++        p.catch_up(host, u64::MAX);
++        if p.bound() && !(plain && p.unbind(host)) {
++            // Not shown (no pictures, no list) is better than a buffer written on the graphics
++            // queue, unless the swap chain is back on it.
++            return p.show_as_it_is(host, shown, over, size, format, each as usize) || !p.unbind(host);
++        }
+         false
+     };
+     if plain {
+@@ -2060,7 +2386,13 @@ pub(crate) fn present(
+     if p.refused == Some(wanted) {
+         return aside(p, failed);
+     }
+-    let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
++    if own_queue() && !NO_OWN_QUEUE.load(Relaxed) && !p.bound() {
++        p.bind(host);
++    }
++    let bound = p.bound();
++    let frame = p.frame + 1;
++    let set = if bound { (frame % 2) as usize } else { 0 };
++    let Some(pictures) = p.pictures_for(set, size, format, each as usize, over) else {
+         give_up(
+             generator,
+             format_args!("no textures for the generated frames"),
+@@ -2089,26 +2421,7 @@ pub(crate) fn present(
+         // one does (`crate::barriers::bracket`); our pictures and copies in
+         // their states of rest, which they are left in.
+         unsafe {
+-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+-            for plane in over {
+-                let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
+-                read.extend(there);
+-                unread.extend(from);
+-            }
+-            crate::barriers::record_textures(list, &read);
+-            list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
+-            list.CopyResource(&pictures.kept, &shown.texture);
+-            for ((ours, _), plane) in pictures.over.iter().zip(over) {
+-                list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
+-                list.CopyResource(ours, &plane.0.texture);
+-                list.ResourceBarrier(&[transition(ours, D3D12_RESOURCE_STATE_COPY_DEST, OVER_REST)]);
+-            }
+-            crate::barriers::record_textures(list, &unread);
+-            list.ResourceBarrier(&[transition(
+-                &pictures.kept,
+-                D3D12_RESOURCE_STATE_COPY_DEST,
+-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+-            )]);
++            copy_in(list, &pictures, shown, over, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+             if let Some(feature) = &feature {
+                 let to_write: Vec<_> = pictures
+                     .generated
+@@ -2269,27 +2582,45 @@ pub(crate) fn present(
+                 );
+             }
+         }
+-        // The title's picture is in ours: shown from there, once.
++        // The title's picture is in ours: shown from there, once (on our queue after what
++        // still waits of the last frame).
+         p.anew = true;
+         p.earlier = None;
+-        p.show(host, Shown::Kept);
++        p.frame = frame;
++        if bound {
++            let made = p.sent;
++            p.waiting.push_back(Waiting { at: None, after: Duration::ZERO, made, since: now, frame, shown: Shown::Kept, set });
++            drop(presenting);
++            WAITING.notify_one();
++        } else {
++            p.show(host, Shown::Kept, set, p.sent);
++        }
+         return true;
+     }
+     p.failures = 0;
+     p.anew = false;
+     p.earlier = Some(view);
++    p.frame = frame;
+     RESETS.fetch_add(u64::from(reset), Relaxed);
+     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
+-    // The first generated frame now; the others and the title's own at
+-    // even steps of its frame time.
+-    p.show(host, Shown::Generated(0));
+-    // The steps start when the card has made that picture (`pacer`).
+-    p.anchor = pace_from_made().then_some((p.sent, now));
++    // The generated frames and the title's own at even steps of its frame time, from when
++    // the card has made the first (`pacer`): on our queue all of them; on the graphics
++    // queue the first now, where it reaches the screen once made.
+     let step = p.interval / (each + 1);
+-    for k in 1..each {
+-        p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
++    let first = if bound {
++        0
++    } else {
++        p.show(host, Shown::Generated(0), set, p.sent);
++        1
++    };
++    let made = p.sent;
++    let from_made = bound || pace_from_made();
++    for k in first..=each {
++        let shown = if k == each { Shown::Kept } else { Shown::Generated(k as usize) };
++        let after = step * k;
++        let at = (!from_made).then_some(now + after);
++        p.waiting.push_back(Waiting { at, after, made, since: now, frame, shown, set });
+     }
+-    p.waiting.push_back((now + step * each, Shown::Kept));
+     drop(presenting);
+     WAITING.notify_one();
+     true
+@@ -2298,14 +2629,19 @@ pub(crate) fn present(
+ /// The swap chain's buffers are about to be made again: nothing of ours
+ /// waits to be shown, and no list of ours that names a buffer still runs.
+ pub(crate) fn before_resize() {
++    crate::pacing::forget();
+     let mut presenting = held(&PRESENTING);
+     let Some(p) = presenting.as_mut() else { return };
+     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+     p.waiting.clear();
+-    p.anchor = None;
+     p.anew = true;
+     p.earlier = None;
+     p.wait();
++    // The host makes the buffers again on the graphics queue, as it made them: they present
++    // there until the next generated frame binds them to ours again.
++    if let Some(host) = crate::host::host() {
++        p.unbind(host);
++    }
+ }
+ 
+ /// Whether the steps between shown pictures start when the card has made
+@@ -2373,13 +2709,17 @@ impl ShownMeter {
+     /// then (at the cap, when the wait gave up), not at its call. Taken at its call instead,
+     /// it looks shown right after the title's picture before it, and the title's picture
+     /// long after it, however evenly the screen shows them.
+-    fn anchored(&mut self, made: bool, since: Instant, took: Duration) {
++    /// With `shown` false (on a queue of ours, where the pacer presents that picture once
++    /// made, and counts it then) only the wait is counted.
++    fn anchored(&mut self, made: bool, since: Instant, took: Duration, shown: bool) {
+         if made {
+             self.made_after.push(took.as_micros().min(u128::from(u32::MAX)) as u32);
+         } else {
+             self.capped += 1;
+         }
+-        self.shown(Shown::Generated(0), 0, since + took);
++        if shown {
++            self.shown(Shown::Generated(0), 0, since + took);
++        }
+     }
+ 
+     /// One picture shown at `now`, after `skipped` that were late and left out.
+@@ -2482,7 +2822,7 @@ fn shown_meter_tells_uneven_pacing_from_even() {
+     made.since = t;
+     let mut present = t;
+     for _ in 0..20 {
+-        made.anchored(true, present, ms(14));
++        made.anchored(true, present, ms(14), true);
+         made.shown(Shown::Kept, 0, present + ms(29));
+         present += ms(30);
+     }
+@@ -2507,55 +2847,55 @@ fn pacer() {
+     let Some(host) = crate::host::host() else { return };
+     let mut presenting = held(&PRESENTING);
+     loop {
+-        // The first generated picture not yet made: once the card has made
+-        // it, the pictures that wait move by the time that took, so that
+-        // each follows the one before by a whole step. Looked at every half
+-        // millisecond; waited for and shifted by at most `anchor_wait_cap`
+-        // (`interval / (each + 1) - margin`), so the title's own picture
+-        // (`Kept`, queued at `interval * each / (each + 1)`) always stays
+-        // strictly ahead of its next present across 2x, 3x, and 4x.
+-        if let Some(p) = presenting.as_mut()
+-            && let Some((value, since)) = p.anchor
+-        {
+-            // SAFETY: our fence.
+-            let made = unsafe { p.fence.GetCompletedValue() } >= value;
+-            let took = since.elapsed();
+-            let each = (p.waiting.len() as u32).max(generated_each()).max(1);
+-            let most = anchor_wait_cap(p.interval, each);
+-            if made || took >= most {
+-                p.anchor = None;
+-                p.meter.anchored(made, since, took);
+-                let shift = took.min(most);
+-                for (at, _) in p.waiting.iter_mut() {
+-                    *at += shift;
++        let now = Instant::now();
++        // How long to wait before looking again; none: until told.
++        let mut sleep = None;
++        if let Some(p) = presenting.as_mut() {
++            // The first picture that waits, of a frame whose first generated picture the card
++            // has not made yet: once made, that frame's pictures are due at their steps from
++            // then. Looked at every half millisecond. On the graphics queue waited for at most
++            // `anchor_wait_cap` (`interval / (each + 1) - margin`), so the title's own picture
++            // (`Kept`, at `interval * each / (each + 1)`) stays strictly ahead of its next
++            // present across 2x, 3x, and 4x; on ours, whose pictures go out when sent, as long
++            // as it takes (the next frame's are made into the other set meanwhile).
++            if let Some(front) = p.waiting.front().filter(|w| w.at.is_none()) {
++                let (value, since, frame) = (front.made, front.since, front.frame);
++                // SAFETY: our fence.
++                let made = unsafe { p.fence.GetCompletedValue() } >= value;
++                let took = now.saturating_duration_since(since);
++                let bound = p.bound();
++                let most = (!bound).then(|| anchor_wait_cap(p.interval, generated_each().max(1)));
++                if made || most.is_some_and(|most| took >= most) {
++                    let took = most.map_or(took, |most| took.min(most));
++                    p.meter.anchored(made, since, took, !bound);
++                    for w in p.waiting.iter_mut().filter(|w| w.frame == frame) {
++                        w.at = Some(since + took + w.after);
++                    }
++                } else {
++                    sleep = Some(Duration::from_micros(500));
+                 }
+-            } else {
+-                presenting = WAITING
+-                    .wait_timeout(presenting, Duration::from_micros(500))
+-                    .unwrap_or_else(|e| e.into_inner())
+-                    .0;
+-                continue;
+             }
+-        }
+-        let due = presenting.as_ref().and_then(|p| p.waiting.front().map(|(at, _)| *at));
+-        presenting = match due {
+-            None => WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner()),
+-            Some(at) => {
+-                let now = Instant::now();
+-                if at > now {
+-                    WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0
+-                } else {
+-                    if let Some(p) = presenting.as_mut()
+-                        && let Some((shown, skipped)) = take_due(&mut p.waiting, now)
+-                    {
+-                        if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
+-                        let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
+-                        p.meter.skipped += skipped;
+-                        p.show(host, shown);
++            if sleep.is_none() {
++                match p.waiting.front().and_then(|w| w.at) {
++                    Some(at) if at > now => sleep = Some(at - now),
++                    Some(_) => {
++                        if let Some((w, skipped)) = take_due(&mut p.waiting, now) {
++                            if skipped != 0 {
++                                DROPPED.fetch_add(skipped, Relaxed);
++                            }
++                            let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
++                            p.meter.skipped += skipped;
++                            p.show(host, w.shown, w.set, w.made);
++                        }
++                        continue;
+                     }
+-                    presenting
++                    None => {}
+                 }
+             }
++        }
++        presenting = match sleep {
++            None => WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner()),
++            Some(sleep) => WAITING.wait_timeout(presenting, sleep).unwrap_or_else(|e| e.into_inner()).0,
+         };
+     }
+ }
 diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
 index 787cff5a..882aa36d 100644
 --- a/crates/larp-gpu/src/draw.rs
@@ -18166,7 +19117,7 @@ index b29efb8b..a5a14442 100644
      let mut free = BTreeMap::new();
      if HEAP > len {
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index bee38bd0..0db24411 100644
+index bee38bd0..5e92d9db 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -297,6 +297,34 @@ struct GenSpans {
@@ -19069,7 +20020,20 @@ index bee38bd0..0db24411 100644
              return None;
          }
      }
-@@ -6012,7 +6592,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
+@@ -5984,6 +6564,12 @@ pub(crate) fn settle_now(why: usize) {
+     host.settle(&mut submitted, why);
+ }
+ 
++/// [`settle_now`] before the swap chain's buffers are made again (frame generation
++/// moving its presents to another queue, `crate::dlssfg`).
++pub(crate) fn settle_for_swap_chain() {
++    settle_now(WHY_SYNC);
++}
++
+ /// [`settle_now`] for a fence the title blocks on.
+ pub(crate) fn settle_for_fence() {
+     settle_now(WHY_FENCE);
+@@ -6012,7 +6598,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
  /// the air ([`LATE_MOST`]) leaves landed lists out. It never ends; the
  /// process ends it.
  fn lander() {
@@ -19080,7 +20044,7 @@ index bee38bd0..0db24411 100644
      loop {
          let landed = {
              let mut line = line();
-@@ -7010,71 +7592,107 @@ impl Host {
+@@ -7010,71 +7598,107 @@ impl Host {
          };
          let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
          if total > 0 {
@@ -19247,7 +20211,7 @@ index bee38bd0..0db24411 100644
              }
          }
          if owned.is_empty() {
-@@ -7098,7 +7716,7 @@ impl Host {
+@@ -7098,7 +7722,7 @@ impl Host {
                      ..Default::default()
                  }]);
                  for send in &owned {
@@ -19256,7 +20220,7 @@ index bee38bd0..0db24411 100644
                  }
                  crate::cardzones::layer_close(&list);
                  crate::submitzones::host(|| -> windows::core::Result<()> {
-@@ -7144,7 +7762,7 @@ impl Host {
+@@ -7144,7 +7768,7 @@ impl Host {
                      to: send.copy.buffer.clone(),
                      from: send.upload.clone(),
                      offset: send.offset,
@@ -19265,7 +20229,7 @@ index bee38bd0..0db24411 100644
                      len: send.len,
                  })
                  .collect();
-@@ -7176,7 +7794,7 @@ impl Host {
+@@ -7176,7 +7800,7 @@ impl Host {
                  list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
                  // In the order they were made: a later one holds later bytes.
                  for send in &owned {
@@ -19274,7 +20238,7 @@ index bee38bd0..0db24411 100644
                  }
                  crate::cardzones::layer_close(&list);
                  crate::submitzones::host(|| -> windows::core::Result<()> {
-@@ -7265,13 +7883,127 @@ impl Host {
+@@ -7265,13 +7889,127 @@ impl Host {
          self.copy_send_refs(number, &refs);
      }
  
@@ -19403,7 +20367,7 @@ index bee38bd0..0db24411 100644
          if runs.is_empty() {
              return;
          }
-@@ -7319,9 +8051,79 @@ impl Host {
+@@ -7319,9 +8057,79 @@ impl Host {
                  }
              }
          };
@@ -19484,7 +20448,7 @@ index bee38bd0..0db24411 100644
                  fail(format_args!("no list for the copy queue"));
              };
              if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
-@@ -7342,14 +8144,20 @@ impl Host {
+@@ -7342,14 +8150,20 @@ impl Host {
                  // enhanced barrier orders overlapping runs on a COPY queue.
                  let sent = unsafe {
                      crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -19511,7 +20475,7 @@ index bee38bd0..0db24411 100644
                          Ok(())
                      })
                  };
-@@ -7363,14 +8171,19 @@ impl Host {
+@@ -7363,14 +8177,19 @@ impl Host {
                      }
                  }
                  COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -19533,7 +20497,7 @@ index bee38bd0..0db24411 100644
                  fail(format_args!("no list for the copy queue"));
              };
              let mut local = [0u64; 2 * COPY_CLASSES];
-@@ -7378,9 +8191,15 @@ impl Host {
+@@ -7378,9 +8197,15 @@ impl Host {
              // caller keeps them until this one has).
              let sent = unsafe {
                  crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -19552,7 +20516,7 @@ index bee38bd0..0db24411 100644
                      Ok(())
                  })
              };
-@@ -7394,7 +8213,9 @@ impl Host {
+@@ -7394,7 +8219,9 @@ impl Host {
                  }
              }
              COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -19563,7 +20527,7 @@ index bee38bd0..0db24411 100644
          }
      }
  
-@@ -7408,13 +8229,13 @@ impl Host {
+@@ -7408,13 +8235,13 @@ impl Host {
      /// under the lock of [`Host::copy_waited`], so that whatever any thread
      /// sends to the queue after it returns is behind the copies.
      fn behind_copies(&self, queue: usize) {
@@ -19581,7 +20545,7 @@ index bee38bd0..0db24411 100644
              COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
          }
          let value = self.copy_sent.load(Ordering::Acquire);
-@@ -7428,8 +8249,8 @@ impl Host {
+@@ -7428,8 +8255,8 @@ impl Host {
          if unsafe { self.copy_fence.GetCompletedValue() } >= value {
              return;
          }
@@ -19592,7 +20556,7 @@ index bee38bd0..0db24411 100644
          if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
              fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
          }
-@@ -7687,7 +8508,7 @@ impl Host {
+@@ -7687,7 +8514,7 @@ impl Host {
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                                  };
                                  let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -19601,7 +20565,7 @@ index bee38bd0..0db24411 100644
                                      Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                                  };
-@@ -7815,7 +8636,7 @@ impl Host {
+@@ -7815,7 +8642,7 @@ impl Host {
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                          };
                          let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -19610,7 +20574,7 @@ index bee38bd0..0db24411 100644
                              Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                          };
-@@ -9317,13 +10138,15 @@ impl Host {
+@@ -9317,13 +10144,15 @@ impl Host {
      /// Tile mappings of reserved buffers (`crate::sparse`) go to the
      /// graphics queue ahead of the submission's lists: `send` puts them on
      /// the queue it is given. With `unmaps` (mappings taken out) the queue
@@ -19631,7 +20595,7 @@ index bee38bd0..0db24411 100644
              self.graphics_send(crate::queues::SEND_TILES, |_| false);
          } else {
              self.sends_made.store(true, Ordering::Relaxed);
-@@ -9355,6 +10178,19 @@ impl Host {
+@@ -9355,6 +10184,19 @@ impl Host {
      /// queue's wait for the copy queue ([`Host::behind_copies`]) is for a
      /// signal the copy queue got before or gets behind this.
      fn copies_behind_tiles(&self) {
@@ -19651,7 +20615,20 @@ index bee38bd0..0db24411 100644
          let value = self.tiles_sent.load(Ordering::Relaxed);
          if value <= self.tiles_waited.load(Ordering::Relaxed) {
              return;
-@@ -9706,6 +10542,10 @@ impl Host {
+@@ -9598,6 +10440,12 @@ impl Host {
+         Ok(())
+     }
+ 
++    /// The graphics queue, for frame generation's waits on it and for its swap chain's
++    /// presents going back to it (`crate::dlssfg`).
++    pub(crate) fn graphics_queue(&self) -> &ID3D12CommandQueue {
++        &self.queues[crate::queues::GRAPHICS]
++    }
++
+     /// Sends `list`, a closed list of ours (the present's copy), as a
+     /// flight ([`late`]): not waited for, settled with the
+     /// others. The caller keeps the list and does not reset it before the
+@@ -9706,6 +10554,10 @@ impl Host {
          crate::submitzones::to(crate::submitzones::Place::Plan);
          let was_working = working(true);
          submitting(1, runs.len());
@@ -19662,7 +20639,7 @@ index bee38bd0..0db24411 100644
          // Flights in the air ([`late`]): a submission that is waited for
          // settles them first, one sent ahead only if preparing it reads
          // what they write.
-@@ -9996,9 +10836,12 @@ impl Host {
+@@ -9996,9 +10848,12 @@ impl Host {
              self.settle(&mut submitted, WHY_MOST);
              settled += settling.elapsed();
          }
@@ -19676,7 +20653,7 @@ index bee38bd0..0db24411 100644
              crate::submitzones::to(crate::submitzones::Place::PiecesSend);
              self.pieces_send(this_submission);
          }
-@@ -10042,7 +10885,7 @@ impl Host {
+@@ -10042,7 +10897,7 @@ impl Host {
          // Taken buffers' and buffer objects' bytes
          // (`crate::shadow::owned_sends`): up ahead of everything.
          crate::submitzones::to(crate::submitzones::Place::SmallSend);
@@ -19685,7 +20662,7 @@ index bee38bd0..0db24411 100644
              self.small_and_heap_send(this_submission);
          } else {
              if crate::shadow::owned_sends_waiting() {
-@@ -11504,6 +12347,169 @@ impl HostList {
+@@ -11504,6 +12359,169 @@ impl HostList {
          }
      }
  
@@ -19855,7 +20832,7 @@ index bee38bd0..0db24411 100644
      /// Brings exactly `[address, address + len)` of a buffer's host copy up
      /// to date when the list is submitted, copied whole (`Step::Exact`),
      /// once per range until a title copy intervenes; keeps the copy alive
-@@ -11647,7 +12653,7 @@ impl HostList {
+@@ -11647,7 +12665,7 @@ impl HostList {
      /// `len` bytes of upload memory (256-byte aligned) until the list is
      /// reset: the host GPU address and the CPU pointer.
      pub(crate) fn scratch(&self, len: u64) -> Option<(u64, *mut u8)> {
@@ -19864,7 +20841,7 @@ index bee38bd0..0db24411 100644
      }
  
      /// As [`Self::scratch`], for a view of the bytes: the buffer they are
-@@ -11663,15 +12669,51 @@ impl HostList {
+@@ -11663,15 +12681,51 @@ impl HostList {
      /// takes a count of its own (`InterfaceRef::to_owned`).
      #[allow(clippy::type_complexity)]
      pub(crate) fn scratch_view(&self, len: u64) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
@@ -19919,7 +20896,7 @@ index bee38bd0..0db24411 100644
          // SAFETY: a buffer the list holds until its reset or release, which
          // a recording call that borrows the list does not see happen
          // ([`Self::scratch_view`]).
-@@ -11680,36 +12722,51 @@ impl HostList {
+@@ -11680,36 +12734,51 @@ impl HostList {
          };
          let host = host()?;
          let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -19994,7 +20971,7 @@ index bee38bd0..0db24411 100644
      }
  
      /// The bytes of scratch chunks the list holds now (after a reset:
-@@ -11977,6 +13034,14 @@ impl HostList {
+@@ -11977,6 +13046,14 @@ impl HostList {
          first
      }
  
@@ -20009,7 +20986,7 @@ index bee38bd0..0db24411 100644
      /// Diagnostics (the repeat check): whether the list holds `shadow`.
      #[cfg(feature = "diagnostics")]
      pub(crate) fn holds_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
-@@ -12000,6 +13065,22 @@ impl HostList {
+@@ -12000,6 +13077,22 @@ impl HostList {
          self.deferred().kept_ids.contains(&(object.as_raw() as usize))
      }
  
@@ -20032,7 +21009,7 @@ index bee38bd0..0db24411 100644
      /// Whether this is the list's first sight of `id` since its reset: the
      /// address of a thing alive that the list then holds as one
      /// ([`HostList::hold`]), among the objects' own ([`HostList::keep`]).
-@@ -13000,6 +14081,7 @@ impl Host {
+@@ -13000,6 +14093,7 @@ impl Host {
          match made {
              Ok(()) => buffer.inspect(|b| {
                  crate::hostmem::committed(pool, &heap, b);
@@ -20040,7 +21017,7 @@ index bee38bd0..0db24411 100644
                  note_buffer("read-back", b, size);
              }),
              Err(e) => {
-@@ -13072,6 +14154,7 @@ impl Host {
+@@ -13072,6 +14166,7 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &heap, b);
@@ -20048,7 +21025,25 @@ index bee38bd0..0db24411 100644
                      note_buffer("upload", b, size);
                  })?,
                  data.cast(),
-@@ -13273,7 +14356,9 @@ impl Meter {
+@@ -13100,7 +14195,7 @@ const BUFFERS: u32 = 2;
+ 
+ /// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
+ /// frame generation owns it (`crate::slfg::buffers`).
+-fn buffers() -> u32 {
++pub(crate) fn buffers() -> u32 {
+     if crate::slfg::ready() { crate::slfg::buffers() } else { BUFFERS }
+ }
+ 
+@@ -13115,7 +14210,7 @@ static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::A
+ 
+ /// The swap chain's flags, at its making and at every resize (which must
+ /// name them again).
+-fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
++pub(crate) fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
+     if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
+ }
+ 
+@@ -13273,7 +14368,9 @@ impl Meter {
      /// the frames reach the screen, which the frame line's average does
      /// not say. The title moves its world by the time its frame before took,
      /// so what shows as uneven motion is the change from
@@ -20059,7 +21054,7 @@ index bee38bd0..0db24411 100644
      fn intervals_line(&mut self) {
          let mut times = std::mem::take(&mut self.intervals);
          if times.len() >= 2 {
-@@ -13283,9 +14368,12 @@ impl Meter {
+@@ -13283,9 +14380,12 @@ impl Meter {
              let at = |sorted: &[u32], share: f64| {
                  f64::from(sorted[((sorted.len() - 1) as f64 * share).round() as usize]) / 1e3
              };
@@ -20073,7 +21068,7 @@ index bee38bd0..0db24411 100644
                  times.len(),
                  at(&times, 0.0),
                  at(&times, 0.5),
-@@ -13295,6 +14383,8 @@ impl Meter {
+@@ -13295,6 +14395,8 @@ impl Meter {
                  at(&steps, 0.5),
                  at(&steps, 0.95),
                  at(&steps, 1.0),
@@ -20082,7 +21077,16 @@ index bee38bd0..0db24411 100644
              );
          }
          times.clear();
-@@ -13472,6 +14562,14 @@ impl Meter {
+@@ -13422,7 +14524,7 @@ impl Meter {
+         #[cfg(feature = "diagnostics")]
+         crate::nullviews::line(frames);
+         let busy = card_clock_line(frames, ms);
+-        crate::overlay::perf::second(busy, copy_mb);
++        crate::overlay::perf::second(busy);
+         crate::hostmem::second();
+         crate::heapfeed::line(frames);
+         copy_line(frames);
+@@ -13472,6 +14574,14 @@ impl Meter {
              crate::draw::HEAP_BUFFER_MICROS.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
          let [picked_views, picked_copies] =
              [0, 1].map(|i| crate::draw::HEAP_PASS_VIEWS[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -20097,7 +21101,7 @@ index bee38bd0..0db24411 100644
          // Copies between depth textures and their colour twins, each way.
          let [twin_to_depth, twin_to_colour] =
              [2, 3].map(|i| crate::resource::TWINS[i].swap(0, Ordering::Relaxed) as f64 / frames);
-@@ -13578,7 +14676,7 @@ impl Meter {
+@@ -13578,7 +14688,7 @@ impl Meter {
              }
              tracing::debug!(
                  "heap buffer views picked by index per frame: {picked:.1} passes, {picked_ms:.1} ms, {picked_views:.0} \
@@ -20106,7 +21110,7 @@ index bee38bd0..0db24411 100644
                   placed, {objects} of objects; buffer views left null as the host would refuse them, so far: {refused}",
                  placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                  objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed),
-@@ -13629,16 +14727,9 @@ impl Meter {
+@@ -13629,21 +14739,15 @@ impl Meter {
                  }
              }
          }
@@ -20126,7 +21130,61 @@ index bee38bd0..0db24411 100644
          let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
          text.push(0);
          // Setting the text waits for the window's thread (a title thread,
-@@ -14231,22 +15322,21 @@ impl Host {
+         // which may not pump for a while), so a thread of ours does it and
+-        // presenting never waits; it takes the newest text when free.
++        // presenting never waits; it takes the newest text when free, and
++        // gives each new window Port Gellhorn's icon.
+         static PENDING: Mutex<Option<(usize, Vec<u16>)>> = Mutex::new(None);
+         static SETTER: std::sync::Once = std::sync::Once::new();
+         *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text));
+@@ -13651,12 +14755,20 @@ impl Meter {
+             let _ = std::thread::Builder::new()
+                 .name("larp-caption".into())
+                 .spawn(|| {
++                    let mut iconed = 0;
+                     loop {
+                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
+                         match next {
+-                            // SAFETY: a window handle and a NUL-terminated text.
++                            // SAFETY: a window handle, an icon of ours and a NUL-terminated text.
+                             Some((hwnd, text)) => unsafe {
+-                                let _ = SetWindowTextW(HWND(hwnd as *mut _), PCWSTR(text.as_ptr()));
++                                let window = HWND(hwnd as *mut _);
++                                if hwnd != iconed && let Some(icon) = mark_icon() {
++                                    iconed = hwnd;
++                                    for size in [ICON_BIG, ICON_SMALL] {
++                                        SendMessageW(window, WM_SETICON, Some(WPARAM(size as usize)), Some(LPARAM(icon.0 as isize)));
++                                    }
++                                }
++                                let _ = SetWindowTextW(window, PCWSTR(text.as_ptr()));
+                             },
+                             None => std::thread::sleep(std::time::Duration::from_millis(100)),
+                         }
+@@ -13666,6 +14778,23 @@ impl Meter {
+     }
+ }
+ 
++/// Port Gellhorn's mark (the launcher's icon, the toast's sun: 32 x 32 dots) as an icon for the game's window's
++/// title bar, taskbar button and Alt+Tab; made once, `None` if Windows will not make it.
++fn mark_icon() -> Option<HICON> {
++    static ICON: OnceLock<usize> = OnceLock::new();
++    let icon = *ICON.get_or_init(|| {
++        let mut c = crate::overlay::brand::Canvas::new(32, 32);
++        c.mark(0, 0, 32);
++        let px = c.pixels();
++        let colour: Vec<u8> = px.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
++        // The AND mask: a bit a dot, set where the mark has none (rows of 4 bytes, WORD-aligned already).
++        let mask: Vec<u8> = px.chunks(8).map(|dots| dots.iter().fold(0, |m, p| m << 1 | u8::from(p[3] == 0))).collect();
++        // SAFETY: 32 x 32 dots of 32 bits (BGRA, top row first) and their 1-bit mask, both whole.
++        unsafe { CreateIcon(None, 32, 32, 1, 32, mask.as_ptr(), colour.as_ptr()) }.map_or(0, |h| h.0 as usize)
++    });
++    (icon != 0).then_some(HICON(icon as *mut _))
++}
++
+ #[cfg(test)]
+ mod meter_tests {
+     use std::sync::Arc;
+@@ -14231,22 +15360,21 @@ impl Host {
                      crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
                  }
              }
@@ -20158,7 +21216,18 @@ index bee38bd0..0db24411 100644
              #[cfg(feature = "diagnostics")]
              let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
              // Diagnostics: rows for the pass recorder's flash detector.
-@@ -14827,6 +15917,7 @@ impl Host {
+@@ -14282,7 +15410,9 @@ impl Host {
+                 if streamline {
+                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
+                 }
+-                presented(p.swap_chain.Present(0, present_flags()));
++                presented(crate::pacing::present(&p.swap_chain, crate::pacing::Kind::Real, || {
++                    p.swap_chain.Present(0, present_flags())
++                }));
+                 if streamline {
+                     crate::slfg::after_present();
+                 }
+@@ -14827,6 +15957,7 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &heap, b);
@@ -20166,7 +21235,7 @@ index bee38bd0..0db24411 100644
                      note_buffer("shared", b, size);
                  })?,
                  data.cast(),
-@@ -14967,6 +16058,11 @@ impl Host {
+@@ -14967,6 +16098,11 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &reported_heap, b);
@@ -20178,7 +21247,7 @@ index bee38bd0..0db24411 100644
                      note_buffer("mapped in the card's memory", b, size);
                  })?,
                  data.cast(),
-@@ -15019,6 +16115,7 @@ impl Host {
+@@ -15019,6 +16155,7 @@ impl Host {
          match made {
              Ok(()) => buffer.inspect(|b| {
                  crate::hostmem::committed(pool, &heap, b);
@@ -20186,7 +21255,7 @@ index bee38bd0..0db24411 100644
                  note_buffer("unordered access", b, size);
              }),
              Err(e) => {
-@@ -15071,6 +16168,7 @@ impl Host {
+@@ -15071,6 +16208,7 @@ impl Host {
                  ).map(|()| {
                      if let Some(buffer) = &buffer {
                          crate::hostmem::committed(Pool::Copies, &heap, buffer);
@@ -20194,7 +21263,7 @@ index bee38bd0..0db24411 100644
                          note_buffer("unordered access", buffer, size);
                      }
                  })
-@@ -15118,6 +16216,7 @@ impl Host {
+@@ -15118,6 +16256,7 @@ impl Host {
              }
          };
          crate::hostmem::heap(pool, &heap);
@@ -20203,9 +21272,37 @@ index bee38bd0..0db24411 100644
          note_buffer("unordered access, over a heap of its own", &buffer, size);
          Some((buffer, heap))
 diff --git a/crates/larp-gpu/src/hostmem.rs b/crates/larp-gpu/src/hostmem.rs
-index f9c2b06c..c676b6ff 100644
+index f9c2b06c..5a0c841e 100644
 --- a/crates/larp-gpu/src/hostmem.rs
 +++ b/crates/larp-gpu/src/hostmem.rs
+@@ -121,19 +121,19 @@ impl Pool {
+     /// Its name in the log line and on the panel (20 characters at most).
+     pub(crate) fn name(self) -> &'static str {
+         let (key, fallback) = match self {
+-            Pool::Streamed => ("pool.streamed", "streamed textures"),
+-            Pool::Textures => ("pool.textures", "texture objects"),
+-            Pool::Copies => ("pool.copies", "title memory copies"),
+-            Pool::FedHeap => ("pool.fed_heap", "fed graphics heap"),
+-            Pool::Geometry => ("pool.geometry", "geometry pieces"),
++            Pool::Streamed => ("pool.streamed", "world textures"),
++            Pool::Textures => ("pool.textures", "frame textures"),
++            Pool::Copies => ("pool.copies", "game data"),
++            Pool::FedHeap => ("pool.fed_heap", "graphics tables"),
++            Pool::Geometry => ("pool.geometry", "geometry"),
+             Pool::RayTracing => ("pool.ray_tracing", "ray tracing"),
+-            Pool::Bind => ("pool.bind", "bind scratch, tables"),
++            Pool::Bind => ("pool.bind", "draw tables"),
+             Pool::FrameGen => ("pool.frame_gen", "frame generation"),
+             Pool::Sharpen => ("pool.sharpen", "sharpening"),
+-            Pool::Upload => ("pool.upload", "upload, staging"),
++            Pool::Upload => ("pool.upload", "uploads"),
+             Pool::ReadBack => ("pool.read_back", "read-backs"),
+             Pool::Diagnostics => ("pool.diagnostics", "diagnostics"),
+-            Pool::AliasPool => ("pool.alias_pool", "alias pool, shared"),
++            Pool::AliasPool => ("pool.alias_pool", "work memory"),
+         };
+         larp_core::i18n::lookup(key).unwrap_or(fallback)
+     }
 @@ -377,10 +377,28 @@ static START: OnceLock<Instant> = OnceLock::new();
  static WRITTEN: AtomicU64 = AtomicU64::new(0);
  static OVER: AtomicBool = AtomicBool::new(false);
@@ -20479,7 +21576,7 @@ index f9c2b06c..c676b6ff 100644
 +    )
  }
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 3d61fe0a..6f688d25 100644
+index 3d61fe0a..b35ce04f 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
 @@ -31,6 +31,7 @@ mod sparse;
@@ -20490,7 +21587,15 @@ index 3d61fe0a..6f688d25 100644
  pub mod heapfeed;
  /// What ends the host's render passes, counted.
  #[cfg(feature = "diagnostics")]
-@@ -98,6 +99,7 @@ pub mod queue;
+@@ -91,6 +92,7 @@ mod loopreport;
+ pub mod object;
+ pub mod overlay;
+ mod output_mode;
++mod pacing;
+ pub mod pipeline;
+ mod primitive;
+ pub mod query;
+@@ -98,6 +100,7 @@ pub mod queue;
  mod queues;
  pub mod reflex;
  pub mod regions;
@@ -22321,10 +23426,10 @@ index f7be8a14..00000000
 -}
 diff --git a/crates/larp-gpu/src/overlay/painted/look.rs b/crates/larp-gpu/src/overlay/painted/look.rs
 new file mode 100644
-index 00000000..a385d118
+index 00000000..ac8474db
 --- /dev/null
 +++ b/crates/larp-gpu/src/overlay/painted/look.rs
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,536 @@
 +//! The performance panels in Port Gellhorn's look (`super::super::brand`): the small one, a strip of the frame
 +//! rate and what goes with it, and the medium one, a card of the frames (their rate large, their times as a graph,
 +//! the slowest of the last minute) and of what the PC spends on them: the processor, the card, and both memories
@@ -22367,9 +23472,8 @@ index 00000000..a385d118
 +    pub(crate) times: Vec<f32>,
 +    /// The last minute's 1 % and 0.1 % lows and its longest frame, as times.
 +    pub(crate) lows: Option<[f32; 3]>,
-+    /// The card's busy share in percent and the megabytes of title memory a frame copied, over the last second.
++    /// The card's busy share in percent over the last second.
 +    pub(crate) busy: Option<f32>,
-+    pub(crate) copied: Option<f32>,
 +    /// Host pipelines: made, loaded, being made, and those with the queued.
 +    pub(crate) pipelines: [u64; 4],
 +    pub(crate) height: u32,
@@ -22556,7 +23660,7 @@ index 00000000..a385d118
 +/// A pool with less than this on the card has no line of its own, nor have those past the largest
 +/// [`POOL_LINES`].
 +const LINE_LEAST: u64 = 64 << 20;
-+const POOL_LINES: usize = 6;
++const POOL_LINES: usize = 3;
 +
 +fn gb(bytes: u64) -> f64 {
 +    bytes as f64 / f64::from(1u32 << 30)
@@ -22599,8 +23703,8 @@ index 00000000..a385d118
 +    marks: &[f32],
 +) {
 +    let px = |v: f32| (v * k).round();
-+    ink(c, x0, base, &caps(label), Font::caps(px(9.5)), brand::MUTED, k);
-+    ink_right(c, x1, base, value, Font::mono(px(12.5)), value_rgb, k);
++    ink(c, x0, base, &caps(label), Font::caps(px(11.0)), brand::MUTED, k);
++    ink_right(c, x1, base, value, Font::mono(px(13.5)), value_rgb, k);
 +    let (y0, y1) = (base + px(7.0), base + px(7.0) + px(4.0).max(2.0));
 +    c.rect(x0, y0, x1, y1, brand::HAIRLINE, 1.0);
 +    let wide = x1 - x0;
@@ -22625,12 +23729,12 @@ index 00000000..a385d118
 +    use larp_core::i18n::{format, text};
 +    let k = scale(s.height);
 +    let px = |v: f32| (v * k).round();
-+    let (w, pad) = (px(300.0), px(16.0));
++    let (w, pad) = (px(320.0), px(16.0));
 +    let (x0, x1) = (pad, w - pad);
 +    // Painted on a tall picture first: the card is made as high as what was painted.
 +    let mut on = Canvas::new(w as u32, px(900.0) as u32);
 +    let c = &mut on;
-+    let label = Font::caps(px(9.5));
++    let label = Font::caps(px(11.0));
 +    // Whose, and the key.
 +    let mut b = pad + px(9.0);
 +    ink(c, x0, b, "PORT GELLHORN", label, brand::MUTED, k);
@@ -22639,9 +23743,9 @@ index 00000000..a385d118
 +    b += px(42.0);
 +    let rate = s.fps.map_or("–".to_owned(), |f| format!("{f:.0}"));
 +    let after = ink(c, x0, b, &rate, Font::mono(px(40.0)), brand::CREAM, k);
-+    ink(c, x0 + after + px(7.0), b, "FPS", Font::caps(px(10.0)), brand::MUTED, k);
++    ink(c, x0 + after + px(7.0), b, "FPS", Font::caps(px(11.0)), brand::MUTED, k);
 +    if s.fps.is_some() {
-+        let ms = ink_right(c, x1, b, "MS", Font::caps(px(10.0)), brand::MUTED, k);
++        let ms = ink_right(c, x1, b, "MS", Font::caps(px(11.0)), brand::MUTED, k);
 +        ink_right(c, ms - px(5.0), b, &format!("{:.1}", s.frame_ms), Font::mono(px(18.0)), brand::LILAC, k);
 +    }
 +    // With frame generation: what the screen shows.
@@ -22649,7 +23753,7 @@ index 00000000..a385d118
 +        b += px(22.0);
 +        let fg = ink(c, x0, b, "FG", label, brand::TEAL, k);
 +        let line = format!("{} · {}", format("perf.on_screen", &[&format!("{shown:.0}")]), s.generator);
-+        ink(c, x0 + fg + px(8.0), b, &line, Font::sans(px(12.0)), brand::LILAC, k);
++        ink(c, x0 + fg + px(8.0), b, &line, Font::sans(px(13.0)), brand::LILAC, k);
 +    }
 +    // The frames' times, a bar each, newest at the right; the top of the graph the longest (at least a frame at
 +    // 24 fps), with lines at 60 and 30 fps; a frame half again as long as the median is a hitch.
@@ -22692,7 +23796,7 @@ index 00000000..a385d118
 +        }
 +        named = Some(y);
 +        let name = fps.to_string();
-+        let font = Font::caps(px(8.0));
++        let font = Font::caps(px(10.0));
 +        c.rect(x0, y - px(5.0), x0 + brand::width(&name, font) + px(6.0), y + px(6.0), brand::WELL, 1.0);
 +        c.text(x0 + px(3.0), y + px(3.0), &name, font, brand::MUTED, 1.0);
 +    }
@@ -22709,9 +23813,9 @@ index 00000000..a385d118
 +    .enumerate()
 +    {
 +        let x = x0 + third * i as f32;
-+        ink(c, x, b + px(22.0), &caps(text(key)), Font::caps(px(8.5)), brand::MUTED, k);
++        ink(c, x, b + px(22.0), &caps(text(key)), Font::caps(px(11.0)), brand::MUTED, k);
 +        let rgb = if i == 2 { brand::LILAC } else { brand::CREAM };
-+        ink(c, x, b + px(41.0), value.as_deref().unwrap_or("–"), Font::mono(px(15.0)), rgb, k);
++        ink(c, x, b + px(41.0), value.as_deref().unwrap_or("–"), Font::mono(px(16.0)), rgb, k);
 +    }
 +    b += px(41.0) + px(14.0);
 +    c.rect(x0, b, x1, b + k.round().max(1.0), brand::HAIRLINE, 1.0);
@@ -22747,10 +23851,10 @@ index 00000000..a385d118
 +        }
 +        b += px(6.0);
 +        for (_, (name, bytes, rgb)) in &lines {
-+            b += px(16.0);
++            b += px(18.0);
 +            c.rect(x0, b - px(7.0), x0 + px(7.0), b, *rgb, 1.0);
-+            let vx = ink_right(c, x1, b, &size(*bytes), Font::mono(px(11.0)), brand::LILAC, k);
-+            let font = Font::sans(px(11.5));
++            let vx = ink_right(c, x1, b, &size(*bytes), Font::mono(px(12.5)), brand::LILAC, k);
++            let font = Font::sans(px(13.0));
 +            let name = brand::fitted(name, font, vx - x0 - px(13.0) - px(8.0));
 +            ink(c, x0 + px(13.0), b, &name, font, brand::MUTED, k);
 +        }
@@ -22768,19 +23872,18 @@ index 00000000..a385d118
 +    let quiet = [
 +        (text("perf.shaders"), (made + loaded).to_string()),
 +        (text("perf.game"), format!("{:.1} GB", gb(sys.commit))),
-+        (text("perf.copied"), s.copied.map_or("–".to_owned(), |mb| format!("{mb:.0} MB"))),
 +    ];
 +    for (i, (name, value)) in quiet.iter().enumerate() {
 +        let x = x0 + third * i as f32;
-+        ink(c, x, b + px(20.0), &caps(name), Font::caps(px(8.5)), brand::MUTED, k);
-+        ink(c, x, b + px(37.0), value, Font::mono(px(12.0)), brand::LILAC, k);
++        ink(c, x, b + px(20.0), &caps(name), Font::caps(px(11.0)), brand::MUTED, k);
++        ink(c, x, b + px(37.0), value, Font::mono(px(13.5)), brand::LILAC, k);
 +    }
 +    b += px(37.0);
 +    if waiting > 0 {
 +        b += px(20.0);
 +        let now = format("perf.compiling_detail", &[&making, &waiting.saturating_sub(making)]);
-+        let after = ink(c, x0, b, &caps(text("perf.compiling")), Font::caps(px(8.5)), brand::GOLD, k);
-+        ink(c, x0 + after + px(6.0), b, &now, Font::sans(px(11.0)), brand::GOLD, k);
++        let after = ink(c, x0, b, &caps(text("perf.compiling")), Font::caps(px(11.0)), brand::GOLD, k);
++        ink(c, x0 + after + px(6.0), b, &now, Font::sans(px(12.5)), brand::GOLD, k);
 +    }
 +    let h = (b + pad).ceil();
 +    let mut card = card(w, h, k);
@@ -22809,7 +23912,6 @@ index 00000000..a385d118
 +                times,
 +                lows: Some([41.6, 58.0, 71.3]),
 +                busy: Some(97.0),
-+                copied: Some(312.0),
 +                pipelines: [2884, 21877, 4, 40],
 +                height: h,
 +            };
@@ -22991,7 +24093,7 @@ index 0bae023f..00000000
 -    out
 -}
 diff --git a/crates/larp-gpu/src/overlay/panels.rs b/crates/larp-gpu/src/overlay/panels.rs
-index 4c2573c2..afb4c09c 100644
+index 4c2573c2..de6f50be 100644
 --- a/crates/larp-gpu/src/overlay/panels.rs
 +++ b/crates/larp-gpu/src/overlay/panels.rs
 @@ -25,9 +25,11 @@ static OPACITY: AtomicU8 = AtomicU8::new(u8::MAX);
@@ -23014,7 +24116,7 @@ index 4c2573c2..afb4c09c 100644
  }
  
 +/// The shade's strength when none is chosen, in percent: the panels' card reads over a bright frame.
-+const USUAL_OPACITY: u8 = 75;
++const USUAL_OPACITY: u8 = 92;
 +
  fn opacity_of(value: &str) -> u8 {
 -    value.trim().parse::<u32>().map_or(50, |p| p.min(100) as u8)
@@ -23032,7 +24134,7 @@ index 4c2573c2..afb4c09c 100644
      }
      f32::from(p) / 100.0
 diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/perf.rs
-index fbecd2c2..6c7c602d 100644
+index fbecd2c2..f1f3f42b 100644
 --- a/crates/larp-gpu/src/overlay/perf.rs
 +++ b/crates/larp-gpu/src/overlay/perf.rs
 @@ -1,19 +1,17 @@
@@ -23067,19 +24169,30 @@ index fbecd2c2..6c7c602d 100644
  
  use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
  
-@@ -170,10 +168,7 @@ static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
+@@ -162,38 +160,37 @@ pub(crate) fn presented() {
+     PRESENTS.fetch_add(1, Ordering::Relaxed);
+ }
+ 
+-/// The frame line's figures of its last second, as f32 bits (NaN before
+-/// the first): the card's busy share in percent (NaN too while it is not
+-/// known), and the megabytes of title memory a frame copied.
++/// The frame line's last second: the card's busy share in percent, as f32 bits (NaN before the first and while
++/// it is not known).
+ static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
+-static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
  
  /// The frame line's figures of the second just counted (`host`'s meter).
- pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
+-pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
 -    BUSY.store(
 -        (busy_percent.unwrap_or(f64::NAN) as f32).to_bits(),
 -        Ordering::Relaxed,
 -    );
+-    COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
++pub(crate) fn second(busy_percent: Option<f64>) {
 +    BUSY.store((busy_percent.unwrap_or(f64::NAN) as f32).to_bits(), Ordering::Relaxed);
-     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
  }
  
-@@ -181,19 +176,24 @@ pub(crate) use sampler::frame;
+ pub(crate) use sampler::frame;
  
  /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
  /// panels use the mean duration of the slowest fraction of title frames.
@@ -23108,7 +24221,7 @@ index fbecd2c2..6c7c602d 100644
  }
  
  #[cfg(test)]
-@@ -210,6 +210,9 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
+@@ -210,6 +207,9 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
          let mean = |k: usize| times[..k].iter().sum::<f32>() / k as f32;
          assert_eq!(got, Some([mean(n.div_ceil(100)), mean(n.div_ceil(1000)), times[0]]));
      }
@@ -23118,14 +24231,15 @@ index fbecd2c2..6c7c602d 100644
  }
  
  mod sampler {
-@@ -217,19 +220,11 @@ mod sampler {
+@@ -217,19 +217,11 @@ mod sampler {
      use std::sync::{Mutex, MutexGuard};
      use std::time::{Duration, Instant};
  
 -    use super::super::{Band, Panel, Row, Span, Tone};
 -    use crate::hostmem::{Place, Pool};
+-    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
 +    use super::super::painted::Stats;
-     use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
++    use super::{BUSY, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
  
 -    /// The panel's width in characters with English labels: its values are
 -    /// laid against it, and [`Panel::fit`] widens the panel when a
@@ -23141,7 +24255,7 @@ index fbecd2c2..6c7c602d 100644
      /// How often the panel is made anew.
      const REFRESH: Duration = Duration::from_millis(250);
      /// The frames the rate and the time are of: the last second's.
-@@ -254,10 +249,6 @@ mod sampler {
+@@ -254,10 +246,6 @@ mod sampler {
          refreshed: Option<Instant>,
          /// The presents' count at the last refreshes, oldest first.
          presents: VecDeque<(Instant, u64)>,
@@ -23152,7 +24266,7 @@ index fbecd2c2..6c7c602d 100644
      }
  
      static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
-@@ -275,7 +266,7 @@ mod sampler {
+@@ -275,7 +263,7 @@ mod sampler {
              return;
          }
          if size == Size::Small {
@@ -23161,7 +24275,7 @@ index fbecd2c2..6c7c602d 100644
              super::super::painted::frame(PRESENTS.load(Ordering::Relaxed));
              return;
          }
-@@ -289,19 +280,18 @@ mod sampler {
+@@ -289,19 +277,18 @@ mod sampler {
              *held = Some(Sampler {
                  session: session(t),
                  last: now,
@@ -23183,7 +24297,7 @@ index fbecd2c2..6c7c602d 100644
                  s.times.pop_front();
              }
              s.minute.push_back(ms);
-@@ -319,132 +309,13 @@ mod sampler {
+@@ -319,132 +306,13 @@ mod sampler {
          if s.presents.len() > PRESENT_SAMPLES {
              s.presents.pop_front();
          }
@@ -23320,7 +24434,7 @@ index fbecd2c2..6c7c602d 100644
              // was given while frame generation runs.
              let (mut n, mut sum) = (0u32, 0.0f32);
              for &ms in self.times.iter().rev() {
-@@ -453,120 +324,33 @@ mod sampler {
+@@ -453,120 +321,32 @@ mod sampler {
                  }
                  (n, sum) = (n + 1, sum + ms);
              }
@@ -23439,7 +24553,7 @@ index fbecd2c2..6c7c602d 100644
 -                    larp_core::i18n::format("perf.compiling_detail", &[&making, &queued]),
 -                    Tone::Fixed,
 -                ));
-+            let [busy, copied] = [&BUSY, &COPIED].map(|v| Some(f32::from_bits(v.load(Ordering::Relaxed))).filter(|v| !v.is_nan()));
++            let busy = Some(f32::from_bits(BUSY.load(Ordering::Relaxed))).filter(|v| !v.is_nan());
 +            Stats {
 +                fps: (n > 0).then(|| n as f32 * 1000.0 / sum),
 +                frame_ms: if n > 0 { sum / n as f32 } else { 0.0 },
@@ -23450,7 +24564,6 @@ index fbecd2c2..6c7c602d 100644
 +                // each as the mean of those frames' times (at least one frame), and the longest.
 +                lows: super::frame_lows(self.minute.iter().copied()),
 +                busy,
-+                copied,
 +                pipelines: crate::pipeline::host_counts(),
 +                height: 0,
              }
@@ -24152,6 +25265,350 @@ index 00000000..250a09fb
 +            "placed {placed} committed {committed}"
 +        );
 +    }
++}
+diff --git a/crates/larp-gpu/src/pacing.rs b/crates/larp-gpu/src/pacing.rs
+new file mode 100644
+index 00000000..e9dcff36
+--- /dev/null
++++ b/crates/larp-gpu/src/pacing.rs
+@@ -0,0 +1,338 @@
++//! How evenly the pictures reach the screen (`GELLHORN_PACING=1`; nothing otherwise but one
++//! relaxed load at each present).
++//!
++//! Every Present call of the layer's (the title's frame shown plainly, frame generation's
++//! generated pictures and the title's own picture it shows after them) is timed on the
++//! performance counter and given the swap chain's number for it (`GetLastPresentCount`). A
++//! thread of ours asks the swap chain every millisecond which present last reached the screen
++//! and when (`GetFrameStatistics`: its number and the counter at the refresh that showed it),
++//! which a refresh of 6 ms or more never outruns; a present whose number is passed without it
++//! having been seen was never shown (another took its refresh). Every 5 s a line says: the
++//! presents a second by kind, the pictures shown a second, the steps between shown pictures
++//! (median, 90th and 99th percentiles, deviation), into a generated picture and into the
++//! title's, how often two neighbouring steps differ by half again (the short-long pattern of
++//! uneven pacing), the steps between Present calls, how long the calls took, how long from
++//! a call to the screen, and the screen's refresh as the statistics count it.
++//!
++//! The swap chain is held only between presents: [`forget`] lets it go before the host makes
++//! its buffers or the swap chain again.
++
++use std::collections::VecDeque;
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++use std::sync::{Mutex, Once, OnceLock};
++use std::time::Duration;
++
++use windows::Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain3};
++use windows::core::{HRESULT, Interface};
++
++/// What a present shows.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(crate) enum Kind {
++    /// The title's frame, presented as it is (frame generation off or stepping aside).
++    Real = 0,
++    /// A generated picture.
++    Generated = 1,
++    /// The title's own picture, shown by frame generation after the generated ones.
++    Kept = 2,
++}
++
++/// Whether the measurement is on (`GELLHORN_PACING=1`).
++pub(crate) fn on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("GELLHORN_PACING").is_ok_and(|v| v.trim() == "1"))
++}
++
++/// Runs `present` (one Present call of `swap_chain`'s, showing a picture of `kind`) and,
++/// with the measurement on, notes it; its result is passed on.
++pub(crate) fn present(swap_chain: &IDXGISwapChain3, kind: Kind, present: impl FnOnce() -> HRESULT) -> HRESULT {
++    if !on() {
++        return present();
++    }
++    let at = gellhorn_pc::trace::now();
++    let result = present();
++    let took = gellhorn_pc::trace::now().saturating_sub(at);
++    // SAFETY: a live swap chain; the caller's present calls are serialized.
++    let id = unsafe { swap_chain.GetLastPresentCount() }.unwrap_or(0);
++    let mut state = state();
++    if state.key != swap_chain.as_raw() as usize {
++        // Another swap chain: its numbers start anew.
++        state.key = swap_chain.as_raw() as usize;
++        state.swap_chain = Some(swap_chain.clone());
++        state.sent.clear();
++        state.seen = 0;
++    }
++    state.sent.push_back(Sent { id, kind, at });
++    if state.sent.len() > 4096 {
++        state.sent.pop_front();
++    }
++    state.window.call(kind, at, took);
++    drop(state);
++    static POLLER: Once = Once::new();
++    POLLER.call_once(|| {
++        let _ = std::thread::Builder::new().name("gellhorn-pacing".into()).spawn(poll);
++    });
++    result
++}
++
++/// The host is about to make the swap chain's buffers, or the swap chain, again: ours is let go.
++pub(crate) fn forget() {
++    if on() {
++        let mut state = state();
++        state.swap_chain = None;
++        state.key = 0;
++        state.sent.clear();
++    }
++}
++
++struct Sent {
++    id: u32,
++    kind: Kind,
++    at: u64,
++}
++
++struct State {
++    swap_chain: Option<IDXGISwapChain3>,
++    key: usize,
++    /// Presents not yet seen on the screen nor passed over, oldest first.
++    sent: VecDeque<Sent>,
++    /// The number of the last present seen on the screen.
++    seen: u32,
++    window: Window,
++}
++
++static STATE: Mutex<State> =
++    Mutex::new(State { swap_chain: None, key: 0, sent: VecDeque::new(), seen: 0, window: Window::new(0) });
++static SAID_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
++
++fn state() -> std::sync::MutexGuard<'static, State> {
++    STATE.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// The thread that asks the swap chain what reached the screen.
++fn poll() {
++    let frequency = gellhorn_pc::trace::frequency();
++    loop {
++        std::thread::sleep(Duration::from_millis(1));
++        let mut state = state();
++        if let Some(swap_chain) = &state.swap_chain {
++            let mut stats = DXGI_FRAME_STATISTICS::default();
++            // SAFETY: a live swap chain (held under the lock, let go by `forget`).
++            match unsafe { swap_chain.GetFrameStatistics(&mut stats) } {
++                Ok(()) if stats.PresentCount != 0 && stats.PresentCount != state.seen => {
++                    let id = stats.PresentCount;
++                    state.seen = id;
++                    // Presents numbered before it and not seen were never shown.
++                    let mut kind = None;
++                    while let Some(front) = state.sent.front() {
++                        if front.id > id {
++                            break;
++                        }
++                        let sent = state.sent.pop_front().expect("a front");
++                        if sent.id == id {
++                            kind = Some((sent.kind, sent.at));
++                        } else {
++                            state.window.never[sent.kind as usize] += 1;
++                        }
++                    }
++                    if let Some((kind, at)) = kind {
++                        state.window.shown(kind, at, stats.SyncQPCTime as u64, stats.SyncRefreshCount, frequency);
++                    }
++                }
++                Ok(()) => {}
++                Err(e) => {
++                    state.window.errors += 1;
++                    if !SAID_UNAVAILABLE.swap(true, Relaxed) {
++                        tracing::info!(error = %e, "pacing: the swap chain's statistics are not available (said once)");
++                    }
++                }
++            }
++        }
++        let now = gellhorn_pc::trace::now();
++        if now.saturating_sub(state.window.since) >= 5 * frequency {
++            if let Some(line) = state.window.line(now, frequency) {
++                tracing::info!("{line}");
++            }
++            state.window = Window::new(now);
++        }
++    }
++}
++
++/// The sums of 5 s. Times on the performance counter; steps in its ticks.
++struct Window {
++    since: u64,
++    calls: [u32; 3],
++    last_call: Option<u64>,
++    call_steps: Vec<u64>,
++    call_took: Vec<u64>,
++    shown_count: [u32; 3],
++    never: [u32; 3],
++    /// Steps between shown pictures, ending on a generated one and on the title's.
++    into: [Vec<u64>; 2],
++    last_shown: Option<(u64, u32)>,
++    last_step: Option<u64>,
++    pairs: u32,
++    uneven: u32,
++    to_screen: Vec<u64>,
++    /// Counter ticks per refresh, from shown pictures some refreshes apart.
++    refresh: Vec<u64>,
++    errors: u32,
++}
++
++impl Window {
++    const fn new(since: u64) -> Window {
++        Window {
++            since,
++            calls: [0; 3],
++            last_call: None,
++            call_steps: Vec::new(),
++            call_took: Vec::new(),
++            shown_count: [0; 3],
++            never: [0; 3],
++            into: [Vec::new(), Vec::new()],
++            last_shown: None,
++            last_step: None,
++            pairs: 0,
++            uneven: 0,
++            to_screen: Vec::new(),
++            refresh: Vec::new(),
++            errors: 0,
++        }
++    }
++
++    fn call(&mut self, kind: Kind, at: u64, took: u64) {
++        if self.since == 0 {
++            self.since = at;
++        }
++        self.calls[kind as usize] += 1;
++        if let Some(last) = self.last_call.replace(at) {
++            self.call_steps.push(at.saturating_sub(last));
++        }
++        self.call_took.push(took);
++    }
++
++    /// A picture of `kind`, whose Present call was made at `called`, reached the screen at
++    /// `at`, at refresh number `refresh`.
++    fn shown(&mut self, kind: Kind, called: u64, at: u64, refresh: u32, frequency: u64) {
++        self.shown_count[kind as usize] += 1;
++        self.to_screen.push(at.saturating_sub(called));
++        if let Some((before, before_refresh)) = self.last_shown.replace((at, refresh)) {
++            let step = at.saturating_sub(before);
++            self.into[usize::from(kind != Kind::Generated)].push(step);
++            let refreshes = refresh.wrapping_sub(before_refresh);
++            if (1..=8).contains(&refreshes) {
++                self.refresh.push(step / u64::from(refreshes));
++            }
++            if let Some(last) = self.last_step.replace(step) {
++                self.pairs += 1;
++                // Half again as long as its neighbour, and more than a millisecond apart.
++                let (short, long) = (last.min(step), last.max(step));
++                if long * 2 > short * 3 && long - short > frequency / 1000 {
++                    self.uneven += 1;
++                }
++            }
++        }
++    }
++
++    /// The line for these 5 s; none when nothing was presented.
++    fn line(&mut self, now: u64, frequency: u64) -> Option<String> {
++        if self.calls.iter().all(|&n| n == 0) {
++            return None;
++        }
++        let seconds = (now.saturating_sub(self.since) as f64 / frequency as f64).max(1e-3);
++        let rate = |n: u32| f64::from(n) / seconds;
++        let ms = |ticks: f64| ticks * 1e3 / frequency as f64;
++        let [real, generated, kept] = self.calls;
++        let shown: u32 = self.shown_count.iter().sum();
++        let never: u32 = self.never.iter().sum();
++        let mut all: Vec<u64> = self.into.iter().flatten().copied().collect();
++        let refresh = median(&mut self.refresh);
++        Some(format!(
++            "pacing (GELLHORN_PACING): presents {:.1}/s ({:.1} the title's plain, {:.1} generated, {:.1} the title's after \
++             generated); shown {:.1}/s, never shown {:.1}/s ({} generated, {} the title's); between shown pictures {}; into a \
++             generated one median {:.1} ms, into the title's {:.1} ms; neighbouring steps uneven (one half again the other) \
++             {:.0}% of {}; between Present calls {}; a Present call took median {:.2} ms, longest {:.2}; call to screen \
++             median {:.1} ms, 90th {:.1}; refresh {:.2} ms ({:.0} Hz){}",
++            rate(real + generated + kept),
++            rate(real),
++            rate(generated),
++            rate(kept),
++            rate(shown),
++            rate(never),
++            self.never[Kind::Generated as usize],
++            self.never[Kind::Real as usize] + self.never[Kind::Kept as usize],
++            spread(&mut all, frequency),
++            ms(median(&mut self.into[0])),
++            ms(median(&mut self.into[1])),
++            100.0 * f64::from(self.uneven) / f64::from(self.pairs.max(1)),
++            self.pairs,
++            spread(&mut self.call_steps, frequency),
++            ms(median(&mut self.call_took)),
++            ms(self.call_took.iter().copied().max().unwrap_or(0) as f64),
++            ms(median(&mut self.to_screen)),
++            ms(percentile(&mut self.to_screen, 0.9)),
++            ms(refresh),
++            if refresh > 0.0 { frequency as f64 / refresh } else { 0.0 },
++            if self.errors > 0 { format!("; statistics refused {} times", self.errors) } else { String::new() },
++        ))
++    }
++}
++
++/// The `share` (0..=1) percentile of `v`, in its unit; 0 for none. Reorders `v`.
++fn percentile(v: &mut [u64], share: f64) -> f64 {
++    if v.is_empty() {
++        return 0.0;
++    }
++    let at = ((v.len() - 1) as f64 * share).round() as usize;
++    *v.select_nth_unstable(at).1 as f64
++}
++
++fn median(v: &mut [u64]) -> f64 {
++    percentile(v, 0.5)
++}
++
++/// Median, 90th and 99th percentiles and the deviation of steps on the counter, in ms.
++fn spread(v: &mut [u64], frequency: u64) -> String {
++    let ms = |ticks: f64| ticks * 1e3 / frequency as f64;
++    let n = v.len().max(1) as f64;
++    let mean = v.iter().sum::<u64>() as f64 / n;
++    let deviation = (v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n).sqrt();
++    format!(
++        "median {:.1} ms, 90th {:.1}, 99th {:.1}, deviation {:.1}",
++        ms(median(v)),
++        ms(percentile(v, 0.9)),
++        ms(percentile(v, 0.99)),
++        ms(deviation)
++    )
++}
++
++#[cfg(test)]
++#[test]
++fn the_window_tells_short_long_steps_from_even_ones() {
++    let f = 1_000_000; // a counter of microseconds
++    // Even: a picture every 16.7 ms, each refresh 16.7 ms.
++    let mut even = Window::new(0);
++    for i in 0..60u64 {
++        let kind = if i % 2 == 0 { Kind::Generated } else { Kind::Kept };
++        even.call(kind, i * 16_700, 100);
++        even.shown(kind, i * 16_700, i * 16_700 + 20_000, i as u32, f);
++    }
++    let line = even.line(1_000_000, f).unwrap();
++    assert!(line.contains("into a generated one median 16.7 ms, into the title's 16.7 ms"), "{line}");
++    assert!(line.contains("uneven (one half again the other) 0% of 58"), "{line}");
++    assert!(line.contains("refresh 16.70 ms (60 Hz)"), "{line}");
++    // Uneven: a generated picture 4 ms after the title's, then 30 ms to the next title's.
++    let mut uneven = Window::new(0);
++    let mut at = 0;
++    for i in 0..30u32 {
++        at += 30_000;
++        uneven.shown(Kind::Kept, at, at, 2 * i, f);
++        at += 4_000;
++        uneven.shown(Kind::Generated, at, at, 2 * i + 1, f);
++    }
++    uneven.call(Kind::Real, 0, 0);
++    let line = uneven.line(1_000_000, f).unwrap();
++    assert!(line.contains("into a generated one median 4.0 ms, into the title's 30.0 ms"), "{line}");
++    assert!(line.contains("100% of 58"), "{line}");
++    // Nothing presented: no line.
++    assert!(Window::new(0).line(1_000_000, f).is_none());
 +}
 diff --git a/crates/larp-gpu/src/perf_flags.rs b/crates/larp-gpu/src/perf_flags.rs
 index 8712b007..4cdb4f66 100644
@@ -28491,10 +29948,34 @@ index 4d6ce34f..6ccfc7a6 100644
 +    }
 +}
 diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
-index a979f901..f4533e00 100644
+index a979f901..99b70eb3 100644
 --- a/crates/larp-hle/src/settings.rs
 +++ b/crates/larp-hle/src/settings.rs
-@@ -233,7 +233,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
+@@ -25,8 +25,8 @@ mod menu;
+ mod share;
+ 
+ use std::path::{Path, PathBuf};
+-use std::sync::Mutex;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Mutex, OnceLock};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ 
+ use larp_game::hooks::SettingsManager;
+ use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+@@ -87,6 +87,12 @@ impl Opt {
+             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
+                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
+             }
++            // Measured (RESEARCH.md, "The title's settings by their cost on the card"): each frame reset the
++            // layer asks for kept about 1.2 GB more of the card's memory, over an 8 GB card's budget, 9 frames a
++            // second after; so the upscaler changes at the next start.
++            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) => {
++                When::Start("the game's frame reset keeps the old picture's card memory")
++            }
+             w => w,
+         }
+     }
+@@ -233,7 +239,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                  .iter()
                  .find(|c| c.text.eq_ignore_ascii_case(t))
                  .map(|c| c.value)
@@ -28503,7 +29984,7 @@ index a979f901..f4533e00 100644
          }
          Target::Field { .. } => text
              .trim()
-@@ -286,12 +286,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
+@@ -286,12 +292,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
              let key = output_size_alias(&text);
              s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(key)).map(|c| c.value)
          }
@@ -28518,7 +29999,7 @@ index a979f901..f4533e00 100644
              t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
          },
          Target::NvapiCvv => match text.trim().to_ascii_lowercase().as_str() {
-@@ -329,7 +330,7 @@ fn ours(target: Target, value: Option<f64>) {
+@@ -329,7 +336,7 @@ fn ours(target: Target, value: Option<f64>) {
              Some(2.0) => Mode::Boost,
              _ => Mode::On,
          }),
@@ -28527,7 +30008,7 @@ index a979f901..f4533e00 100644
          Target::FrameGeneration => {
              larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
          }
-@@ -373,10 +374,12 @@ fn display_choice(target: Target, text: &str) -> String {
+@@ -373,14 +380,28 @@ fn display_choice(target: Target, text: &str) -> String {
          "balanced" => Some("menu.choice.balanced"),
          "performance" => Some("menu.choice.performance"),
          "ultra performance" => Some("menu.choice.ultra_performance"),
@@ -28540,7 +30021,24 @@ index a979f901..f4533e00 100644
          "auto" => Some("menu.choice.auto"),
          _ => None,
      };
-@@ -401,6 +404,52 @@ fn ours_status(target: Target) -> String {
+-    key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
++    // Products by their own names, in every language.
++    let product = match text {
++        "dlss" => Some("NVIDIA DLSS"),
++        "fsr" => Some("AMD FSR"),
++        "dittosr" | "ditto" => Some("DittoSR"),
++        "mvfg" => Some("MVFG"),
++        _ => None,
++    };
++    match (product, key) {
++        (Some(name), _) => name.to_owned(),
++        (None, Some(k)) => larp_core::i18n::text(k).to_owned(),
++        (None, None) => text.to_owned(),
++    }
+ }
+ 
+ /// How one of the layer's own options stands, where it can say: a line
+@@ -401,6 +422,52 @@ fn ours_status(target: Target) -> String {
      }
  }
  
@@ -28593,7 +30091,7 @@ index a979f901..f4533e00 100644
  pub use extra::{set_by_menu, shader_heap_is};
  
  /// The menu's own file beside the settings file (`menu::menu_file`).
-@@ -592,6 +641,19 @@ pub fn load(path: PathBuf) {
+@@ -592,6 +659,19 @@ pub fn load(path: PathBuf) {
              ),
          }
      }
@@ -28613,7 +30111,7 @@ index a979f901..f4533e00 100644
      for o in &mut opts {
          o.running = o.wanted;
          if o.def.target != Target::Language || o.written().is_some() {
-@@ -928,6 +990,15 @@ pub unsafe fn applying(block: *mut u8) {
+@@ -928,6 +1008,15 @@ pub unsafe fn applying(block: *mut u8) {
                  format!("ours put in: {}", ours.join(", "))
              }
          );
@@ -28629,14 +30127,68 @@ index a979f901..f4533e00 100644
      }
  }
  
-@@ -1055,9 +1126,25 @@ mod tests {
+@@ -958,12 +1047,46 @@ pub unsafe fn updating(manager: usize) {
+ /// the update commits the change in the same frame. A change of the
+ /// restart list needs no update (`larp_game::settings::When::Reset`).
+ ///
++/// The stepper's sweep of the title's settings (`GELLHORN_SWEEP=<key>=<value>;...`, a test's
++/// instrument): the stepper's arm 10 + k gives the k-th key (from 1) that value, every other arm
++/// the file's, as the menu does but writing nothing (a key may come more than once, with other
++/// values); so one boot measures what each costs against the file's own (`gellhorn\run-pc.ps1
++/// -Step`). Arms under 10 are other measures' old ways.
++fn sweep() {
++    static KEYS: OnceLock<Vec<(String, String)>> = OnceLock::new();
++    static ARM: AtomicU64 = AtomicU64::new(u64::MAX);
++    let keys = KEYS.get_or_init(|| {
++        let asked = std::env::var("GELLHORN_SWEEP").unwrap_or_default();
++        asked.split(';').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect()
++    });
++    let arm = gellhorn_pc::trace::arm();
++    if keys.is_empty() || ARM.swap(arm, Ordering::Relaxed) == arm {
++        return;
++    }
++    let chosen = (arm as usize).checked_sub(11).and_then(|k| keys.get(k));
++    let mut guard = state();
++    let Some(s) = guard.as_mut() else { return };
++    for o in s.opts.iter_mut().filter(|o| keys.iter().any(|(k, _)| k == o.def.key)) {
++        let pick = chosen
++            .filter(|(k, _)| k == o.def.key)
++            .and_then(|(_, v)| o.def.choices.iter().position(|c| c.text == v));
++        if o.def.target.in_block() {
++            o.queued = Some(pick.or(o.wanted));
++        } else {
++            ours(o.def.target, pick.map(|i| o.def.choices[i].value).or(o.written()));
++        }
++    }
++    QUEUED.store(true, Ordering::Release);
++    tracing::info!(arm, "gellhorn: the sweep's settings for this arm queued");
++}
++
+ /// # Safety
+ /// `manager` must be the title's settings manager, at the entry of its
+ /// update's condition.
+ pub unsafe fn asking(manager: usize) {
+     #[cfg(feature = "diagnostics")]
+     count::asked();
++    sweep();
+     if !QUEUED.load(Ordering::Acquire) {
+         return;
+     }
+@@ -1055,9 +1178,32 @@ mod tests {
      use larp_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
  
      use super::{
 -        Opt, Pick, State, applying, env, file, get, legacy_ui_size, menu, parse, put, state,
-+        Opt, Pick, State, applying, env, f11, file, get, legacy_ui_size, menu, parse, put, state,
++        Opt, Pick, State, applying, display_choice, env, f11, file, get, legacy_ui_size, menu, parse, put, state,
      };
  
++    #[test]
++    fn products_show_their_own_names() {
++        assert_eq!(display_choice(Target::Upscaler, "fsr"), "AMD FSR");
++        assert_eq!(display_choice(Target::FrameGenerator, "dlss"), "NVIDIA DLSS");
++        assert_eq!(display_choice(Target::Upscaler, "dittosr"), "DittoSR");
++    }
++
 +    #[test]
 +    fn f11_turns_frame_generation_off_or_back_to_its_choice_and_needs_an_upscaler() {
 +        // Running (3x): off. Off or at its default, with FSR or the default upscaler: the last choice.
@@ -28656,7 +30208,7 @@ index a979f901..f4533e00 100644
      #[test]
      fn output_size_parses_exact_and_shorthand_presets() {
          let res = SETTINGS
-@@ -1149,24 +1236,36 @@ mod tests {
+@@ -1149,24 +1295,36 @@ mod tests {
  
      /// `upscaler_mode` read from a variable of its own, so no other test
      /// or the user's environment can race it.
@@ -28703,7 +30255,7 @@ index a979f901..f4533e00 100644
      #[test]
      fn upscaler_scale_env_takes_the_choice_names() {
          assert_eq!(
-@@ -1178,8 +1277,10 @@ mod tests {
+@@ -1178,8 +1336,10 @@ mod tests {
              Some(("Ultra Performance".to_owned(), 1.0 / 3.0))
          );
          assert_eq!(scale_from_env("NATIVE"), Some(("NATIVE".to_owned(), 1.0)));
@@ -28781,7 +30333,7 @@ index d6e01c82..93f0c6d0 100644
      /// changes its line and keeps the others, instead of writing a file of
      /// that one line.
 diff --git a/crates/larp-hle/src/settings/file.rs b/crates/larp-hle/src/settings/file.rs
-index a336a48e..034dbae7 100644
+index a336a48e..081d3fb0 100644
 --- a/crates/larp-hle/src/settings/file.rs
 +++ b/crates/larp-hle/src/settings/file.rs
 @@ -150,7 +150,7 @@ pub(super) fn values(setting: &Setting) -> String {
@@ -28793,8 +30345,16 @@ index a336a48e..034dbae7 100644
          When::Start(why) => format!("Takes effect at the next start ({why})."),
      }
  }
+@@ -169,6 +169,7 @@ fn localize_start_reason(why: &str) -> &str {
+         "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
+         "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
+         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
++        "the game's frame reset keeps the old picture's card memory" => "setting.start_reason.reset_memory",
+         _ => return why,
+     };
+     larp_core::i18n::text(key)
 diff --git a/crates/larp-hle/src/settings/look.rs b/crates/larp-hle/src/settings/look.rs
-index 922c342f..51347b33 100644
+index 922c342f..b6b42fcb 100644
 --- a/crates/larp-hle/src/settings/look.rs
 +++ b/crates/larp-hle/src/settings/look.rs
 @@ -1,22 +1,18 @@
@@ -28889,7 +30449,7 @@ index 922c342f..51347b33 100644
 +            ("look.section.output", &["+display_mode", "resolution", "+stretch"]),
 +            ("look.section.image", &["gamma", "exposure"]),
 +            ("look.section.language", &["language"]),
-+            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*restart"]),
++            ("look.section.menu", &["*see", "*text", "*export", "*import", "*restart"]),
 +        ],
      ),
      (
@@ -28917,6 +30477,15 @@ index 922c342f..51347b33 100644
          ],
      ),
  ];
+@@ -414,7 +410,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+                 super::extra::set(s, i, to);
+             }
+             Some(Item::See) => {
+-                let now = menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(2);
++                let now = menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0);
+                 let count = menu::SEES.len();
+                 let to = if act & RESET != 0 {
+                     menu::SEE_DEFAULT
 @@ -458,9 +454,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
  /// A row's control at the right of the list.
  #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29611,11 +31180,38 @@ index 922c342f..51347b33 100644
 +    /// A length that grows with the text, as a key's box does.
 +    fn st(&self, v: f32) -> f32 {
 +        v * self.k * self.text
-+    }
+     }
 +    /// A hairline: a whole pixel, more on a large picture.
 +    fn hair(&self) -> f32 {
 +        self.k.round().max(1.0)
-     }
++    }
++}
++
++/// The page's measures in the reference: one left edge for the mark, the title, the tabs and the list, the list's
++/// right, where the help begins, and the right edge.
++const EDGE_L: f32 = 96.0;
++const LIST_R: f32 = 1000.0;
++const HELP_L: f32 = 1120.0;
++const EDGE_R: f32 = 1824.0;
++/// The list's top and bottom, a row's height and a section title's (with what is before it).
++const LIST_TOP: f32 = 288.0;
++const LIST_BOTTOM: f32 = 948.0;
++const ROW: f32 = 56.0;
++const HEAD: f32 = 56.0;
++const HEAD_GAP: f32 = 20.0;
++/// The hairline over the foot and the foot's middle.
++const FOOT_RULE: f32 = 994.0;
++const FOOT: f32 = 1032.0;
++
++/// The baseline that sets text of `font` in the middle of `mid`.
++fn base(mid: f32, font: Font) -> f32 {
++    (mid + font.cap() / 2.0).round()
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Sign {
++    Good,
++    Doubt,
  }
  
 -/// A row's control at the right of the list, its middle at `mid`.
@@ -29646,33 +31242,6 @@ index 922c342f..51347b33 100644
 -            let cx = if on { x + wd - ht / 2.0 } else { x + ht / 2.0 };
 -            c.disc(cx, mid, r, IVORY);
 -            c.text_right(geo.x(855.0), mid, if on { yes_no.0 } else { yes_no.1 }, font, ink);
-+/// The page's measures in the reference: one left edge for the mark, the title, the tabs and the list, the list's
-+/// right, where the help begins, and the right edge.
-+const EDGE_L: f32 = 96.0;
-+const LIST_R: f32 = 1000.0;
-+const HELP_L: f32 = 1120.0;
-+const EDGE_R: f32 = 1824.0;
-+/// The list's top and bottom, a row's height and a section title's (with what is before it).
-+const LIST_TOP: f32 = 288.0;
-+const LIST_BOTTOM: f32 = 948.0;
-+const ROW: f32 = 56.0;
-+const HEAD: f32 = 56.0;
-+const HEAD_GAP: f32 = 20.0;
-+/// The hairline over the foot and the foot's middle.
-+const FOOT_RULE: f32 = 994.0;
-+const FOOT: f32 = 1032.0;
-+
-+/// The baseline that sets text of `font` in the middle of `mid`.
-+fn base(mid: f32, font: Font) -> f32 {
-+    (mid + font.cap() / 2.0).round()
-+}
-+
-+#[derive(Clone, Copy, PartialEq)]
-+enum Sign {
-+    Good,
-+    Doubt,
-+}
-+
 +/// The launcher's signs, `size` high, their middle at `mid`: a check for good news, an exclamation mark for doubt.
 +fn sign(c: &mut Canvas, x: f32, mid: f32, size: f32, sign: Sign) {
 +    let t = (size * 0.15).max(1.5);
@@ -29937,21 +31506,17 @@ index 922c342f..51347b33 100644
 +        if x1 > room1 + 0.5 {
 +            hidden_r = true;
 +            continue;
-+        }
+         }
 +        if i == v.tested && i > 0 {
 +            let tick = (x0 - gap).round();
 +            c.rect(tick, mid - g.s(9.0), tick + g.hair(), mid + g.s(9.0), EDGE, 1.0);
-         }
++        }
 +        let on = i == v.tab;
 +        c.text(x0, tbase, name, f, if on { CREAM } else if i >= v.tested { MUTED } else { LILAC }, 1.0);
 +        if on {
 +            c.rect(x0, rule - g.hair(), x1 - f.px * f.tracking, rule + g.hair(), PINK, 1.0);
 +        }
 +        end = x1;
-+    }
-+    let ch = g.s(11.0);
-+    if hidden_l {
-+        c.chevron(room0 - g.s(13.0), mid, ch, false, MUTED, 1.0);
      }
 -    let right_key = (room0 + row_len.min(room) + geo.s(35.0)).min(room1 + geo.s(35.0));
 -    for (kname, kx) in [(key_l, geo.x(48.0)), (key_r, right_key)] {
@@ -29960,9 +31525,13 @@ index 922c342f..51347b33 100644
 -        let (bw, bh) = ((kw + geo.s(12.0)).max(geo.s(30.0)), geo.s(22.0));
 -        c.rect(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, WHITE, 1.0, true);
 -        c.text(kx - kw / 2.0, tmid, kname, kf, INK);
++    let ch = g.s(11.0);
++    if hidden_l {
++        c.chevron(room0 - g.s(13.0), mid, ch, false, MUTED, 1.0);
+     }
 +    if hidden_r {
 +        c.chevron(room1 + g.s(13.0), mid, ch, true, MUTED, 1.0);
-     }
++    }
 +    let right = if hidden_r { g.x(EDGE_R) } else { end + g.s(26.0).round() + key_width(g, key_r) };
 +    key_box(c, g, right, mid, key_r);
 +}
@@ -30103,11 +31672,11 @@ index 922c342f..51347b33 100644
 +                    c.rect(bx, by, bx + w, by + h, PINK, 1.0);
                  } else {
 -                    c.rect(geo.x(lx0), geo.y(y1) - line_t, geo.x(950.0), geo.y(y1), WHITE, 0.18, false);
--                }
--                if *pending {
--                    c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), PINK);
 +                    c.outline(bx, by, bx + w, by + h, g.hair(), EDGE, 1.0);
                  }
+-                if *pending {
+-                    c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), PINK);
+-                }
 -                let label = c.fitted(label, label_font, geo.s(520.0));
 -                c.text(geo.x(lx0 + 16.0), mid, &label, label_font, ink);
 -                let label_end = geo.x(lx0 + 16.0) + c.width(&label, label_font);
@@ -30237,12 +31806,12 @@ index 922c342f..51347b33 100644
 +                    hy += note_lead;
 +                    if hy > limit {
 +                        return;
-+                    }
-+                    if n == 0 {
-+                        sign(c, hx0 + g.s(1.0), hy - (note_f.cap() / 2.0).round(), g.st(13.0), s);
                      }
 -                    c.text(geo.x(hx0), geo.y(hy), &l, f, ink);
 -                    hy += step;
++                    if n == 0 {
++                        sign(c, hx0 + g.s(1.0), hy - (note_f.cap() / 2.0).round(), g.st(13.0), s);
++                    }
 +                    c.text(hx0 + indent, hy, l, note_f, ink, 1.0);
 +                }
 +            }
@@ -30486,8 +32055,9 @@ index 922c342f..51347b33 100644
 +            foot_note: None,
              pad: false,
 -            ask_reset,
+-            see: 20,
 +            ask_reset: false,
-             see: 20,
++            see: menu::SEE_DEFAULT,
              text: 1.0,
 -            words: Words {
 -                options: "Options".into(),
@@ -30544,9 +32114,10 @@ index 922c342f..51347b33 100644
          }
 -        // The background is see-through.
 -        let (_, _, px) = paint(&sample(false), 1280, 720).unwrap();
-+        // The ground is see-through.
+-        assert!(px.iter().any(|p| p[3] == 204));
++        // The ground is whole by default: the game does not cross the text.
 +        let (_, _, px) = paint(&graphics(), 1280, 720).unwrap();
-         assert!(px.iter().any(|p| p[3] == 204));
++        assert!(px.iter().all(|p| p[3] == 255));
      }
  
 -    /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file), to compare with Darner's.
@@ -30581,10 +32152,83 @@ index 922c342f..51347b33 100644
      }
  }
 diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
-index 4e41c3f4..6b125f16 100644
+index 4e41c3f4..aa5d04f4 100644
 --- a/crates/larp-hle/src/settings/menu.rs
 +++ b/crates/larp-hle/src/settings/menu.rs
-@@ -761,7 +761,7 @@ fn act_on_controls(s: &mut State, act: u32) {
+@@ -162,9 +162,9 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
+     }
+ }
+ 
+-/// Whether the classic panel is shown: it is unless the menu file asks for the new look.
++/// Whether the classic panel is shown: only when the menu file asks for it; Port Gellhorn's look is the menu.
+ pub(super) fn classic(s: &State) -> bool {
+-    value(s, "style").as_deref() != Some("new")
++    value(s, "style").as_deref() == Some("classic")
+ }
+ 
+ /// The console chosen for the next start (true: Series S).
+@@ -182,9 +182,10 @@ pub(super) fn console_fixed() -> bool {
+ }
+ 
+ /// The see-through choices of the new look's background, in percent.
+-pub(super) const SEES: [u8; 9] = [0, 10, 20, 30, 40, 50, 60, 70, 80];
+-/// Darner's: a fifth of the game shows through.
+-pub(super) const SEE_DEFAULT: u8 = 20;
++pub(super) const SEES: [u8; 2] = [0, 10];
++/// None: the game behind does not cross the text (more than a tenth lets a bright frame take small text under
++/// 4.5:1 against the ground).
++pub(super) const SEE_DEFAULT: u8 = 0;
+ 
+ /// How much of the game shows through the new look, in percent.
+ pub(super) fn see(s: &State) -> u8 {
+@@ -282,6 +283,27 @@ fn release_step(until: Instant, now: Instant, anything: bool) -> Option<Instant>
+ 
+ /// Legacy signature kept for callers/tests without raw key list.
+ #[allow(dead_code)]
++/// A test's hook, `GELLHORN_SHOW_UI=<seconds>`: that long after the first poll the menu opens as
++/// F10 opens it (1), and fifteen seconds later gives way to F9's medium panel (2), each once; so
++/// pictures of the screen show what a player sees. 0 otherwise.
++fn shown_for_test() -> u8 {
++    static AT: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
++    static DONE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++    let at = AT.get_or_init(|| {
++        let seconds: u64 = std::env::var("GELLHORN_SHOW_UI").ok()?.trim().parse().ok()?;
++        Some(Instant::now() + Duration::from_secs(seconds))
++    });
++    let Some(at) = *at else { return 0 };
++    let now = Instant::now();
++    let due = if now >= at + Duration::from_secs(15) { 2 } else { u8::from(now >= at) };
++    if due > DONE.load(std::sync::atomic::Ordering::Relaxed) {
++        DONE.store(due, std::sync::atomic::Ordering::Relaxed);
++        due
++    } else {
++        0
++    }
++}
++
+ pub fn input(held: u32, anything: bool) -> bool {
+     input_with_keys(held, anything, &[])
+ }
+@@ -316,6 +338,18 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+         s.menu.held = if s.menu.dialog_release.is_some() { held } else { 0 };
+         return true;
+     }
++    match shown_for_test() {
++        1 if !s.menu.open => {
++            s.menu.open = true;
++            super::set_menu_open(true);
++            show(s);
++        }
++        2 if s.menu.open => {
++            close(s);
++            overlay::perf::set_size(overlay::perf::Size::Medium);
++        }
++        _ => {}
++    }
+     // While listening for a keybind press, capture the next keyboard key.
+     if s.menu.open
+         && let Some(mut rb) = s.menu.rebind
+@@ -761,7 +795,7 @@ fn act_on_controls(s: &mut State, act: u32) {
          match cur {
              ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
                  s.menu.note = Some(
@@ -30593,7 +32237,7 @@ index 4e41c3f4..6b125f16 100644
                  );
              }
              ControlRow::Bind(control_idx) => {
-@@ -959,7 +959,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
+@@ -959,7 +993,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
              } else {
                  "now"
              },
@@ -30603,7 +32247,7 @@ index 4e41c3f4..6b125f16 100644
          ControlRow::Sensitivity => (
              "Mouse sensitivity",
 diff --git a/crates/larp-hle/src/settings/share.rs b/crates/larp-hle/src/settings/share.rs
-index 034ce65b..1a27c6ef 100644
+index 034ce65b..7a64f1f2 100644
 --- a/crates/larp-hle/src/settings/share.rs
 +++ b/crates/larp-hle/src/settings/share.rs
 @@ -30,7 +30,7 @@ use super::{LAYER_KEYS, Pick, State, look, menu, parse as parse_choice, save};
@@ -30615,6 +32259,60 @@ index 034ce65b..1a27c6ef 100644
  /// The format's name and version, in `[larp-settings]`.
  const FORMAT: &str = "larp-settings";
  const VERSION: u32 = 1;
+@@ -726,7 +726,7 @@ mod tests {
+             entry(SETTINGS_SECTION, "gamma", "default"),
+             entry(SETTINGS_SECTION, "upscaler", "default"),
+             entry(MENU_SECTION, "style", "new"),
+-            entry(MENU_SECTION, "see", "30"),
++            entry(MENU_SECTION, "see", "10"),
+             entry(MENU_SECTION, "text", "large"),
+             entry(MENU_SECTION, "advisor", "0"),
+             entry(CONTROLS_SECTION, "profile", "custom"),
+@@ -750,7 +750,7 @@ mod tests {
+         let keys: Vec<&str> = plan.settings.iter().map(|&(i, _)| SETTINGS[i].key).collect();
+         assert_eq!(keys, ["gamma", "upscaler"]);
+         assert!(plan.settings.iter().all(|&(_, pick)| pick.is_none()), "default stays default");
+-        assert_eq!(plan.menu, [MenuSet::Style { classic: false }, MenuSet::See(30), MenuSet::Text("large")]);
++        assert_eq!(plan.menu, [MenuSet::Style { classic: false }, MenuSet::See(10), MenuSet::Text("large")]);
+         assert_eq!(plan.starts.len(), 1);
+         let (i, v) = plan.starts[0];
+         assert_eq!((STARTS[i].key, STARTS[i].values[v].0), ("advisor", "0"));
+@@ -872,7 +872,7 @@ mod tests {
+         let gamma = SETTINGS.iter().position(|d| d.key == "gamma").unwrap();
+         let choice = SETTINGS[gamma].choices[0].text;
+         let text = format!(
+-            "[larp-settings]\nversion = 1\n[settings]\ngamma = {choice}\nbogus = 1\nresolution = D:\\x\n[menu]\nsee = 50\n"
++            "[larp-settings]\nversion = 1\n[settings]\ngamma = {choice}\nbogus = 1\nresolution = D:\\x\n[menu]\nsee = 10\n"
+         );
+         let outcome = apply(&mut s, plan(&parse(&text).unwrap()));
+         let saved = std::fs::read_to_string(&path).unwrap_or_default();
+@@ -881,7 +881,7 @@ mod tests {
+         assert_eq!((outcome.applied, outcome.skipped.len(), outcome.ignored), (2, 1, 1));
+         assert_eq!(s.opts[gamma].wanted, Some(0));
+         assert!(saved.contains(&format!("gamma = {choice}")), "{saved}");
+-        assert_eq!(menu_file, "see = 50\n");
++        assert_eq!(menu_file, "see = 10\n");
+     }
+ 
+     #[test]
+@@ -892,7 +892,7 @@ mod tests {
+         let (v0, v1) = (STARTS[adv].values[0].0, STARTS[adv].values[1].0);
+         let text = format!(
+             "[larp-settings]\nversion = 1\n[settings]\n{k} = default\n{k} = {first}\n\
+-             [menu]\nsee = 10\nsee = 40\nadvisor = {v0}\nadvisor = {v1}\n\
++             [menu]\nsee = 0\nsee = 10\nadvisor = {v0}\nadvisor = {v1}\n\
+              [controls]\nsensitivity = 1\nsensitivity = 2\nmove_up = Up\nmove_up = Down\n",
+             k = def.key
+         );
+@@ -900,7 +900,7 @@ mod tests {
+         assert!(planned.skipped.is_empty() && planned.ignored.is_empty(), "{:?}", planned.skipped);
+         assert_eq!(planned.settings.len(), 1);
+         assert_eq!(planned.settings[0].1, Some(0), "the second line's choice");
+-        assert_eq!(planned.menu, [MenuSet::See(40)]);
++        assert_eq!(planned.menu, [MenuSet::See(10)]);
+         assert_eq!(planned.starts.len(), 1);
+         assert_eq!(STARTS[planned.starts[0].0].values[planned.starts[0].1].0, v1);
+         assert_eq!(planned.controls.sensitivity, Some(2.0));
 diff --git a/crates/larp-loader/src/console_insn.rs b/crates/larp-loader/src/console_insn.rs
 index 76c35cec..4926157d 100644
 --- a/crates/larp-loader/src/console_insn.rs
@@ -33581,6 +35279,22 @@ index 1441392d..1a8c72a7 100644
    - Ensure the game and `Larp\cache` are on an **NVMe SSD** (you can move `cache\pipelines` to another SSD with `LARP_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `settings.ini`), and optionally run `2b-Optional-Defender-Exclusion-RunAsAdmin.bat` to stop Windows Defender from scanning 75,000 `.blob` writes.
    - Since **v1.1.7 (#376)**, native Windows caches are automatically scoped by GPU and driver version (`blobs-windows-v1-...`), so you no longer need to manually wipe `cache\` after updating GPU drivers (though you can delete old legacy `cache\pipelines\blobs\` folders afterwards to reclaim ~6 GB).
  
+diff --git a/gellhorn/build-fg.ps1 b/gellhorn/build-fg.ps1
+new file mode 100644
+index 00000000..ba47ea16
+--- /dev/null
++++ b/gellhorn/build-fg.ps1
+@@ -0,0 +1,10 @@
++param([string]$What = '-p larp --release')
++# port-gellhorn: builds the gellhorn-fg branch (C:\vt-pr\larp-fg) into C:\vt-pr\larp-fg-target. Run it through
++# C:\vt-pr\tools\locked.ps1 (Idle priority, the game-run lock). Prints the build's last lines and its exit code.
++$env:CARGO_TARGET_DIR = 'C:\vt-pr\larp-fg-target'
++Set-Location (Split-Path $PSScriptRoot)
++$t = Get-Date
++cmd /c "cargo build $What 2>&1" | Select-Object -Last 60
++$code = $LASTEXITCODE
++"BUILD $What EXIT $code in $([int]((Get-Date) - $t).TotalSeconds) s"
++exit $code
 diff --git a/gellhorn/build-mem.ps1 b/gellhorn/build-mem.ps1
 new file mode 100644
 index 00000000..2e9b6aca
@@ -33649,6 +35363,42 @@ index 00000000..f9f2bd84
 +    "BUILD $($build -join ' ') EXIT $LASTEXITCODE in $([int]((Get-Date) - $t).TotalSeconds) s"
 +}
 +exit ($codes | Measure-Object -Maximum).Maximum
+diff --git a/gellhorn/run-fg.ps1 b/gellhorn/run-fg.ps1
+new file mode 100644
+index 00000000..8d686497
+--- /dev/null
++++ b/gellhorn/run-fg.ps1
+@@ -0,0 +1,30 @@
++param(
++    [string]$Save = 'City1',     # a save copy in C:\vt-pr\updata\7952987A\save-profiles
++    [int]$InWorld = 90,          # seconds from the world's first frame line to the end
++    [int]$StreamBudget = 2500,   # --stream-budget, MB (the release preset's)
++    [hashtable]$More = @{}       # more variables, set last
++)
++# port-gellhorn: one boot of the gellhorn-fg build (C:\vt-pr\larp-fg-target) through C:\vt-pr\tools\run-larp.ps1,
++# with the release preset's engine lines (as run-pc.ps1) and the pacing measurement (GELLHORN_PACING). The boots
++# share C:\vt-pr\larp-run\data\7952987A\settings.ini: it is copied before and put back after.
++$ini = 'C:\vt-pr\larp-run\data\7952987A\settings.ini'
++$kept = "$env:TEMP\settings-fg-$(Get-Date -Format 'yyyyMMdd-HHmmss').ini"
++if (Test-Path $ini) { Copy-Item $ini $kept -Force }
++$vars = @{
++    LARP_UPSCALER = 'fsr'; LARP_FRAME_GENERATION = 'off'; LARP_FRAME_RATE = '60'
++    LARP_SSE4A_PATCH = '1'; LARP_AUDIO_DECODE_THREAD = '1'; LARP_FRAME_THREAD_PRIORITY = '1'
++    LARP_CLZERO_PTR_LOOP = '1'; LARP_CLZERO_PATCH = '1'; LARP_MWAITX_PATCH = '1'; LARP_WAIT_SPIN_US = '50'
++    LARP_OPT_ASYNC_COPY = '1'; LARP_OPT_FAST_BIND = '1'; LARP_OPT_FAST_STAND = '1'; LARP_OPT_FAST_VIEWS = '1'
++    LARP_OPT_ASYNC_RESET = '1'; LARP_OPT_TEX_POOL = '1'; LARP_COPY_RUNS_ORDERED = '1'; LARP_HEAP_DEDUP = '1'
++    LARP_KEPT_MIPS_MB = '512'; LARP_LOD_HOLD = '1'; LARP_PIPELINE_WAIT_MS = '8'; LARP_FSR_VERSION = '3'
++    GELLHORN_PACING = '1'
++}
++foreach ($k in $More.Keys) { $vars[$k] = $More[$k] }
++try {
++    & C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-fg-target' -Source 'C:\vt-pr\larp-050' -Save $Save -InWorld $InWorld -StreamBudget $StreamBudget -More $vars
++} finally {
++    if (Test-Path $kept) { Copy-Item $kept $ini -Force; Remove-Item $kept }
++}
++$log = (Get-ChildItem 'C:\vt-pr\larp-run\logs\larp-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
++"PACING $log"
++Select-String -LiteralPath $log -Pattern 'pacing|frame generation|Anti-Lag|swap chain| WARN | ERROR |frame rate' | Select-Object -Last 60 | ForEach-Object { $_.Line }
 diff --git a/gellhorn/run-larp.ps1 b/gellhorn/run-larp.ps1
 new file mode 100644
 index 00000000..bf712081
@@ -33822,15 +35572,16 @@ index 00000000..5842841d
 +}
 diff --git a/gellhorn/run-pc.ps1 b/gellhorn/run-pc.ps1
 new file mode 100644
-index 00000000..268ac5c7
+index 00000000..22e6f917
 --- /dev/null
 +++ b/gellhorn/run-pc.ps1
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,39 @@
 +param(
 +    [string]$Save = 'City1',     # a save copy in C:\vt-pr\updata\7952987A\save-profiles
 +    [int]$InWorld = 150,         # seconds from the world's first frame line to the end
 +    [string]$Trace = '100,30',   # GELLHORN_TRACE: start seconds after larp starts, seconds traced ('' for none)
 +    [string]$Step = '',          # GELLHORN_STEP: seconds an arm runs[,arms] ('' for none)
++    [switch]$CardTimes,          # LARP_CARD_TIMES: the card's time by what ran (costs about 1 ms a frame)
 +    [int]$StreamBudget = 2500,   # --stream-budget, MB (the release preset's)
 +    [hashtable]$More = @{}       # more variables, set last
 +)
@@ -33847,9 +35598,10 @@ index 00000000..268ac5c7
 +    LARP_OPT_ASYNC_COPY = '1'; LARP_OPT_FAST_BIND = '1'; LARP_OPT_FAST_STAND = '1'; LARP_OPT_FAST_VIEWS = '1'
 +    LARP_OPT_ASYNC_RESET = '1'; LARP_OPT_TEX_POOL = '1'; LARP_COPY_RUNS_ORDERED = '1'; LARP_HEAP_DEDUP = '1'
 +    LARP_KEPT_MIPS_MB = '512'; LARP_LOD_HOLD = '1'; LARP_PIPELINE_WAIT_MS = '8'; LARP_FSR_VERSION = '3'
-+    LARP_CARD_TIMES = '1'; GELLHORN_OUT = $out
++    GELLHORN_OUT = $out
 +}
 +if ($Trace) { $vars.GELLHORN_TRACE = $Trace }
++if ($CardTimes) { $vars.LARP_CARD_TIMES = '1' }
 +if (-not $Step) { $vars.Remove('GELLHORN_STEP') }
 +foreach ($k in $More.Keys) { $vars[$k] = $More[$k] }
 +& C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-pc-target' -Source 'C:\vt-pr\larp-050' -Save $Save -InWorld $InWorld -StreamBudget $StreamBudget -More $vars
@@ -33910,7 +35662,7 @@ index 00000000..59fab609
 +# pipeline is made; nothing else is pressed. Read by LARP_INPUT_SCRIPT (larp-hle gameinput/script.rs).
 +h5 press A
 diff --git a/locales/de.json b/locales/de.json
-index 83535b3c..0b682da3 100644
+index 83535b3c..ec400a43 100644
 --- a/locales/de.json
 +++ b/locales/de.json
 @@ -16,6 +16,7 @@
@@ -34038,8 +35790,16 @@ index 83535b3c..0b682da3 100644
          "perf.compiling_detail": "{0} aktiv, {1} wartend",
          "perf.heaps_free": "Heap frei",
          "perf.longest": "längster",
+@@ -358,6 +373,7 @@
+         "setting.ssro_sample_count.label": "SSRO-Samples",
+         "setting.start_reason.no_update_hook": "kein Hook für die Update-Bedingung des Einstellungs-Managers",
+         "setting.start_reason.no_upscaler_or_reset": "weder DLSS noch FSR aktiv, oder kein Hook für den Frame-Reset",
++        "setting.start_reason.reset_memory": "der Bild-Neustart des Spiels behält den Grafikspeicher des alten Bildes",
+         "setting.start_reason.resolution": "der Titel erstellt Fenster und Backbuffer einmalig beim Start in dieser Größe",
+         "setting.subsurface_scatter_quality.about": "Qualität der Subsurface Scattering (Haut usw.).",
+         "setting.subsurface_scatter_quality.label": "Subsurface Scattering",
 diff --git a/locales/en.json b/locales/en.json
-index 97c57b3f..d29aed8f 100644
+index 97c57b3f..484a5940 100644
 --- a/locales/en.json
 +++ b/locales/en.json
 @@ -13,6 +13,7 @@
@@ -34158,7 +35918,7 @@ index 97c57b3f..d29aed8f 100644
          "menu.choice.auto": "auto",
          "menu.choice.balanced": "balanced",
          "menu.choice.boost": "boost",
-@@ -183,46 +190,54 @@
+@@ -183,61 +190,69 @@
          "menu.choice.off": "off",
          "menu.choice.on": "on",
          "menu.choice.performance": "performance",
@@ -34212,17 +35972,32 @@ index 97c57b3f..d29aed8f 100644
          "perf.longest": "longest",
          "perf.pipelines": "pipelines",
          "perf.shared": "shared",
-         "perf.smaller_pools": "the smaller ones",
+-        "perf.smaller_pools": "the smaller ones",
 -        "perf.unnamed_vram": "named by no pool",
-+        "perf.unnamed_vram": "other",
-         "pool.alias_pool": "alias pool, shared",
-         "pool.bind": "bind scratch, tables",
+-        "pool.alias_pool": "alias pool, shared",
+-        "pool.bind": "bind scratch, tables",
 -        "pool.copies": "title memory copies",
-+        "pool.copies": "copies of game memory",
++        "perf.smaller_pools": "the rest",
++        "perf.unnamed_vram": "driver and others",
++        "pool.alias_pool": "work memory",
++        "pool.bind": "draw tables",
++        "pool.copies": "game data",
          "pool.diagnostics": "diagnostics",
-         "pool.fed_heap": "fed graphics heap",
+-        "pool.fed_heap": "fed graphics heap",
++        "pool.fed_heap": "graphics tables",
          "pool.frame_gen": "frame generation",
-@@ -237,7 +252,7 @@
+-        "pool.geometry": "geometry pieces",
++        "pool.geometry": "geometry",
+         "pool.ray_tracing": "ray tracing",
+         "pool.read_back": "read-backs",
+         "pool.sharpen": "sharpening",
+-        "pool.streamed": "streamed textures",
+-        "pool.textures": "texture objects",
+-        "pool.upload": "upload, staging",
++        "pool.streamed": "world textures",
++        "pool.textures": "frame textures",
++        "pool.upload": "uploads",
+         "setting.alpha_transmission.about": "Quality of light through thin surfaces (leaves, cloth).",
          "setting.alpha_transmission.label": "Light through thin surfaces",
          "setting.antilag2.about": "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. AMD cards. Off by itself while frame generation runs.",
          "setting.antilag2.label": "AMD Anti-Lag 2",
@@ -34303,13 +36078,14 @@ index 97c57b3f..d29aed8f 100644
          "setting.shadow_alpha_shadow_quality.about": "Quality of shadows of see-through surfaces.",
          "setting.shadow_alpha_shadow_quality.label": "See-through shadow quality",
          "setting.shadow_alpha_tinted_shadows.about": "Tinted shadows of see-through surfaces.",
-@@ -354,13 +369,13 @@
+@@ -354,13 +369,14 @@
          "setting.ssro_sample_count.about": "Samples of the screen-space reflection and occlusion.",
          "setting.ssro_sample_count.label": "Screen-space samples",
          "setting.start_reason.no_update_hook": "no hook of the condition of the settings manager's update",
 -        "setting.start_reason.no_upscaler_or_reset": "neither DLSS nor FSR is there, or no hook of the title's frame reset",
 -        "setting.start_reason.resolution": "the title makes its window and back buffers at this size once, at start",
 +        "setting.start_reason.no_upscaler_or_reset": "neither DLSS nor FSR is there, or no hook of the game's frame reset",
++        "setting.start_reason.reset_memory": "the game's frame reset keeps the old picture's card memory",
 +        "setting.start_reason.resolution": "the game makes its window and back buffers at this size once, at start",
          "setting.subsurface_scatter_quality.about": "Quality of subsurface scattering (skin and the like).",
          "setting.subsurface_scatter_quality.label": "Subsurface scattering",
@@ -34320,7 +36096,7 @@ index 97c57b3f..d29aed8f 100644
          "setting.taa.label": "Temporal anti-aliasing",
          "setting.tessellation.about": "Tessellation level.",
          "setting.tessellation.label": "Tessellation",
-@@ -392,7 +407,7 @@
+@@ -392,7 +408,7 @@
          "setting.tex_lod_scale_slod3.label": "Texture distance, far 3",
          "setting.tex_lod_scale_slod4.about": "Texture detail distance scale, far models, level 4.",
          "setting.tex_lod_scale_slod4.label": "Texture distance, far 4",
@@ -34329,7 +36105,7 @@ index 97c57b3f..d29aed8f 100644
          "setting.texture_detail.label": "Texture detail",
          "setting.texture_quality.about": "Texture quality; no reader of it was found.",
          "setting.texture_quality.label": "Texture quality",
-@@ -400,17 +415,17 @@
+@@ -400,17 +416,17 @@
          "setting.texture_streaming_quality.label": "Texture streaming quality",
          "setting.timecycle_quality.about": "Quality of the time-of-day effects.",
          "setting.timecycle_quality.label": "Time-of-day quality",
@@ -34351,7 +36127,7 @@ index 97c57b3f..d29aed8f 100644
          "setting.upscaler_sharpening.label": "Upscaler sharpening",
          "setting.vehicle_hd_count.about": "Vehicles in high detail at once.",
          "setting.vehicle_hd_count.label": "High-detail vehicles",
-@@ -454,7 +469,7 @@
+@@ -454,7 +470,7 @@
          "share.imported": "Imported: {0} applied, {1} skipped, {2} ignored.",
          "share.restart": "Some need a restart.",
          "status.antilag2_frame_generation": "Off while frame generation runs.",
@@ -34360,7 +36136,7 @@ index 97c57b3f..d29aed8f 100644
          "status.ditto_answers": "DittoSR answers.",
          "status.ditto_version_answers": "{0} answers.",
          "status.dlss_answers": "DLSS answers.",
-@@ -464,13 +479,13 @@
+@@ -464,13 +480,13 @@
          "status.fg_fsr_active": "FSR generates {0} to each frame ({1}x), by {2}.",
          "status.fg_most": "Its most is {0}x.",
          "status.fg_mvfg_active": "MVFG generates {0} to each frame ({1}x).",
@@ -34377,7 +36153,7 @@ index 97c57b3f..d29aed8f 100644
          "status.reflex_refused": "The driver refused the mode.",
          "status.sharpen_fsr": "FSR's own sharpening (RCAS).",
          "status.sharpen_mode_hdr": "linear HDR",
-@@ -478,10 +493,10 @@
+@@ -478,10 +494,10 @@
          "status.sharpen_nis_failed": "NVIDIA Image Scaling failed: {0}.",
          "status.sharpen_nis_mode": "NVIDIA Image Scaling on DLSS's picture ({0}).",
          "status.sharpen_off": "Off.",
@@ -34392,7 +36168,7 @@ index 97c57b3f..d29aed8f 100644
      }
  }
 diff --git a/locales/es.json b/locales/es.json
-index 26662c90..1aefa7d1 100644
+index 26662c90..c13be8af 100644
 --- a/locales/es.json
 +++ b/locales/es.json
 @@ -14,6 +14,7 @@
@@ -34520,8 +36296,16 @@ index 26662c90..1aefa7d1 100644
          "perf.compiling_detail": "{0} ahora, {1} en cola",
          "perf.heaps_free": "espacio libre de montones",
          "perf.longest": "más largo",
+@@ -356,6 +371,7 @@
+         "setting.ssro_sample_count.label": "Muestras en pantalla",
+         "setting.start_reason.no_update_hook": "sin enganche de la condición de actualización del gestor de ajustes",
+         "setting.start_reason.no_upscaler_or_reset": "no hay DLSS ni FSR, o no hay enganche del reinicio de fotograma del juego",
++        "setting.start_reason.reset_memory": "el reinicio de fotogramas del juego conserva la memoria de vídeo de la imagen anterior",
+         "setting.start_reason.resolution": "el juego crea su ventana y búferes a este tamaño una vez, al iniciar",
+         "setting.subsurface_scatter_quality.about": "Calidad de la dispersión subsuperficial (piel y similares).",
+         "setting.subsurface_scatter_quality.label": "Dispersión subsuperficial",
 diff --git a/locales/fr.json b/locales/fr.json
-index 309abeab..9fe19429 100644
+index 309abeab..310c610a 100644
 --- a/locales/fr.json
 +++ b/locales/fr.json
 @@ -16,6 +16,7 @@
@@ -34649,8 +36433,16 @@ index 309abeab..9fe19429 100644
          "perf.compiling_detail": "{0} en cours, {1} en file",
          "perf.heaps_free": "espace libre tas",
          "perf.longest": "plus longue",
+@@ -358,6 +373,7 @@
+         "setting.ssro_sample_count.label": "Échantillons SSRO",
+         "setting.start_reason.no_update_hook": "aucun hook sur la condition de mise à jour des paramètres",
+         "setting.start_reason.no_upscaler_or_reset": "ni DLSS ni FSR actif, ou aucun hook de réinitialisation d'image",
++        "setting.start_reason.reset_memory": "la réinitialisation d'image du jeu garde la mémoire vidéo de l'image précédente",
+         "setting.start_reason.resolution": "le titre crée sa fenêtre et ses tampons arrière à cette taille une fois au démarrage",
+         "setting.subsurface_scatter_quality.about": "Qualité de la diffusion sous-surfacique (peau, etc.).",
+         "setting.subsurface_scatter_quality.label": "Diffusion sous-surf.",
 diff --git a/locales/pl.json b/locales/pl.json
-index bc358a6a..7723587b 100644
+index bc358a6a..d9a72d53 100644
 --- a/locales/pl.json
 +++ b/locales/pl.json
 @@ -12,6 +12,7 @@
@@ -34778,7 +36570,15 @@ index bc358a6a..7723587b 100644
          "perf.compiling_detail": "{0} teraz, {1} w kolejce",
          "perf.heaps_free": "wolne miejsce w stertach",
          "perf.longest": "najdłuższa",
-@@ -405,7 +420,7 @@
+@@ -354,6 +369,7 @@
+         "setting.ssro_sample_count.label": "Próbki odbić i okluzji",
+         "setting.start_reason.no_update_hook": "brak hooka warunku aktualizacji menedżera ustawień",
+         "setting.start_reason.no_upscaler_or_reset": "brak DLSS i FSR lub brak hooka resetu klatki gry",
++        "setting.start_reason.reset_memory": "reset klatek gry zachowuje pamięć karty z poprzedniego obrazu",
+         "setting.start_reason.resolution": "gra tworzy okno i bufory tylne w tym rozmiarze tylko raz, przy uruchomieniu",
+         "setting.subsurface_scatter_quality.about": "Jakość rozpraszania podpowierzchniowego (skóra i podobne).",
+         "setting.subsurface_scatter_quality.label": "Rozpraszanie podpowierzchniowe",
+@@ -405,7 +421,7 @@
          "setting.tree_quality.label": "Jakość drzew",
          "setting.tree_tessellation_enabled.about": "Teselacja drzew.",
          "setting.tree_tessellation_enabled.label": "Teselacja drzew",
@@ -34788,7 +36588,7 @@ index bc358a6a..7723587b 100644
          "setting.upscaler_mode.about": "Rozmiar renderowania, gdy skaluje DLSS, FSR lub DittoSR, każdy bok jako część boku wyjścia: natywna 1 (samo wygładzanie krawędzi), ultra jakość 0,77, jakość 0,667, zrównoważony 0,58, wydajność 0,5, ultra wydajność 0,333, zaokrąglone do najbliższej wielokrotności 16 pikseli.",
          "setting.upscaler_mode.label": "Tryb skalera",
 diff --git a/locales/pt-BR.json b/locales/pt-BR.json
-index 292bdc1e..4467d7bc 100644
+index 292bdc1e..bd2f9b4e 100644
 --- a/locales/pt-BR.json
 +++ b/locales/pt-BR.json
 @@ -12,6 +12,7 @@
@@ -34918,7 +36718,7 @@ index 292bdc1e..4467d7bc 100644
          "menu.page.picture": "Imagem",
          "menu.page.untested": "Não testadas",
          "menu.page_about.picture": "Lidas no código do jogo.",
-@@ -209,16 +217,23 @@
+@@ -209,29 +217,36 @@
          "menu.when.start": "próx. início",
          "overlay.compiling_pipelines": "Compilando pipelines",
          "overlay.loading_pipelines": "Carregando cache de pipelines",
@@ -34937,13 +36737,44 @@ index 292bdc1e..4467d7bc 100644
          "perf.longest": "mais longo",
          "perf.pipelines": "pipelines",
          "perf.shared": "compartilhado",
-         "perf.smaller_pools": "os menores",
+-        "perf.smaller_pools": "os menores",
 -        "perf.unnamed_vram": "não nomeada por nenhum pool",
-+        "perf.unnamed_vram": "outras",
-         "pool.alias_pool": "pool alias compart.",
-         "pool.bind": "bind scratch/tabelas",
-         "pool.copies": "cópias de memória",
-@@ -463,7 +478,7 @@
+-        "pool.alias_pool": "pool alias compart.",
+-        "pool.bind": "bind scratch/tabelas",
+-        "pool.copies": "cópias de memória",
++        "perf.smaller_pools": "o resto",
++        "perf.unnamed_vram": "driver e outros",
++        "pool.alias_pool": "memória de trabalho",
++        "pool.bind": "tabelas de desenho",
++        "pool.copies": "dados do jogo",
+         "pool.diagnostics": "diagnóstico",
+-        "pool.fed_heap": "heap gráfico alim.",
++        "pool.fed_heap": "tabelas gráficas",
+         "pool.frame_gen": "geração de quadros",
+-        "pool.geometry": "partes de geometria",
++        "pool.geometry": "geometria",
+         "pool.ray_tracing": "ray tracing",
+-        "pool.read_back": "leituras de retorno",
++        "pool.read_back": "leituras",
+         "pool.sharpen": "nitidez",
+-        "pool.streamed": "texturas streaming",
+-        "pool.textures": "objetos de textura",
+-        "pool.upload": "upload, staging",
++        "pool.streamed": "texturas do mundo",
++        "pool.textures": "texturas do quadro",
++        "pool.upload": "envios",
+         "setting.alpha_transmission.about": "Qualidade da luz através de superfícies finas (folhas, tecido).",
+         "setting.alpha_transmission.label": "Luz em superfícies finas",
+         "setting.antilag2.about": "Inicia a lógica de cada quadro o mais tarde possível para reduzir a latência de entrada. Desliga sozinho enquanto a geração de quadros roda (AMD).",
+@@ -354,6 +369,7 @@
+         "setting.ssro_sample_count.label": "Amostras em espaço de tela",
+         "setting.start_reason.no_update_hook": "sem hook da condição de atualização do gerenciador de configurações",
+         "setting.start_reason.no_upscaler_or_reset": "não há DLSS nem FSR, ou não há hook de reinício de quadros do jogo",
++        "setting.start_reason.reset_memory": "o reinício de quadros do jogo guarda a memória da placa da imagem anterior",
+         "setting.start_reason.resolution": "o jogo cria a janela e os back buffers neste tamanho uma vez, na inicialização",
+         "setting.subsurface_scatter_quality.about": "Qualidade do espalhamento subsuperficial (pele e semelhantes).",
+         "setting.subsurface_scatter_quality.label": "Espalhamento subsuperficial",
+@@ -463,7 +479,7 @@
          "status.fg_fsr_active": "FSR gera {0} para cada quadro ({1}x), por {2}.",
          "status.fg_most": "O máximo é {0}x.",
          "status.fg_mvfg_active": "MVFG gera {0} para cada quadro ({1}x).",
@@ -34953,7 +36784,7 @@ index 292bdc1e..4467d7bc 100644
          "status.fsr_answers": "FSR responde.",
          "status.fsr_version_answers": "FSR {0} responde.",
 diff --git a/locales/ru.json b/locales/ru.json
-index d2950bdf..d88320c4 100644
+index d2950bdf..5be169e2 100644
 --- a/locales/ru.json
 +++ b/locales/ru.json
 @@ -10,6 +10,7 @@
@@ -35081,7 +36912,15 @@ index d2950bdf..d88320c4 100644
      "perf.compiling_detail": "{0} сейчас, {1} в очер.",
      "perf.heaps_free": "свободно в кучах",
      "perf.longest": "макс. кадр",
-@@ -403,7 +418,7 @@
+@@ -352,6 +367,7 @@
+     "setting.ssro_sample_count.label": "Сэмплы SSRO",
+     "setting.start_reason.no_update_hook": "нет хука обновления менеджера настроек",
+     "setting.start_reason.no_upscaler_or_reset": "нет DLSS/FSR или нет хука сброса кадра",
++    "setting.start_reason.reset_memory": "сброс кадров игры удерживает видеопамять прежнего изображения",
+     "setting.start_reason.resolution": "игра создаёт окно и буферы этого размера 1 раз при запуске",
+     "setting.subsurface_scatter_quality.about": "Качество подповерхностного рассеивания (кожа и др.).",
+     "setting.subsurface_scatter_quality.label": "Рассеивание кожи (SSS)",
+@@ -403,7 +419,7 @@
      "setting.tree_quality.label": "Качество деревьев",
      "setting.tree_tessellation_enabled.about": "Тесселяция стволов и веток деревьев.",
      "setting.tree_tessellation_enabled.label": "Тесселяция деревьев",
@@ -35091,7 +36930,7 @@ index d2950bdf..d88320c4 100644
      "setting.upscaler_mode.about": "Масштаб рендера для DLSS, FSR или DittoSR: натив 1.0 (только сглаживание), ультра кач. 0.77, качество 0.667, баланс 0.58, производ. 0.5, ультра произв. 0.333.",
      "setting.upscaler_mode.label": "Режим апскейлера",
 diff --git a/locales/tr.json b/locales/tr.json
-index 3ded35b4..abbadecc 100644
+index 3ded35b4..80a0ff47 100644
 --- a/locales/tr.json
 +++ b/locales/tr.json
 @@ -13,6 +13,7 @@
@@ -35219,8 +37058,16 @@ index 3ded35b4..abbadecc 100644
          "perf.compiling_detail": "{0} şimdi, {1} sırada",
          "perf.heaps_free": "yığın boş alan",
          "perf.longest": "en uzun",
+@@ -355,6 +370,7 @@
+         "setting.ssro_sample_count.label": "SSRO örnekleri",
+         "setting.start_reason.no_update_hook": "ayar yöneticisi güncelleme koşulu hook'u yok",
+         "setting.start_reason.no_upscaler_or_reset": "DLSS ve FSR yok veya kare sıfırlama hook'u yok",
++        "setting.start_reason.reset_memory": "oyunun kare sıfırlaması önceki görüntünün ekran kartı belleğini tutar",
+         "setting.start_reason.resolution": "oyun penceresini ve arka tamponlarını başlangıçta bir kez bu boyutta oluşturur",
+         "setting.subsurface_scatter_quality.about": "Yüzey altı saçılım kalitesi (cilt vb.).",
+         "setting.subsurface_scatter_quality.label": "Yüzey altı saçılım",
 diff --git a/locales/zh-CN.json b/locales/zh-CN.json
-index ddc89263..f9e6ce38 100644
+index ddc89263..c49a0d64 100644
 --- a/locales/zh-CN.json
 +++ b/locales/zh-CN.json
 @@ -16,6 +16,7 @@
@@ -35348,8 +37195,16 @@ index ddc89263..f9e6ce38 100644
          "perf.compiling_detail": "当前 {0}，队列 {1}",
          "perf.heaps_free": "堆空闲空间",
          "perf.longest": "最长帧",
+@@ -358,6 +373,7 @@
+         "setting.ssro_sample_count.label": "屏幕空间采样",
+         "setting.start_reason.no_update_hook": "未挂钩设置管理器的更新条件",
+         "setting.start_reason.no_upscaler_or_reset": "DLSS 和 FSR 均不可用，或未挂钩游戏帧重置",
++        "setting.start_reason.reset_memory": "游戏的帧重置会保留旧画面占用的显存",
+         "setting.start_reason.resolution": "游戏仅在启动时按此尺寸创建窗口与后台缓冲区",
+         "setting.subsurface_scatter_quality.about": "次表面散射品质（皮肤等材质）。",
+         "setting.subsurface_scatter_quality.label": "次表面散射",
 diff --git a/locales/zh-TW.json b/locales/zh-TW.json
-index 1f37aba9..37ad608d 100644
+index 1f37aba9..ca3c4b6a 100644
 --- a/locales/zh-TW.json
 +++ b/locales/zh-TW.json
 @@ -15,6 +15,7 @@
@@ -35477,3 +37332,11 @@ index 1f37aba9..37ad608d 100644
          "perf.compiling_detail": "目前 {0}，佇列 {1}",
          "perf.heaps_free": "堆積可用空間",
          "perf.longest": "最長幀",
+@@ -357,6 +372,7 @@
+         "setting.ssro_sample_count.label": "螢幕空間取樣",
+         "setting.start_reason.no_update_hook": "未掛鉤設定管理員的更新條件",
+         "setting.start_reason.no_upscaler_or_reset": "DLSS 和 FSR 皆不可用，或未掛鉤遊戲幀重置",
++        "setting.start_reason.reset_memory": "遊戲的影格重置會保留舊畫面佔用的顯示記憶體",
+         "setting.start_reason.resolution": "遊戲僅在啟動時依此尺寸建立視窗與後台緩衝區",
+         "setting.subsurface_scatter_quality.about": "次表面散射品質（皮膚等材質）。",
+         "setting.subsurface_scatter_quality.label": "次表面散射",

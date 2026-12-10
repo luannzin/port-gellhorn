@@ -18,7 +18,7 @@ parado, e uns 26 dentro de uma casa. Desde então a camada própria de PC (`crat
 **30,8 quadros por segundo** na cidade, 30,8 numa casa e **33,9** na cela (0.9.0, com teto 60: a meta é 60 no
 High, e todo quadro acima de 30 aparece; a 0.8.6 ligou o Anti-Lag 2 e tirou a espera de 20 ms por quadro que o Anti-Lag
 do próprio driver da AMD fazia), e o detalhe de mundo próprio do jogo a 27,9. A 0.9.0 também devolve 832 MB de memória,
-e o launcher traz saves de outros ports com um clique. A 0.10.0 traz o visual do Port Gellhorn pra dentro do jogo: [configurações no F10, painel de desempenho no F9 e um aviso enquanto os shaders carregam](#no-jogo), e a geração de quadros mostra cada quadro feito na sua vez (58 a 61 por segundo, antes 22 a 43). Os interiores são iluminados por ray tracing de verdade, e nenhum pipeline é montado
+e o launcher traz saves de outros ports com um clique. A 0.10.0 trouxe o visual do Port Gellhorn pra dentro do jogo ([configurações no F10, painel de desempenho no F9 e um aviso enquanto os shaders carregam](#no-jogo)), mas o F10 ainda abria o painel do larp até a 0.10.1, que também deixa os dois legíveis sobre a cidade clara; a geração de quadros mostra cada quadro feito na sua vez (58 a 61 por segundo, antes 22 a 43). Os interiores são iluminados por ray tracing de verdade, e nenhum pipeline é montado
 durante o jogo. Em placas AMD ele segura os primeiros quadros com ray tracing pra placa não cair quando o mundo
 aparece, e desde a 0.6.1 o launcher resolve sozinho se ela cair mesmo assim. O F11 liga e desliga a geração de quadros
 dentro do jogo, e o launcher escolhe um perfil de qualidade pro PC, até placas de 4 GB e 8 GB de memória. O jogador
@@ -48,7 +48,7 @@ Como um jogo começa aqui:
 2. O launcher abre `larp.exe run game_scarlett_master.exe --execute --console series-s` com os valores do
    `presets\larp-rx7600.txt`: FSR 3.1 desenhando na metade do tamanho e mostrando 1920x1080, geração de frames
    desligada, limite de 30 frames por segundo, sem mods, o detalhe do mundo do jogo pela metade e mantido assim, e as
-   chaves do patch, cada linha com o seu motivo. Os quatro que o menu do larp no jogo (F10) também muda ficam no `settings.ini` do larp, os outros vão como
+   chaves do patch, cada linha com o seu motivo. Os quatro que o menu no jogo (F10) também muda ficam no `settings.ini` do larp, os outros vão como
    variáveis de ambiente. Numa RX 7600 ele soma `--stream-budget 2500`, 2.500 MB pra texturas e geometria carregadas
    aos poucos, que é o conselho do próprio larp pra placas de 8 GB.
 3. A primeira vez que abre é lenta: o larp monta os pipelines da placa no menu do jogo e guarda no cache dele. Não tem
@@ -90,7 +90,7 @@ no larp dão o motor da versão 0.2.0 (ReVIctory 0.5.0) e dizem isso:
 | Pipelines | Funciona: todos montados no menu do jogo; a primeira vez leva uns 23 minutos na 0.4.0, e o cache da 0.4.x serve à 0.5.0 também (34 a 35 até a 0.3.3), depois 34 a 46 segundos. A pasta do cache pode ser escolhida no launcher |
 | 60 quadros por segundo no High | A meta (40 primeiro): a 0.9.0 sobe o teto pra 60 e roda 30,8 quadros por segundo na cidade com o perfil da RX 7600, 33,9 na cela |
 | Memória | 832 MB de volta na 0.9.0: o larp segura 15,3 GB de memória privada na carga da cidade e 17,0 GB no máximo, sem vazamento. Disso, o código dos shaders traduzidos era 0,84 GB, só usado pra montar pipelines: a 0.9.0 relê do cache de shaders no disco (heap do processo 2.488 MB contra 3.320). Os pipelines do próprio driver da AMD seguram mais 0,95 GB |
-| O visual do Port Gellhorn no jogo | Funciona (0.10.0): as configurações (F10), o painel de desempenho (F9) e um aviso enquanto os shaders carregam, no visual e na língua do launcher. Trocar FSR ou geração de quadros pelo F10 jogando ainda não foi testado aqui (o boot de teste não aperta tecla) |
+| O visual do Port Gellhorn no jogo | Funciona (0.10.1): as configurações (F10), o painel de desempenho (F9) e um aviso enquanto os shaders carregam, no visual e na língua do launcher, conferidos na tela do jogo; a janela tem o ícone do Port Gellhorn. Na 0.10.0 o F10 ainda abria o painel do larp. Trocar o upscaler no F10 vale no próximo início: trocado jogando, o jogo guardava a memória da placa da imagem anterior e caía pra 9 quadros por segundo |
 | Quedas aleatórias num notebook com RX 7600S | Respondido pelo launcher (0.10.0): depois de uma queda jogando, ele liga sozinho as configurações que o Sherlock achou, e placas de notebook não recebem mais as da RX 7600 de mesa. A causa ainda não foi achada |
 | Cena do prólogo | Funciona, devagar: 8 a 16 frames por segundo (motor da 0.2.0) |
 | Primeira sala jogável | Funciona: cerca de 27 frames por segundo (motor da 0.2.0); ainda não medida no larp |
@@ -242,15 +242,15 @@ repositório.
 
 ## No jogo
 
-Desde a 0.10.0 o motor fala o visual do launcher também. O **F10** abre as configurações: o que cada uma faz, e se vale
+Desde a 0.10.1 o motor fala o visual do launcher também (a 0.10.0 desenhava, mas o F10 ainda abria o painel do larp). O **F10** abre as configurações: o que cada uma faz, e se vale
 na hora ou no próximo início. O **F9** passa pelos tamanhos do painel de desempenho: quadros por segundo, o tempo dos
 últimos quadros, o 1% e o 0,1% low, o processador, a placa, a memória do PC e a da placa pelo que a ocupa. Enquanto os
 shaders carregam ou são montados, um aviso no alto mostra quanto falta.
 
 | | |
 |---|---|
-| ![O menu F10: "Settings" em letras serifadas grandes, abas Graphics, HUD and stats, Display, Controls e Advanced, a linha do upscaler escolhida e, à direita, o que o upscaler faz, que vale na hora, e as opções](pictures/f10.png) | ![O painel F9 na cidade: 31 quadros por segundo, 32,7 ms, um gráfico dos últimos quadros, 1% low 13, processador 51%, placa 100%, memória 13,3 de 15,8 GB e a da placa 6,6 de 7,1 GB pelo que a ocupa](pictures/f9.png) |
-| **F10**, desenhado pelo próprio teste do motor (em inglês; no jogo, na língua do PC). | **F9**, um quadro salvo no jogo neste PC. |
+| ![O menu F10: "Configurações" em letras serifadas grandes, abas gráficos, HUD e estatísticas, tela, controles e avançado, depois qualidade, sombras, texturas, água e volumétricos do próprio jogo; o upscaler AMD FSR e o modo desempenho em 960 x 544, cada um marcado pro próximo início, e geração de quadros 2x](pictures/f10.png) | ![O painel F9 na cidade: 30 quadros por segundo, 33,3 ms, 60 na tela com a geração de quadros do FSR, um gráfico dos últimos quadros, 1% low 18, processador 36%, placa 96%, memória 13,4 de 15,8 GB e a da placa 6,6 de 7,0 GB pelo que a ocupa](pictures/f9.png) |
+| **F10** no jogo neste PC (os botões no pé são de controle porque o teste iniciou o jogo com um; no teclado aparecem teclas). | **F9**, o mesmo jogo uns segundos depois. |
 
 ![O aviso no alto: o pôr do sol do Port Gellhorn, "Carregando shaders salvos", 84200 de 84200 e a barra cheia](pictures/toast.png)
 

@@ -3681,3 +3681,136 @@ save (four) shows the living room and its TV, the very view of the House1 save, 
 In that view 0.10.0 runs as 0.9.0 does (House1: 31.2 against 30.8). So no cost of the engine is seen; why the cell
 save now wakes in the living room is not known yet (the saves are copied anew each boot, the same files, and the one
 start key is pressed at the same moment). Until it is, the cell's number is the living room's.
+
+### Frame generation's generation on a compute queue of ours (prediction)
+
+With FSR 2x the title ran 28.0 to 29.2 frames a second (35.5 to 34.2 ms) against 30.9 without it: frame
+generation costs the card 2 to 3 ms a frame, all on the graphics queue, between the title's frame and its next. Built
+(`GELLHORN_FG_ASYNC`, on unless 0; the stepper's arm 8 is the old way): the frame is copied in and FSR's preparation
+runs on the graphics queue as before; FSR's generation (its optical flow and interpolation, all compute work) runs on a
+compute queue of ours beside the title's next frame, as AMD's own swap chain runs it with `allowAsyncWorkloads`; the
+pictures go back to rest on the queue they are shown on. City1, FSR 2x, the pacing measurement on, arms 0 and 8 of
+15 s in one boot. Prediction: arm 0 1.0 to 2.0 ms a frame shorter than arm 8 in the middle (about 30 against 28.5
+frames a second), pictures shown twice the title's frames with none lost, the gap between shown pictures at the 99th
+percentile no worse than 2 ms over arm 8's; no device removed, no error line. Stop line: under 0.5 ms, set aside.
+
+Result (larp-20261209-185714, gpc-20261209-185714): arm 0 33.84 ms in the middle, 90th 50.20; arm 8 34.33, 90th
+35.67. The shown pictures' gaps in arm 0: 34 to 46 ms at the 95th percentile, 48 at the 99th (arm 8: 19 and 19.6).
+The card makes a frame's first generated picture about 36 ms after the title's present in both arms (the card runs a
+frame behind), and the list that put the pictures back to rest went on the queue they are shown on at the present,
+waiting there for the generation: the frame before's last picture, sent there later at its step, stood behind it. That
+list now goes on that queue only at a set's first show, or before it is written again. Same boot again. Prediction:
+arm 0 0.5 to 1.5 ms shorter than arm 8 in the middle, its 90th and its pictures' 95th and 99th percentiles as arm 8's.
+
+Result (larp-20261209-190621): arm 0 34.31 ms in the middle, 90th 36.54; arm 8 34.53, 90th 36.63; the pictures' gaps
+as arm 8's (19 ms at the 95th percentile, 19.2 to 24 at the 99th), the generated picture made 37 ms after the present
+in both. 0.22 ms: under the stop line. The card is full: the generation beside the next frame takes the units the next
+frame would have used. Set aside, the code removed. Frame generation's 2 to 3 ms come back only by less work on the
+card.
+
+### What the card's own timestamps cost (prediction)
+
+Every test boot since phase 0 runs with `LARP_CARD_TIMES` (`gellhorn\run-pc.ps1`): a timestamp at each list's start
+and wherever the draws change pipeline, about 1,450 kinds a frame, each written when the work before it has drained.
+Players run without it. City1, FSR 2x and the pacing measurement as the 0.10.0 gate's boot (the title at 29.2, 34.2 ms
+in the middle), with the timestamps off. Prediction: the title 1 to 3 ms a frame shorter (31.5 to 33 ms), pictures
+shown twice the title's frames, none lost. If so, every number since phase 0 is the instrumented build's, and the
+gate's numbers are said apart from the players'.
+
+Result (larp-20261209-191149): the title 33.2 ms in the middle (30.1 frames a second, 30.5 on average) against 34.2
+with the timestamps; 58.1 to 60.2 pictures shown a second, none lost, 18.5 ms between them at the 95th percentile and
+19.3 at the 99th; 9 frames over 50 ms in two minutes. The timestamps cost about 1 ms a frame. With frame generation a
+player's City1 at the RX 7600's profile (1080p, render 1280x720) shows 58 to 60 pictures a second. From here the test
+boots run without the timestamps unless a boot is about the card's time (`run-pc.ps1 -CardTimes`); numbers before
+this are the instrumented build's, about 1 ms a frame slow.
+
+### The render size against the card's time (prediction)
+
+The card holds the frame now, so a smaller render size under FSR should give it back, which is what dynamic
+resolution (phase 1, item 2) would use to hold the lock. The same boot as above at FSR's performance mode (render
+960x540 at 1080p, a 0.56 share of the pixels). Prediction: if most of the card's work goes with the pixels, the title
+from 33.2 ms to 27 to 29; if under 1.5 ms shorter, the render size is not the lever and dynamic resolution is set aside.
+
+Result (larp-20261209-191623, render 960x544): the title 29.9 ms in the middle (33.4 frames a second, 33.5 on
+average), 63 to 66 pictures shown a second, 17.4 ms between them at the 95th percentile, 18 at the 99th; no error line.
+3.3 ms shorter for 44 % fewer pixels: about a quarter of the card's frame goes with the pixels. The render size is a
+lever for the lock.
+
+### Sixty locked with frame generation at 1440p (prediction)
+
+The goal's own case: the owner's screen (2560x1440), the RX 7600's profile (FSR performance: render 1280x720),
+frame generation 2x, the title capped at 30 (`LARP_FRAME_RATE=30`, its own frame interval), so that every title frame
+gives two pictures 16.7 ms apart. At 1080p the same render size ran 33.2 ms uncapped with frame generation; at 1440p
+FSR and the generation have 1.8 times the pixels. Prediction: the title holds 30 most of the time but not all (about
+34 ms uncapped), so 55 to 59 pictures shown a second and 90 to 97 % of the gaps within 2 ms of 16.7. Locked (99 %
+within 2 ms) would mean the profile already meets the goal at 1440p.
+
+Result (larp-20261209-192148 was the same at 1080p, the file's resolution not read: 60.0 pictures shown a second,
+17.1 to 17.3 ms apart in the middle, 20 to 21 at the 95th percentile on the 155 Hz screen, the title holding its 30).
+At 1440p (`LARP_RESOLUTION=2560x1440`, larp-20261209-192621): the title 34.6 ms in the middle (28.9 frames a second),
+55 to 58 pictures shown a second, none lost, 17.4 to 18.1 ms apart in the middle, 19 to 20 at the 95th. The 1080p
+case holds the goal; the owner's 1440p is 1.5 to 2 ms of the card's frame short of it.
+
+### The title's settings by their cost on the card (prediction)
+
+An instrument: `GELLHORN_SWEEP=<key>=<value>;...` gives the stepper's arm 10 + k the k-th key's value live, through
+the settings manager as the menu does, writing nothing; every other arm has the file's. At 1440p, FSR performance,
+frame generation 2x, uncapped, arms of 10 s with the file's own between each: the RX 7600 profile against each of
+rt_directional_shadows low, rt_local_shadows low, volumetrics_quality low, lighting_quality low, bvh_quality low,
+ssro_sample_count 1, directional_screen_space_shadow_quality 0, shadow_grass_shadows low, water_quality low,
+tree_quality low, timecycle_quality low, shadow_long_shadows off. Prediction: one or two of them give back 1 ms or more
+of the title's frame (the ray-traced shadows or the volumetrics most likely), the rest under 0.5 ms; whichever gives
+1 ms with no change seen in the pictures goes into the profile.
+
+Result (larp-20261209-193525, eight arms only: the stepper held eight then, now thirty-two): the title's own values
+already have rt_directional_shadows, rt_local_shadows and bvh_quality low, so those arms changed nothing (34.72 and
+34.80 ms against 34.75). volumetrics_quality low 34.88 ms and lighting_quality low 34.85: no gain to be seen.
+
+Second sweep (prediction): the render scale live, as the menu changes it (the layer asks the title's frame reset):
+upscaler_mode balanced (0.58) and ultra performance (0.333) against performance (0.5), and four of the title's
+values that differ from low: ssro_sample_count 1 (2), rt_dynamic_shadows off, water_reflection_ssr off,
+alpha_transmission low (high). Prediction: balanced 1.5 to 2 ms longer, ultra performance 2.5 to 3.5 ms shorter;
+each change of the scale holds one or two frames over 100 ms (the reset makes the render-size targets again); the
+four values under 0.5 ms each. If a reset costs under 100 ms, a governor that steps the scale every few seconds is
+the route; if more, the scale has to change without the reset.
+
+Result (larp-20261209-194800): the first live change of the scale (balanced) took the shown rate from 60 to 9.6 and it
+never came back: 9 frames a second for the rest of the run, 41 ERRORs from the regions. The card's memory in use went
+from 2.4 GB to 6.0, then 8.0 to 9.6 GB against a budget of 7.2 GB and stayed over it: the frame reset the layer asks
+for keeps the old render size's memory. The four other values were not measured; the run was lost. So the upscaler
+and its mode now change at the next start (`Opt::when`), with the menu saying why, until the reset gives its memory
+back; the governor waits for that.
+
+### F10 and F9 in the game, as a player sees them (prediction)
+
+Until now the menu showed Port Gellhorn's look only when its file (`menu_style.ini`) said `style = new`; with no file,
+every player's case, F10 opened larp's classic panel. The pictures of 0.10.0's notes came from a test that paints the
+look alone, never from the game. Now the look is the menu unless the file says `classic`. A test's hook
+(`GELLHORN_SHOW_UI=<seconds>`) opens the menu as F10 does and gives way to F9's medium panel 15 s later; pictures of the
+whole screen while it runs. Prediction: the menu in Port Gellhorn's look over the city, then the medium panel.
+
+Result: both as predicted, but hard to read over the bright city. Measured on the screen pictures against one without
+them: the menu's ground let about a fifth of the game through (0.71 to 0.87 opaque), so its small muted text came to
+3.75:1 at worst against what was behind it; F9's card was 75 % opaque (0.53 to 0.97 measured), its muted text 3.0:1
+at worst, its labels 8 to 9.5 px at 1080p, and its memory lines in an engine's words ("alias pool, shared", "fed
+graphics heap"). Changed: the menu's ground whole by default (the one other choice lets a tenth through), F9's card
+92 % opaque, its labels 11 px and its figures a step larger, three memory lines in plain words ("world textures",
+"frame textures", "driver and others", "the rest") and no "copied" figure, a meter of ours, not a player's. Again
+(larp-20261209-203140, 0 ERRORs): over a scene of #cdb28e the menu shows #171035, nothing of the game; F9's card
+0.95 to 1.0 over the bright points. The muted text now 6.8:1 at worst in the menu and 6.4:1 in F9 (4.5:1 needed).
+
+### The game's window as a player starts it (prediction)
+
+The game's window had no icon of its own: the title registers its class with none. Now the thread that names the
+window gives it Port Gellhorn's mark (the launcher's icon, the toast's sun) for the title bar, the taskbar and Alt+Tab.
+The boot takes the player's path for what F10 shows: upscaler, its mode and frame generation in `settings.ini` as the
+launcher writes them (fsr, performance, 2x), none fixed by a variable, the keyboard's glyphs (`LARP_CONTROLS=mnk`).
+Prediction: the mark at the window's top left within a second of the first frame; F10's upscaler rows bright and
+changeable, with their names in the PC's language, keys instead of a gamepad's buttons; no ERRORs.
+
+Result (larp-20261209-210043, again larp-20261209-211658 after the fix below, 0 ERRORs each): the mark at the window's
+top left, as predicted. The title rendered 960x544 into 1920x1080, 30 frames a second, 60 shown with FSR 2x. The
+upscaler rows were bright and marked for the next start, but the upscaler read "fsr": the menu named only the test's
+stand-in values ("AMD FSR"), never the file's. It now names products by their own names (AMD FSR, NVIDIA DLSS,
+DittoSR), and the second run shows "AMD FSR". The buttons at the menu's foot stayed a pad's: the test's start press
+comes from a pad, and the menu shows the last device's; a key press switches it to keys (read in the code, not seen).
