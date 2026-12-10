@@ -30,7 +30,7 @@ the first play (see "Where things are").
   needs the memory. A small process without a window stays, backs up your saves before and after, and opens the
   launcher again when the game ends.
 - **Video.** Screen, the console the game sees, upscaler, FSR version, frame generation, frame limit. Those with F10
-  beside them can also be changed in the game, in larp's menu that F10 opens; both write larp's `settings.ini`.
+  beside them can also be changed in the game, in the menu F10 opens; both write larp's `settings.ini`.
 - **Controls.** Keyboard and mouse, or the gamepad first, and which key does what.
 - **Saves.** Backups before and after each play, backups with a name, restore, undo, zips in and out, and other
   ports' saves found on this PC and brought in with one button (or from any folder picked). No save
@@ -93,7 +93,7 @@ your PC's, and larp loads no mods (`LARP_NO_MODS=1`).
 |---|---|
 | `%LOCALAPPDATA%\larp` | What the engine keeps: saves and settings (`data\7952987A`), and its shader cache (`cache`) unless you chose another folder for it |
 | The shader cache | `%LOCALAPPDATA%\larp\cache`, or the folder `cache_dir` in `gellhorn.txt` names. The launcher gives it to larp as `LARP_CACHE_DIR` |
-| `%LOCALAPPDATA%\larp\data\7952987A\settings.ini` | Settings shared with larp's menu in the game (F10) |
+| `%LOCALAPPDATA%\larp\data\7952987A\settings.ini` | Settings shared with the menu in the game (F10) |
 | `%LOCALAPPDATA%\revictory\gellhorn.txt` | The launcher's own settings |
 | `%LOCALAPPDATA%\revictory\logs` | The game's logs: what larp printed |
 | `%LOCALAPPDATA%\revictory\data` | ReVIctory's saves, left as they were |
