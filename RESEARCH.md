@@ -4129,3 +4129,59 @@ limit, 4.5. Released as 0.11.0 at level 2. The cost is one long first start for 
 the new DXIL), said in the notes. Next on the card: `v_mul_legacy_f32` (fmul, two compares, an or and a select
 each; 761 in one heavy program) and the -0 ordering of min and max (about 8 instructions each), both in the same
 batch of translator changes, to spend one more first start on.
+
+### Where the card's 27 ms go after 0.11.0 (a measure first)
+
+The card's time by what ran (`LARP_CARD_TIMES`, about 1 ms a frame of its own), City1 at the RX 7600's profile,
+level 2, 180 s in the world. Prediction: the card's graphics queue holds 24 to 26 ms a frame; 3 to 5 ms of it is
+time between lists, the card waiting for the processor's submissions or for the copy queue; the heaviest programs
+are the compute f8425d3c03df62a0 and 39f0e9aeb156a61c and the lighting pixel programs, none over 1.5 ms. Whichever
+is larger, the waits or one program family, is the next target.
+
+Result (larp-20261210-144528, 28.6 ms with the times on, 35.0 fps): the graphics queue 24.5 to 25.3 ms a frame in
+1,425 to 1,461 kinds; 3.9 ms of it between lists, of which 1.7 ms a submission held behind its wait for the copy
+queue, 1.1 ms between the lists of one submission, 1.0 ms after the layer's copies back, 0.8 ms with the next
+submission not yet sent. The heaviest program is compute 39f0e9aeb156a61c at 0.66 ms, then FSR (0.60), compute
+8bbcbda6008eaa37 (0.55) and the ray-tracing structure builds (0.53); the card's work is spread over some 1,400 kinds.
+So the copy queue's wait is the largest single part. Its batches: 9.9 a frame of 2.1 MB, 457 microseconds on average
+from the handing over to the fence reaching it, 6 GB a second: the bytes' trip over PCIe 3.0 x8, which is why the
+uploads on the graphics queue cost more there (section 13). The bytes are the fed heap's (15.7 MB a frame in 128
+copies), taken objects' (4.4) and buffer objects' (0.6). Of the fed heap's, only ranges of 1 MB and more are compared
+with what went up before (`LARP_HEAP_DEDUP`, 13.8 MB announced, 1.5 sent); the threads' blocks go up whole.
+
+`LARP_HEAP_PAGE_DEDUP=2` (new): each block goes up as the pieces of its 4 KiB pages of the card buffer that differ
+from what a block last sent there, by a 64-bit hash of each piece kept per page; a copy of the feed's own forgets the
+pages it writes before the blocks of its send. Prediction, City1 at the profile, 180 s, level 2, 0, 2: the blocks'
+changed pages are under half their bytes, the copy queue's bytes a frame fall by 5 MB or more, and the frame is 0.5
+to 1.5 ms shorter at level 2; no picture differs.
+
+| Boot | Level | Frame (middle) | fps | Over 50 ms | Card busy |
+| --- | --- | --- | --- | --- | --- |
+| larp-20261210-150508 | 2 | 27.5 ms | 36.4 | 11 | 99 % |
+| larp-20261210-151409 | 0 | 26.5 ms | 37.7 | 13 | 95 % |
+| larp-20261210-151851 | 2 | 28.2 ms | 35.5 | 9 | 98 % |
+
+Half right: of 14.6 MB a frame in the blocks, 7.7 MB are changed pages (53 %), so 6.9 MB a frame less go over
+PCIe, in 171 copies instead of 128. But the frame is 1 to 1.7 ms longer. Either the copies' count costs the copy
+queue more than the bytes saved, or the compare's own time (each block read into memory of ours, hashed, the changed
+pieces copied again: about 2 ms of the sending thread's a frame) holds the submissions. Prediction for one boot with
+the card's times at level 2: the wait behind the copy queue is under 1.0 ms (1.7 at level 0), and the time with the
+next submission not yet sent grows by about as much; then the compare goes off the sending thread or is dropped.
+
+larp-20261210-152437 (level 2, the times on), against 144528 (level 0): the wait behind the copy queue 1.07 ms (1.73),
+the card between lists 2.50 ms (3.90), after the layer's copies back 0.41 (1.04), the next submission not yet sent
+0.09 (0.82): the compare does not hold the submissions. The copy worker's batches 1.54 MB (2.12), 392 microseconds
+to the fence (457). But the graphics queue held 27.3 to 28.3 ms a frame (24.5 to 25.3), its work 25.2 ms against
+21.0, over 6,400 to 6,900 draws a frame against 6,000 to 6,200: another scene at the same spot (traffic and people
+come as they come), its heavier programs the mesh ones (ff2afa5e9a460ff0 0.64 ms against 0.27). So the frames above
+hold the scene's spread as much as the switch. Four more boots by turns (0, 2, 0, 2), draws a frame counted with each.
+
+Stopped before those: the pictures of every level 2 boot are wrong. 152437's last minute has a blue band across the
+screen and dithered, dotted edges over the people and the trees; 151851's the dotted edges. Level 0's (151409) and
+0.11.0's are clean. So the card buffer does not hold what a block last sent there: the card writes more of the fed
+heap than the title's frame heaps 4 and 5, most likely where the title's processor sets a range to the same bytes
+each frame (a counter to zero, a table to its start) and its GPU work then changes it. A whole send puts those bytes
+back each time; a compare by what was sent cannot know they changed. The card's extra work in 152437 (its mesh
+programs 0.3 to 0.4 ms longer) fits that too. Refuted and taken out; nothing of it is in any release. The fed heap's
+bytes stay whole. (Larp's own `LARP_HEAP_DEDUP` of ranges of 1 MB and more rests on the same premise; its pictures
+have been right since 0.8.x, so its ranges are not of that kind, but it is the first suspect if a picture breaks.)
