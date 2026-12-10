@@ -3965,6 +3965,14 @@ then the limit at its new 23 to 25 ms of work plus gaps; if the frame stays at o
 hold it even writing words, or the deferral's translating threads do. A hang before the world, as in the arm above,
 ends the boot at 300 s and is looked for in that log.
 
+Result, five threads with the deferral (larp-20261210-103013, no error lines): the world came, and the frame ran 34.0
+ms (29.4 frames a second, 28.5 to 30.1 over the run) against the gate's 31.2, with larp counting the card about 100 %
+busy (91 % with eight threads and no async compute). Refuted: on this card the title's async compute beside the
+drawing takes the units the drawing would have used, and the whole is about 3 ms longer. The graphics queue's
+shorter time in 2026-12-09's boot was the drawing's time stretched less, not less work. Async compute stays off.
+The same five threads without the deferral (larp-20261210-103636): 33.9 ms (29.5 frames a second), card 94 % busy,
+53 frames over 50 ms; the deferral was not what held it.
+
 Gate for 0.10.3 (packed copies, the alias pool at its targets' residency; nothing else changed in the engine).
 Prediction: City1 profile 32 to 33 fps, card memory in use 300 to 500 MB under the 0.10.2 gate's 6,702 MB, own
 detail, house and cell as in 0.10.2 within a frame a second; no error lines.
@@ -3980,3 +3988,22 @@ Result (0 errors in each; card memory in use at the run's end against the 0.10.2
 
 290 to 580 MB less of the card in use; where the card was nearest its budget (the own detail, 93 %), nine in ten of
 the frames over 50 ms are gone. Released as 0.10.3.
+
+### Packed half floats, run as single floats (a measure first)
+
+The card holds the frame now (31 ms, larp counting it 91 % busy; neither the deferral nor the title's async compute
+moved it), so the next cut is less work on the card for the same picture. The translator turns each of the console's
+packed 16-bit float instructions (`v_pk_fma_f16`, `v_pk_mul_f16`, `v_pk_add_f16`, min, max: two half floats in one
+register, one instruction on the console's card) into about twenty single-float ones (`emit/lower.rs`, `packed16`:
+for each half a shift and a mask per operand, a conversion to f32, the operation, a conversion back, then the two
+halves packed again). DXIL has native 16-bit floats (shader model 6.2) and AMD's compiler packs pairs of them into
+the same `v_pk_` instructions on an RX 7600. How much it would give depends on how many of the heavy programs'
+instructions are packed ones.
+
+The measure: one boot with an empty cache of its own (`LARP_CACHE_DIR`), so every program is translated, and
+`LARP_SHADER_SAVE` keeping each program as the title gave it and as translated. Then, without the game, the
+heaviest programs of the card's time (pixel 4a399c417a239bc8, 659fe9cae59dbd88, 19acd330dacc8f32, 59b1ba494f18c894
+and compute f8425d3c03df62a0, 39f0e9aeb156a61c) are disassembled and their packed instructions counted. Prediction:
+the boot reaches the world after 10 to 40 minutes (translation and pipelines made afresh); packed 16-bit float
+instructions are 5 to 20 % of the heaviest programs' instructions. Under 3 % in all of them: the change is not
+worth every player's translating again, and it is set aside.
