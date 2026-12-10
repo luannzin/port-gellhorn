@@ -24,7 +24,7 @@ fn larp(dirs: &Dirs, own: &File, pc: &Pc) -> Command {
     let exe = dirs.exe();
     let mut out = clean(&exe, dirs);
     out.current_dir(exe.parent().unwrap_or(&exe));
-    out.envs(settings::variables(&own.text, settings::profile(&own.text, pc)));
+    out.envs(settings::variables(&settings::sized(&own.text, pc), settings::profile(&own.text, pc)));
     if let Some(folder) = own.get("game").and_then(|g| Path::new(g).parent()) {
         out.env("LARP_GAME_DIR", folder);
     }
@@ -191,7 +191,8 @@ mod tests {
         // (And this PC's budget, on the card the preset is for.)
         assert!(get(&got, "args").unwrap().contains("game_scarlett_master.exe --execute --console series-s"), "{got}");
         assert_eq!(get(&got, "LARP_SKIP_INTRO"), Some("1"));
-        assert_eq!(get(&got, "LARP_RESOLUTION"), Some("1920x1080"));
+        // The picture's size for this PC's monitor.
+        assert_eq!(get(&got, "LARP_RESOLUTION"), Some(settings::size(&own.text, &crate::pc::look(&dirs))));
         // The shader cache where the player put it.
         assert_eq!(get(&got, "LARP_CACHE_DIR"), cache.to_str());
         // The menu in the game can change these, so they are in its file and not in the environment.

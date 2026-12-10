@@ -10,6 +10,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME,
 };
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows_sys::Win32::Security::Cryptography::{CERT_NAME_ATTR_TYPE, CertGetNameStringW};
 use windows_sys::Win32::Security::WinTrust::*;
 use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
@@ -100,6 +101,16 @@ pub fn remote(path: &Path) -> bool {
 
 pub fn elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
+}
+
+/// The main monitor's size in pixels as Windows drives it, whatever the size of its text, or nothing.
+pub fn screen() -> (u32, u32) {
+    let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+    mode.dmSize = size_of::<DEVMODEW>() as u16;
+    if unsafe { EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut mode) } == 0 {
+        return (0, 0);
+    }
+    (mode.dmPelsWidth, mode.dmPelsHeight)
 }
 
 /// Whether Windows is set to show animations.

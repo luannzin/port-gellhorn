@@ -63,7 +63,7 @@ fn main() -> eframe::Result {
     }
     update::clean_up(&dirs);
     // For pictures of whole pages, and of the smallest window.
-    let height = if has("--shots") { 1000.0 } else { 700.0 };
+    let height = if has("--shots") { 1400.0 } else { 700.0 };
     let width = if has("--narrow") { MIN.0 } else { 960.0 };
     let icon = egui::IconData { rgba: mark::mark(), width: 32, height: 32 };
     let viewport = egui::ViewportBuilder::default()

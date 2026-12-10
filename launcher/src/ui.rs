@@ -982,7 +982,11 @@ impl App {
             _ => t("frame generation on"),
         };
         let rays = if settings::ray_tracing(&self.own.text) { t("ray tracing on") } else { t("ray tracing off") };
-        format!("{screen}, {upscaler}, {made}, {rays}")
+        let size = match settings::console(&self.own.text) {
+            "series-s" => settings::size(&self.own.text, &self.pc),
+            _ => "3840x2160",
+        };
+        format!("{screen} {size}, {upscaler}, {made}, {rays}")
     }
 
     fn memory(&self, ui: &mut Ui) {
@@ -1096,7 +1100,11 @@ impl App {
                     "series-s",
                     &[("series-s", "Series S"), ("series-x", "Series X")],
                 );
-                ui.label(muted(t("Full screen covers the main monitor. The game keeps the detail of the console it sees. Series S draws the console's 1920x1080, as larp's notes name other sizes for Series X only.")));
+                if settings::console(&self.own.text) == "series-s" {
+                    let size = settings::size(&self.own.text, &self.pc);
+                    self.own_row(ui, l("Picture size"), "size", size, &settings::SIZES.map(|s| (s, s)));
+                }
+                ui.label(muted(t("Full screen covers the main monitor. The game keeps the detail of the console it sees. Series S draws 1920x1080 or 2560x1440: 2560x1440 by itself on a monitor that big, from the RX 7600's profile up. Series X draws its own 3840x2160. The size changes at the next start.")));
             });
             section(ui, &t("Frames"), |ui| {
                 let all = [("off", l("Off")), ("performance", l("Fast")), ("balanced", l("Middle")), ("quality", l("Sharp"))];
@@ -1141,7 +1149,7 @@ impl App {
 
     /// A setting in the launcher's own file.
     fn own_row(&mut self, ui: &mut Ui, name: &str, key: &str, usual: &str, all: &[(&'static str, &str)]) {
-        let now = self.own.get(key).unwrap_or(usual).to_owned();
+        let now = self.own.get(key).filter(|v| !v.is_empty()).unwrap_or(usual).to_owned();
         if let Some(v) = setting(ui, name, &now, false, all) {
             self.set(key, v);
         }
@@ -1175,6 +1183,7 @@ impl App {
         let usual = [
             ("full_screen", "0"),
             ("console", "series-s"),
+            ("size", ""),
             ("keyboard_mouse", "1"),
             ("fsr_version", "3"),
             ("profile", "auto"),

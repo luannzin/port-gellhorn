@@ -121,7 +121,8 @@ fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
     };
     let mut out = format!(
         "Port Gellhorn launcher {}\nEngine: {:?}, from {}, {}\nWindows {}\nCard: {}, {} MB, driver {}\n{heap}Processor: \
-         {}, {} threads\nMemory: {} MB, free {} MB\nPage file: {} MB\nFree disk: {} MB\nLast exit: {}\n\nSettings\n",
+         {}, {} threads\nMemory: {} MB, free {} MB\nPage file: {} MB\nFree disk: {} MB\nMonitor: {}x{}\nLast exit: {}\n\n\
+         Settings\n",
         env!("CARGO_PKG_VERSION"),
         engine::status(dirs),
         engine::said(dirs, "from"),
@@ -136,11 +137,13 @@ fn facts(dirs: &Dirs, own: &File, pc: &Pc) -> String {
         win::memory().free >> 20,
         pc.page_file >> 20,
         pc.disk_free >> 20,
+        pc.screen.0,
+        pc.screen.1,
         own.get("last_exit").unwrap_or("none"),
     );
     let profile = settings::profile(&own.text, pc);
     out.push_str(&format!("profile {}\n", profile.key));
-    for (name, value) in settings::variables(&own.text, profile) {
+    for (name, value) in settings::variables(&settings::sized(&own.text, pc), profile) {
         out.push_str(&format!("{name}={value}\n"));
     }
     let menu = fs::read_to_string(dirs.menu_file()).unwrap_or_default();

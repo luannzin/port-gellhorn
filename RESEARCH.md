@@ -4260,6 +4260,11 @@ FSR performance. Next: the same in House1 and the cell and over a longer run, th
 
 House1 at the same settings (larp-20261210-171037, 0 errors): 33.5 ms in the middle but 28.4 a second on average,
 62 frames over 50 ms, one over 100; shown 54.6 to 58.1. The house misses the held 30 where the city keeps it.
+Cell1 (larp-20261210-171436, 0 errors): 33.3 ms in the middle, 28.8 on average, 100 frames over 50 ms and 14 over
+100, the card 86 % busy (the processor's stalls, as at 1080p); shown 54.2 to 60.3. City1 over ten minutes
+(larp-20261210-171832, 0 errors): 33.3 ms in the middle, 29.9 a second on average, 17 frames over 50 ms, none over
+100, the card 97 % busy, shown 59.6 to 60.0 in the last half minute. The city holds the goal's first row for ten
+minutes; the house and the cell are 1 to 2 ms of the card's frame short, the cell's long frames the processor's.
 
 ### The player's picture at 2560x1440 (prediction)
 
@@ -4273,6 +4278,12 @@ Prediction: 1080p 21 to 24 ms; 1440p 27 to 29 ms, near the gate's 26.4 at 1080p 
 rendered) plus FSR's larger output and the passes sized from it; no error in either. If 1440p lands under 30 ms,
 the launcher takes the main monitor's 2560x1440 by itself from the RX 7600's profile up: a sharper picture on the
 monitor it is shown on, for about a fifth of the frame rate.
+
+Result, both 0 errors: 1920x1080 (larp-20261210-173042, 960x544 rendered) 26.6 ms in the middle, 37.6 a second, 8
+frames over 50 ms, the card 87 % busy; 2560x1440 (larp-20261210-173536, 1280x720 rendered) 27.6 ms, 36.2 a second,
+10 over 50 ms and one over 100 (101 ms), the card 98 % busy. The 1080p half was wrong: at 960x544 the frame is the
+processor's (the card idles 13 %), so the 1440p picture costs 1 ms, not a fifth. The launcher now takes 2560x1440 by
+itself on Series S where the main monitor has it, from the RX 7600's profile up (0.12.0), and offers both sizes.
 
 ### The shader cache only grows
 

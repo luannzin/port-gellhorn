@@ -378,7 +378,10 @@ mod tests {
         fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
         tidy(&dirs, &mut own, "32.0.32029.2010");
         assert!(old.exists() && blobs("002000007d1d07da").exists());
-        assert!(!blobs("001f00007d0007d0").exists() && !cache.join(r"pipelines\blobs-windows-v1-card-driver-plain").exists());
+        assert!(
+            !blobs("001f00007d0007d0").exists()
+                && !cache.join(r"pipelines\blobs-windows-v1-card-driver-plain").exists()
+        );
         assert!(cache.join(r"pipelines\created-pipelines.bin").exists());
         fs::remove_dir_all(dirs.local).unwrap();
     }

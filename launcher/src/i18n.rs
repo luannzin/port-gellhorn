@@ -344,9 +344,10 @@ const LINES: &[(&str, &str)] = &[
     ("Full screen", "Tela cheia"),
     ("Window", "Janela"),
     ("Console the game sees", "Console que o jogo vê"),
+    ("Picture size", "Tamanho da imagem"),
     (
-        "Full screen covers the main monitor. The game keeps the detail of the console it sees. Series S draws the console's 1920x1080, as larp's notes name other sizes for Series X only.",
-        "Tela cheia cobre o monitor principal. O jogo mantém o detalhe do console que ele vê. O Series S desenha os 1920x1080 do console, porque as notas do larp só citam outros tamanhos pro Series X.",
+        "Full screen covers the main monitor. The game keeps the detail of the console it sees. Series S draws 1920x1080 or 2560x1440: 2560x1440 by itself on a monitor that big, from the RX 7600's profile up. Series X draws its own 3840x2160. The size changes at the next start.",
+        "Tela cheia cobre o monitor principal. O jogo mantém o detalhe do console que ele vê. O Series S desenha 1920x1080 ou 2560x1440: 2560x1440 sozinho num monitor desse tamanho, do perfil da RX 7600 pra cima. O Series X desenha os 3840x2160 dele. O tamanho muda na próxima vez que o jogo abrir.",
     ),
     ("Frames", "Quadros"),
     ("Upscaler", "Upscaler"),

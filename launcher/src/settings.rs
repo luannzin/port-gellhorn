@@ -610,10 +610,9 @@ pub fn variables(own: &str, profile: &Profile) -> BTreeMap<String, String> {
     if let Some(version) = get(own, "fsr_version").filter(|v| ["3", "4"].contains(v)) {
         put("LARP_FSR_VERSION", version);
     }
-    // The Series S's own output, whatever settings.ini holds. larp's notes name other sizes for Series X only (another
-    // one stops at +0x247af2d), and every run here was at this one.
+    // The picture's size on Series S (`sized`), whatever settings.ini holds: another one stops at +0x247af2d.
     if console(own) == "series-s" {
-        put("LARP_RESOLUTION", "1920x1080");
+        put("LARP_RESOLUTION", chosen_size(own).unwrap_or(SIZES[0]));
     }
     if !ray_tracing(own) {
         put("LARP_RAY_TRACING", "off");
@@ -653,6 +652,27 @@ pub fn arguments(own: &str, menu: &str, profile: &Profile) -> Vec<String> {
 /// The console the game sees.
 pub fn console(own: &str) -> &'static str {
     if get(own, "console") == Some("series-x") { "series-x" } else { "series-s" }
+}
+
+/// The picture's sizes on Series S: the console's own, and 2560x1440, whose UI memory larp's patch sizes as well
+/// (RESEARCH.md, "Sixty shown at 1440p from the 1080p profile's render size": three minutes of the city, no error).
+pub const SIZES: [&str; 2] = ["1920x1080", "2560x1440"];
+
+fn chosen_size(own: &str) -> Option<&'static str> {
+    SIZES.into_iter().find(|s| get(own, "size") == Some(*s))
+}
+
+/// The picture's size on Series S: the one chosen (`size`), else 2560x1440 where the main monitor has as many pixels
+/// and the profile is the RX 7600's or one above it, else the console's own.
+pub fn size(own: &str, pc: &Pc) -> &'static str {
+    let big = pc.screen.0 >= 2560 && pc.screen.1 >= 1440;
+    let strong = PROFILES[3..].iter().any(|p| p.key == profile(own, pc).key);
+    chosen_size(own).unwrap_or(SIZES[usize::from(big && strong)])
+}
+
+/// The launcher's settings with the picture's size in them, chosen or not, for `variables`.
+pub fn sized(own: &str, pc: &Pc) -> String {
+    with(own, "size", size(own, pc))
 }
 
 #[cfg(test)]
@@ -861,10 +881,35 @@ pub mod tests {
         assert!(!env.contains_key("LARP_X") && !env.contains_key("PATH") && !env.contains_key("larp_y"));
     }
 
+    /// On Series S, the picture is the main monitor's 2560x1440 from the RX 7600's profile up, unless the player chose.
+    #[test]
+    fn the_picture_is_the_monitors_from_the_rx_7600s_profile_up() {
+        let pc = |w, h| Pc {
+            card: "AMD Radeon RX 7600".into(),
+            card_bytes: 8 << 30,
+            ram: 16 << 30,
+            screen: (w, h),
+            ..Default::default()
+        };
+        assert_eq!(size("", &pc(2560, 1440)), "2560x1440");
+        assert_eq!(size("", &pc(3840, 2160)), "2560x1440");
+        assert_eq!(size("", &pc(1920, 1080)), "1920x1080");
+        assert_eq!(size("", &pc(0, 0)), "1920x1080", "a monitor Windows did not say");
+        assert_eq!(size("profile=low\n", &pc(2560, 1440)), "1920x1080");
+        assert_eq!(size("size=1920x1080\n", &pc(2560, 1440)), "1920x1080");
+        assert_eq!(size("size=\n", &pc(2560, 1440)), "2560x1440", "reset");
+        assert_eq!(size("size=3840x2160\n", &pc(1920, 1080)), "1920x1080");
+        let output = |own: &str| variables(&sized(own, &pc(2560, 1440)), CARD).get("LARP_RESOLUTION").cloned();
+        assert_eq!(output("").as_deref(), Some("2560x1440"));
+        assert_eq!(output("size=1920x1080\n").as_deref(), Some("1920x1080"));
+        assert_eq!(output("console=series-x\n"), None);
+        assert_eq!(variables("size=2560x1440 \n", CARD)["LARP_RESOLUTION"], "2560x1440");
+    }
+
     /// The starts known to crash (larp's troubleshooting-and-crashes.md), none of which a choice here may make, nor
     /// anything larp's menu left in settings.ini: on Series S, a render scale of 1 (+0x2219650 during the boot screens)
-    /// and another output size (+0x247af2d at the first frame). Variables that would win over the output size are never
-    /// set, and a player's own do not reach larp (`work::clean`).
+    /// and an output size other than 1920x1080 or 2560x1440 (+0x247af2d at the first frame). Variables that would win
+    /// over the output size are never set, and a player's own do not reach larp (`work::clean`).
     #[test]
     fn no_choice_starts_a_known_crash() {
         let menus = ["", "upscaler_mode = native\n", "upscaler_mode = 1\n", "upscaler = off\nupscaler_mode = native\n"];

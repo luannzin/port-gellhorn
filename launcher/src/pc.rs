@@ -38,6 +38,8 @@ pub struct Pc {
     pub page_file: u64,
     pub disk_free: u64,
     pub elevated: bool,
+    /// The main monitor's width and height in pixels.
+    pub screen: (u32, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +86,7 @@ pub fn look(dirs: &Dirs) -> Pc {
         page_file: memory.page_file,
         disk_free: win::disk_free(&dirs.local),
         elevated: win::elevated(),
+        screen: win::screen(),
     }
 }
 
