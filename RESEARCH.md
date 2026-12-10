@@ -4007,3 +4007,125 @@ and compute f8425d3c03df62a0, 39f0e9aeb156a61c) are disassembled and their packe
 the boot reaches the world after 10 to 40 minutes (translation and pipelines made afresh); packed 16-bit float
 instructions are 5 to 20 % of the heaviest programs' instructions. Under 3 % in all of them: the change is not
 worth every player's translating again, and it is set aside.
+
+Result (larp-20261210-104125, no error lines; the menu after 270 s, the world after 442 s with every program
+translated; 18,870 programs saved). The packed instructions alone are a small share, but every instruction that
+writes a half is not:
+
+| Program | Card time | Vector ALU (console) | Writing a half: scalar + packed halves | Translated DXIL | Narrowings in it |
+| --- | --- | --- | --- | --- | --- |
+| pixel 4a399c417a239bc8 | 0.87 ms | 271 | 67 + 12 | 4,960 | 91 |
+| pixel 659fe9cae59dbd88 | 0.67 ms | 475 | 171 + 56 | 12,307 | 233 |
+| pixel 19acd330dacc8f32 | 0.63 ms | 3,998 | 60 + 0 | not read | |
+| pixel 59b1ba494f18c894 | 0.44 ms | 473 | 166 + 56 | not read | |
+| compute f8425d3c03df62a0 | | 389 | 88 + 144 | 11,310 | 208 |
+| compute 39f0e9aeb156a61c | | 11,597 | 2 + 0 | 14,624 | 2 |
+
+The translator narrows each f32 result to a half on its bits (`f16_bits`: rounding to nearest even, denormals,
+overflow and NaN by integer compares and selects), about 40 instructions each, because D3D's `f32tof16` may round
+toward zero. In 659fe9cae59dbd88 that is about 9,300 of its 12,307 instructions: three quarters of the program is
+rounding. DXIL's native halves (shader model 6.2, `-enable-16bit-types`) have `fptrunc`, which rounds to nearest
+even by definition: one conversion. Toward zero (`v_cvt_pkrtz_f16_f32`, the title's packed exports) is the same
+conversion stepped back by one where it went past the value, about 8 instructions.
+
+Built: `LARP_NATIVE_F16` (on by default where the device answers `D3D12_OPTIONS4.Native16BitShaderOpsSupported`;
+`0` turns it off), the module's flags, feature bits and data layout as DXC writes them for 16-bit types, and the
+choice in the translation cache's key. First check offline, no game: `larp translate --validate --pipelines` over
+the 18,870 saved programs, off and on, counting IR instructions, validator results and pipelines the driver made.
+Prediction: on, 25 to 45 % fewer IR instructions over all programs, every program that validated off validates
+on, the same number of pipelines. Then one boot at the profile, City1 (a cold cache for the new key): the frame
+2 to 6 ms shorter than the 0.10.3 gate's 31.1 ms (32.1 fps; card 91 % busy). Under 1 ms: the halves were not where the card's
+time goes, and it ships only if the picture is the same.
+
+First offline result, the four heaviest programs alone (`larp translate --validate --pipelines`, DXIL counted with
+`dxc -dumpbin`): all four validate and the AMD driver makes all four pipelines, off and on.
+
+| Program | DXIL instructions off | on |
+| --- | --- | --- |
+| pixel 4a399c417a239bc8 | 4,963 | 1,325 |
+| pixel 659fe9cae59dbd88 | 12,343 | 3,027 |
+| pixel 19acd330dacc8f32 | 16,340 | 15,693 |
+| compute f8425d3c03df62a0 | 11,273 | 2,953 |
+
+(19acd330dacc8f32's own weight is elsewhere: 761 `v_mul_legacy_f32`, each a product, two compares, an or and a
+select, since DXIL has no product where zero wins.)
+
+A second level built beside it: `LARP_NATIVE_F16=2` (the default) also computes the halves' sums, differences,
+products and multiply-adds as halves (scalar and packed; the maximum, minimum and median keep the f32 path, whose
+order of -0 and +0 DXIL's FMax and FMin do not give; MODE rounding toward zero keeps it too). Level 1 is the
+narrowing alone. The DXIL barely changes in count at level 2 (4,963 / 12,343 / 11,273 at 0; 1,325 / 3,027 / 2,953
+at 1; 1,339 / 3,023 / 2,889 at 2): each half operation loses its two widenings and its narrowing, and the driver
+can use the card's 16-bit instructions on the halves where they lie. All four validate and make pipelines at each
+level. The whole saved set at level 2 is checked the same way before the boots, which compare levels 2 and 0 from a
+cold cache each (the key changed for both).
+
+The whole set at level 2 (eight processes, 61 minutes, the pipelines being most of it): 18,870 programs, 18,863
+emitted (7 not, of two kinds the translator already refused), and the AMD driver made a pipeline of every one
+emitted. The validator's 116 complaints are all of kinds that are not about halves (mesh output size over 32,768,
+signatures not matching the module's); over the first two of the sixteen folders, level 0 gives the same 15
+complaints, program for program.
+
+Result, City1 at the profile (no error lines in any; the same evening; 180 s in the world each):
+
+| Boot | Level | Menu after | Frame (middle) | fps (middle / average) | Card busy | Over 50 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| larp-20261210-124539 | 2, cold | 1,540 s | 27.4 ms | 36.5 / 35.9 | 97 % | 12 |
+| larp-20261210-131542 | 2, warm | 46 s | 26.7 ms | 37.5 / 36.6 | 93 % | 15 |
+| larp-20261210-132043 | 0 | 278 s | 31.2 ms | 32.1 / 32.0 | 100 % | 9 |
+
+4.5 ms less a frame, 17 % more frames, at the top of the prediction's 2 to 6 ms. The pictures of the last minute
+(frame-10059 against frame-23870) show the same light, shadows and colours; only the passing traffic differs.
+
+The price is one slow first start: the translations of every program with halves are new, so is the DXIL the
+driver compiles, and its cache has none of it. With this PC's list of 88,210 pipelines from earlier runs, the menu
+came after 1,540 s, beside the 11 minutes of a first try stopped early (about 2,000 made, kept). Level 0 needs no
+new compile (its DXIL is as before; only the translation cache's key changed), so its first start was 278 s.
+
+The release gate at level 2 (no error lines in any):
+
+| Place | 0.10.3's gate | Level 2 |
+| --- | --- | --- |
+| City, profile (133155) | 32.1 fps | 36.0 fps (27.8 ms), 11 frames over 50 ms |
+| City, the game's own detail, 5 minutes (133643) | 28.9 fps, 18 over 50 ms | 30.0 fps (33.3 ms), 46 over 50 ms, 2 over 100 |
+| House (134339) | 32.6 fps | 33.6 fps (29.8 ms), 74 over 50 ms, none over 100 |
+| Prologue's cell (134732) | 37.3 fps | 35.8 fps (27.9 ms), 51 over 50 ms, 2 over 100 |
+
+The cell lower and more long frames than 0.10.3's gate of the morning. Prediction for the same evening's A/B
+(Cell1 and House1 at level 0, then Cell1 at level 2, 120 s each): level 0 is 2 to 5 ms slower in both; if the
+cell at level 0 is as fast as at level 2, the cell's number is the evening's spread, not the halves, and the long
+frames are counted against level 0's own.
+
+| Boot | Place, level | Frame (middle) | fps | Over 50 / 100 ms | Card busy |
+| --- | --- | --- | --- | --- | --- |
+| larp-20261210-135232 | Cell, 0 | 25.9 ms | 38.6 | 47 / 2 | 92 % |
+| larp-20261210-135632 | House, 0 | 30.9 ms | 32.4 | 50 / 0 | 99 % |
+| larp-20261210-140021 | Cell, 2 | 29.8 ms | 33.6 | 84 / 3 | 96 % |
+| larp-20261210-140406 | House, 2 | 29.4 ms | 34.0 | 39 / 0 | 98 % |
+
+Wrong for the cell: level 2 is 2 to 4 ms slower there (27.9 and 29.8 ms against 25.9, and 0.10.3's 26.8 of the
+morning), while the house gains 1.5 ms and the city 4.5. Something the cell draws got slower. Next: the card's time
+by program (`LARP_CARD_TIMES`) in the cell at level 0 and level 2. Prediction: one to a few programs carry the 2 to
+4 ms, programs with packed or scalar half arithmetic (level 2's part), not the narrowing alone.
+
+Wrong again, the other way: with the card's times on, level 0 ran the cell at 32.2 ms (larp-20261210-140849) and
+level 2 at 27.3 ms (141238). Of the programs in both runs' heaviest forty, none is slower at level 2 by more than
+0.15 ms a frame; the heavy ones are faster (a pixel program 1.26 to 1.01 ms, a compute one 0.87 to 0.57). The card's
+graphics queue held 29.5 to 30.1 ms a frame in every 150-frame window at level 0, and at level 2 24.5 ms, falling to
+18.6 in the last two windows: the cell's own scene moves under the boots, by more than the halves' difference. Over
+five cell boots, level 0 25.9 and 32.2 ms, level 2 27.9, 29.8 and 27.3. The cell is no place for an A/B of a few ms;
+the city's spot is (level 0 31.2 ms both in the morning and the evening, level 2 26.7 and 27.8).
+
+Long frames, the game's own detail in the city, 5 minutes, the same evening (prediction: level 2 has no more frames
+over 50 ms than level 0; the morning's 18 against 46 was two boots apart):
+
+| Boot | Level | Frame (middle) | fps (middle / average) | Over 50 / 100 ms | Card busy |
+| --- | --- | --- | --- | --- | --- |
+| larp-20261210-141714 | 0 | 34.2 ms | 29.2 / 29.2 | 116 / 2 | 98 % |
+| larp-20261210-142413 | 2 | 33.6 ms | 29.8 / 29.3 | 123 / 2 | 94 % |
+
+Held: the long frames are the evening's, at both levels (the morning's 0.10.3 had 18). At the game's own detail the
+processor's path is the limit, so the halves give 0.6 ms there; on the RX 7600's profile, where the card is the
+limit, 4.5. Released as 0.11.0 at level 2. The cost is one long first start for every player (the driver compiles
+the new DXIL), said in the notes. Next on the card: `v_mul_legacy_f32` (fmul, two compares, an or and a select
+each; 761 in one heavy program) and the -0 ordering of min and max (about 8 instructions each), both in the same
+batch of translator changes, to spend one more first start on.

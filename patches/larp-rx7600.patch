@@ -720,6 +720,61 @@ index ebc492ba..799a88dd 100644
 +        assert!(finished.load(Ordering::Acquire));
      }
  }
+diff --git a/apps/larp/src/translate.rs b/apps/larp/src/translate.rs
+index 95f70204..82e5a997 100644
+--- a/apps/larp/src/translate.rs
++++ b/apps/larp/src/translate.rs
+@@ -25,6 +25,8 @@ struct Tally {
+     programs: usize,
+     translated: usize,
+     instructions: usize,
++    /// Bytes of DXIL emitted (port-gellhorn: what a translator change costs or saves).
++    dxil_bytes: usize,
+     structured: usize,
+     vector: usize,
+     guarded: usize,
+@@ -109,6 +111,7 @@ impl Tally {
+         self.programs += other.programs;
+         self.translated += other.translated;
+         self.instructions += other.instructions;
++        self.dxil_bytes += other.dxil_bytes;
+         self.structured += other.structured;
+         self.vector += other.vector;
+         self.guarded += other.guarded;
+@@ -182,6 +185,8 @@ pub fn run(
+     if let Some(n) = std::env::var("LARP_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
+         larp_shader::emit::set_host_max_wave(n);
+     }
++    // port-gellhorn: native halves as on a host that runs them, at `LARP_NATIVE_F16`'s level.
++    larp_shader::emit::set_native_16bit(true);
+     let dll = validate.then(Validator::default_path).flatten();
+     if validate {
+         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
+@@ -278,8 +283,8 @@ pub fn run(
+         t.io_raised, t.io_programs, t.interpolated, t.vertex_values, t.exports, t.compressed
+     );
+     println!(
+-        "DXIL         {} emitted of {} vertex and pixel programs; {} validated, {} pipelines",
+-        t.emitted, t.emit_programs, t.validated, t.pipelines
++        "DXIL         {} emitted of {} vertex and pixel programs; {} validated, {} pipelines ({} bytes in all)",
++        t.emitted, t.emit_programs, t.validated, t.pipelines, t.dxil_bytes
+     );
+     println!(
+         "             {} emitted of {} compute programs; {} validated, {} pipelines",
+@@ -479,6 +484,13 @@ fn translate_program(
+                     Ok(mut shader) => {
+                         *counter(t, p.stage, 1) += 1;
+                         emitted = true;
++                        t.dxil_bytes += shader.dxil.len();
++                        // port-gellhorn: `LARP_SHADER_SAVE=<dir>`, each translation as the layer saves it.
++                        if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE") {
++                            let dir = PathBuf::from(dir);
++                            let _ = std::fs::create_dir_all(&dir);
++                            let _ = std::fs::write(dir.join(format!("{hash}.{:?}.dxil", p.stage)), &shader.dxil);
++                        }
+                         // Kills whose killed lanes go on with their quad.
+                         let [by_quad, on] = emit::live_quads_lowered();
+                         if by_quad + on > 0 {
 diff --git a/crates/gellhorn-pc/Cargo.toml b/crates/gellhorn-pc/Cargo.toml
 new file mode 100644
 index 00000000..be47761e
@@ -19419,7 +19474,7 @@ index b29efb8b..a5a14442 100644
      let mut free = BTreeMap::new();
      if HEAP > len {
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index bee38bd0..5e5b6f18 100644
+index bee38bd0..3fc07d80 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -297,6 +297,34 @@ struct GenSpans {
@@ -20077,7 +20132,22 @@ index bee38bd0..5e5b6f18 100644
  /// Ends the run on a host GPU failure: what failed, the removal reason and
  /// the debug layer's first error, if any (`LARP_D3D12_DEBUG=1` names
  /// the command, on a D3D12 that has the layer).
-@@ -3179,6 +3572,14 @@ impl Drop for Scratch {
+@@ -2170,6 +2563,14 @@ fn create() -> windows::core::Result<Host> {
+             );
+             larp_shader::emit::set_host_max_wave(effective_wave);
+         }
++        // port-gellhorn: native 16-bit types where the host runs them (the console's halves).
++        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
++        let native16 = device
++            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
++            .is_ok()
++            && o4.Native16BitShaderOpsSupported.as_bool();
++        larp_shader::emit::set_native_16bit(native16);
++        tracing::info!(supported = native16, level = larp_shader::emit::native_16bit_level(), "host device: 16-bit shader types");
+         let messages = debug
+             .then(|| device.cast::<ID3D12InfoQueue>().ok())
+             .flatten();
+@@ -3179,6 +3580,14 @@ impl Drop for Scratch {
      }
  }
  
@@ -20092,7 +20162,7 @@ index bee38bd0..5e5b6f18 100644
  const SCRATCH_CHUNK: u64 = 4 << 20;
  /// A list's first chunk: most
  /// lists put a few constants or a rectangle's corners there, and every
-@@ -3831,6 +4232,12 @@ struct Deferred {
+@@ -3831,6 +4240,12 @@ struct Deferred {
      /// Host copies whose card buffer is the layer's that the list's commands
      /// read or write, each once, by pointer ([`HostList::hold_copy`]).
      copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
@@ -20105,7 +20175,7 @@ index bee38bd0..5e5b6f18 100644
      /// What else the list's commands need alive until it has run: a DLSS
      /// feature it evaluated (`crate::dlss`).
      held: Vec<Box<dyn std::any::Any + Send>>,
-@@ -3909,6 +4316,7 @@ impl Deferred {
+@@ -3909,6 +4324,7 @@ impl Deferred {
              kept,
              kept_ids,
              copies_held,
@@ -20113,7 +20183,7 @@ index bee38bd0..5e5b6f18 100644
              held,
              refreshed,
              textures,
-@@ -3931,11 +4339,49 @@ impl Deferred {
+@@ -3931,11 +4347,49 @@ impl Deferred {
          ALIVE[6].fetch_sub(uploads.len() as u64, Ordering::Relaxed);
          ALIVE[7].fetch_sub(*upload_bytes, Ordering::Relaxed);
          copies.reuse();
@@ -20165,7 +20235,7 @@ index bee38bd0..5e5b6f18 100644
          held.reuse();
          refreshed.reuse();
          textures.reuse();
-@@ -5264,6 +5710,136 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
+@@ -5264,6 +5718,136 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
      }
  }
  
@@ -20302,7 +20372,7 @@ index bee38bd0..5e5b6f18 100644
  /// Before a submission sent ahead is checked against the flights: which of
  /// its steps the card can do in queue order instead ([`copy_late`],
  /// [`refresh_late`]); and, with [`fill_late`], counts its fills that meet
-@@ -5919,6 +6495,10 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
+@@ -5919,6 +6503,10 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
  /// width), they are settled and memory is asked again. If it is met: per
  /// host queue (`crate::queues`) the fence value it waits behind (0: none).
  pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
@@ -20313,7 +20383,7 @@ index bee38bd0..5e5b6f18 100644
      let (address, bytes) = wait.place();
      {
          let line = line();
-@@ -5961,7 +6541,7 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
+@@ -5961,7 +6549,7 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
                  _ => unsure = true,
              }
          }
@@ -20322,7 +20392,7 @@ index bee38bd0..5e5b6f18 100644
              return None;
          }
      }
-@@ -5984,6 +6564,12 @@ pub(crate) fn settle_now(why: usize) {
+@@ -5984,6 +6572,12 @@ pub(crate) fn settle_now(why: usize) {
      host.settle(&mut submitted, why);
  }
  
@@ -20335,7 +20405,7 @@ index bee38bd0..5e5b6f18 100644
  /// [`settle_now`] for a fence the title blocks on.
  pub(crate) fn settle_for_fence() {
      settle_now(WHY_FENCE);
-@@ -6012,7 +6598,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
+@@ -6012,7 +6606,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
  /// the air ([`LATE_MOST`]) leaves landed lists out. It never ends; the
  /// process ends it.
  fn lander() {
@@ -20346,7 +20416,7 @@ index bee38bd0..5e5b6f18 100644
      loop {
          let landed = {
              let mut line = line();
-@@ -7010,71 +7598,107 @@ impl Host {
+@@ -7010,71 +7606,107 @@ impl Host {
          };
          let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
          if total > 0 {
@@ -20513,7 +20583,7 @@ index bee38bd0..5e5b6f18 100644
              }
          }
          if owned.is_empty() {
-@@ -7098,7 +7722,7 @@ impl Host {
+@@ -7098,7 +7730,7 @@ impl Host {
                      ..Default::default()
                  }]);
                  for send in &owned {
@@ -20522,7 +20592,7 @@ index bee38bd0..5e5b6f18 100644
                  }
                  crate::cardzones::layer_close(&list);
                  crate::submitzones::host(|| -> windows::core::Result<()> {
-@@ -7144,7 +7768,7 @@ impl Host {
+@@ -7144,7 +7776,7 @@ impl Host {
                      to: send.copy.buffer.clone(),
                      from: send.upload.clone(),
                      offset: send.offset,
@@ -20531,7 +20601,7 @@ index bee38bd0..5e5b6f18 100644
                      len: send.len,
                  })
                  .collect();
-@@ -7176,7 +7800,7 @@ impl Host {
+@@ -7176,7 +7808,7 @@ impl Host {
                  list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
                  // In the order they were made: a later one holds later bytes.
                  for send in &owned {
@@ -20540,7 +20610,7 @@ index bee38bd0..5e5b6f18 100644
                  }
                  crate::cardzones::layer_close(&list);
                  crate::submitzones::host(|| -> windows::core::Result<()> {
-@@ -7265,13 +7889,127 @@ impl Host {
+@@ -7265,13 +7897,127 @@ impl Host {
          self.copy_send_refs(number, &refs);
      }
  
@@ -20669,7 +20739,7 @@ index bee38bd0..5e5b6f18 100644
          if runs.is_empty() {
              return;
          }
-@@ -7319,9 +8057,79 @@ impl Host {
+@@ -7319,9 +8065,79 @@ impl Host {
                  }
              }
          };
@@ -20750,7 +20820,7 @@ index bee38bd0..5e5b6f18 100644
                  fail(format_args!("no list for the copy queue"));
              };
              if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
-@@ -7342,14 +8150,20 @@ impl Host {
+@@ -7342,14 +8158,20 @@ impl Host {
                  // enhanced barrier orders overlapping runs on a COPY queue.
                  let sent = unsafe {
                      crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -20777,7 +20847,7 @@ index bee38bd0..5e5b6f18 100644
                          Ok(())
                      })
                  };
-@@ -7363,14 +8177,19 @@ impl Host {
+@@ -7363,14 +8185,19 @@ impl Host {
                      }
                  }
                  COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -20799,7 +20869,7 @@ index bee38bd0..5e5b6f18 100644
                  fail(format_args!("no list for the copy queue"));
              };
              let mut local = [0u64; 2 * COPY_CLASSES];
-@@ -7378,9 +8197,15 @@ impl Host {
+@@ -7378,9 +8205,15 @@ impl Host {
              // caller keeps them until this one has).
              let sent = unsafe {
                  crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -20818,7 +20888,7 @@ index bee38bd0..5e5b6f18 100644
                      Ok(())
                  })
              };
-@@ -7394,7 +8219,9 @@ impl Host {
+@@ -7394,7 +8227,9 @@ impl Host {
                  }
              }
              COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -20829,7 +20899,7 @@ index bee38bd0..5e5b6f18 100644
          }
      }
  
-@@ -7408,13 +8235,13 @@ impl Host {
+@@ -7408,13 +8243,13 @@ impl Host {
      /// under the lock of [`Host::copy_waited`], so that whatever any thread
      /// sends to the queue after it returns is behind the copies.
      fn behind_copies(&self, queue: usize) {
@@ -20847,7 +20917,7 @@ index bee38bd0..5e5b6f18 100644
              COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
          }
          let value = self.copy_sent.load(Ordering::Acquire);
-@@ -7428,8 +8255,8 @@ impl Host {
+@@ -7428,8 +8263,8 @@ impl Host {
          if unsafe { self.copy_fence.GetCompletedValue() } >= value {
              return;
          }
@@ -20858,7 +20928,7 @@ index bee38bd0..5e5b6f18 100644
          if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
              fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
          }
-@@ -7687,7 +8514,7 @@ impl Host {
+@@ -7687,7 +8522,7 @@ impl Host {
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                                  };
                                  let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -20867,7 +20937,7 @@ index bee38bd0..5e5b6f18 100644
                                      Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                                      Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                                  };
-@@ -7815,7 +8642,7 @@ impl Host {
+@@ -7815,7 +8650,7 @@ impl Host {
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                          };
                          let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -20876,7 +20946,7 @@ index bee38bd0..5e5b6f18 100644
                              Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                              Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                          };
-@@ -9317,13 +10144,15 @@ impl Host {
+@@ -9317,13 +10152,15 @@ impl Host {
      /// Tile mappings of reserved buffers (`crate::sparse`) go to the
      /// graphics queue ahead of the submission's lists: `send` puts them on
      /// the queue it is given. With `unmaps` (mappings taken out) the queue
@@ -20897,7 +20967,7 @@ index bee38bd0..5e5b6f18 100644
              self.graphics_send(crate::queues::SEND_TILES, |_| false);
          } else {
              self.sends_made.store(true, Ordering::Relaxed);
-@@ -9355,6 +10184,19 @@ impl Host {
+@@ -9355,6 +10192,19 @@ impl Host {
      /// queue's wait for the copy queue ([`Host::behind_copies`]) is for a
      /// signal the copy queue got before or gets behind this.
      fn copies_behind_tiles(&self) {
@@ -20917,7 +20987,7 @@ index bee38bd0..5e5b6f18 100644
          let value = self.tiles_sent.load(Ordering::Relaxed);
          if value <= self.tiles_waited.load(Ordering::Relaxed) {
              return;
-@@ -9598,6 +10440,12 @@ impl Host {
+@@ -9598,6 +10448,12 @@ impl Host {
          Ok(())
      }
  
@@ -20930,7 +21000,7 @@ index bee38bd0..5e5b6f18 100644
      /// Sends `list`, a closed list of ours (the present's copy), as a
      /// flight ([`late`]): not waited for, settled with the
      /// others. The caller keeps the list and does not reset it before the
-@@ -9706,6 +10554,10 @@ impl Host {
+@@ -9706,6 +10562,10 @@ impl Host {
          crate::submitzones::to(crate::submitzones::Place::Plan);
          let was_working = working(true);
          submitting(1, runs.len());
@@ -20941,7 +21011,7 @@ index bee38bd0..5e5b6f18 100644
          // Flights in the air ([`late`]): a submission that is waited for
          // settles them first, one sent ahead only if preparing it reads
          // what they write.
-@@ -9996,9 +10848,12 @@ impl Host {
+@@ -9996,9 +10856,12 @@ impl Host {
              self.settle(&mut submitted, WHY_MOST);
              settled += settling.elapsed();
          }
@@ -20955,7 +21025,7 @@ index bee38bd0..5e5b6f18 100644
              crate::submitzones::to(crate::submitzones::Place::PiecesSend);
              self.pieces_send(this_submission);
          }
-@@ -10042,7 +10897,7 @@ impl Host {
+@@ -10042,7 +10905,7 @@ impl Host {
          // Taken buffers' and buffer objects' bytes
          // (`crate::shadow::owned_sends`): up ahead of everything.
          crate::submitzones::to(crate::submitzones::Place::SmallSend);
@@ -20964,7 +21034,7 @@ index bee38bd0..5e5b6f18 100644
              self.small_and_heap_send(this_submission);
          } else {
              if crate::shadow::owned_sends_waiting() {
-@@ -11504,6 +12359,169 @@ impl HostList {
+@@ -11504,6 +12367,169 @@ impl HostList {
          }
      }
  
@@ -21134,7 +21204,7 @@ index bee38bd0..5e5b6f18 100644
      /// Brings exactly `[address, address + len)` of a buffer's host copy up
      /// to date when the list is submitted, copied whole (`Step::Exact`),
      /// once per range until a title copy intervenes; keeps the copy alive
-@@ -11647,7 +12665,7 @@ impl HostList {
+@@ -11647,7 +12673,7 @@ impl HostList {
      /// `len` bytes of upload memory (256-byte aligned) until the list is
      /// reset: the host GPU address and the CPU pointer.
      pub(crate) fn scratch(&self, len: u64) -> Option<(u64, *mut u8)> {
@@ -21143,7 +21213,7 @@ index bee38bd0..5e5b6f18 100644
      }
  
      /// As [`Self::scratch`], for a view of the bytes: the buffer they are
-@@ -11663,15 +12681,51 @@ impl HostList {
+@@ -11663,15 +12689,51 @@ impl HostList {
      /// takes a count of its own (`InterfaceRef::to_owned`).
      #[allow(clippy::type_complexity)]
      pub(crate) fn scratch_view(&self, len: u64) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
@@ -21198,7 +21268,7 @@ index bee38bd0..5e5b6f18 100644
          // SAFETY: a buffer the list holds until its reset or release, which
          // a recording call that borrows the list does not see happen
          // ([`Self::scratch_view`]).
-@@ -11680,36 +12734,51 @@ impl HostList {
+@@ -11680,36 +12742,51 @@ impl HostList {
          };
          let host = host()?;
          let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -21273,7 +21343,7 @@ index bee38bd0..5e5b6f18 100644
      }
  
      /// The bytes of scratch chunks the list holds now (after a reset:
-@@ -11977,6 +13046,14 @@ impl HostList {
+@@ -11977,6 +13054,14 @@ impl HostList {
          first
      }
  
@@ -21288,7 +21358,7 @@ index bee38bd0..5e5b6f18 100644
      /// Diagnostics (the repeat check): whether the list holds `shadow`.
      #[cfg(feature = "diagnostics")]
      pub(crate) fn holds_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
-@@ -12000,6 +13077,22 @@ impl HostList {
+@@ -12000,6 +13085,22 @@ impl HostList {
          self.deferred().kept_ids.contains(&(object.as_raw() as usize))
      }
  
@@ -21311,7 +21381,7 @@ index bee38bd0..5e5b6f18 100644
      /// Whether this is the list's first sight of `id` since its reset: the
      /// address of a thing alive that the list then holds as one
      /// ([`HostList::hold`]), among the objects' own ([`HostList::keep`]).
-@@ -13000,6 +14093,7 @@ impl Host {
+@@ -13000,6 +14101,7 @@ impl Host {
          match made {
              Ok(()) => buffer.inspect(|b| {
                  crate::hostmem::committed(pool, &heap, b);
@@ -21319,7 +21389,7 @@ index bee38bd0..5e5b6f18 100644
                  note_buffer("read-back", b, size);
              }),
              Err(e) => {
-@@ -13072,6 +14166,7 @@ impl Host {
+@@ -13072,6 +14174,7 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &heap, b);
@@ -21327,7 +21397,7 @@ index bee38bd0..5e5b6f18 100644
                      note_buffer("upload", b, size);
                  })?,
                  data.cast(),
-@@ -13100,7 +14195,7 @@ const BUFFERS: u32 = 2;
+@@ -13100,7 +14203,7 @@ const BUFFERS: u32 = 2;
  
  /// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
  /// frame generation owns it (`crate::slfg::buffers`).
@@ -21336,7 +21406,7 @@ index bee38bd0..5e5b6f18 100644
      if crate::slfg::ready() { crate::slfg::buffers() } else { BUFFERS }
  }
  
-@@ -13115,7 +14210,7 @@ static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::A
+@@ -13115,7 +14218,7 @@ static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::A
  
  /// The swap chain's flags, at its making and at every resize (which must
  /// name them again).
@@ -21345,7 +21415,7 @@ index bee38bd0..5e5b6f18 100644
      if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
  }
  
-@@ -13124,6 +14219,16 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
+@@ -13124,6 +14227,16 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
      if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
  }
  
@@ -21362,7 +21432,7 @@ index bee38bd0..5e5b6f18 100644
  struct Presenter {
      swap_chain: IDXGISwapChain3,
      width: u32,
-@@ -13273,7 +14378,9 @@ impl Meter {
+@@ -13273,7 +14386,9 @@ impl Meter {
      /// the frames reach the screen, which the frame line's average does
      /// not say. The title moves its world by the time its frame before took,
      /// so what shows as uneven motion is the change from
@@ -21373,7 +21443,7 @@ index bee38bd0..5e5b6f18 100644
      fn intervals_line(&mut self) {
          let mut times = std::mem::take(&mut self.intervals);
          if times.len() >= 2 {
-@@ -13283,9 +14390,12 @@ impl Meter {
+@@ -13283,9 +14398,12 @@ impl Meter {
              let at = |sorted: &[u32], share: f64| {
                  f64::from(sorted[((sorted.len() - 1) as f64 * share).round() as usize]) / 1e3
              };
@@ -21387,7 +21457,7 @@ index bee38bd0..5e5b6f18 100644
                  times.len(),
                  at(&times, 0.0),
                  at(&times, 0.5),
-@@ -13295,6 +14405,8 @@ impl Meter {
+@@ -13295,6 +14413,8 @@ impl Meter {
                  at(&steps, 0.5),
                  at(&steps, 0.95),
                  at(&steps, 1.0),
@@ -21396,7 +21466,7 @@ index bee38bd0..5e5b6f18 100644
              );
          }
          times.clear();
-@@ -13422,7 +14534,11 @@ impl Meter {
+@@ -13422,7 +14542,11 @@ impl Meter {
          #[cfg(feature = "diagnostics")]
          crate::nullviews::line(frames);
          let busy = card_clock_line(frames, ms);
@@ -21409,7 +21479,7 @@ index bee38bd0..5e5b6f18 100644
          crate::hostmem::second();
          crate::heapfeed::line(frames);
          copy_line(frames);
-@@ -13472,6 +14588,14 @@ impl Meter {
+@@ -13472,6 +14596,14 @@ impl Meter {
              crate::draw::HEAP_BUFFER_MICROS.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
          let [picked_views, picked_copies] =
              [0, 1].map(|i| crate::draw::HEAP_PASS_VIEWS[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -21424,7 +21494,7 @@ index bee38bd0..5e5b6f18 100644
          // Copies between depth textures and their colour twins, each way.
          let [twin_to_depth, twin_to_colour] =
              [2, 3].map(|i| crate::resource::TWINS[i].swap(0, Ordering::Relaxed) as f64 / frames);
-@@ -13578,7 +14702,7 @@ impl Meter {
+@@ -13578,7 +14710,7 @@ impl Meter {
              }
              tracing::debug!(
                  "heap buffer views picked by index per frame: {picked:.1} passes, {picked_ms:.1} ms, {picked_views:.0} \
@@ -21433,7 +21503,7 @@ index bee38bd0..5e5b6f18 100644
                   placed, {objects} of objects; buffer views left null as the host would refuse them, so far: {refused}",
                  placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                  objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed),
-@@ -13629,21 +14753,15 @@ impl Meter {
+@@ -13629,21 +14761,15 @@ impl Meter {
                  }
              }
          }
@@ -21460,7 +21530,7 @@ index bee38bd0..5e5b6f18 100644
          static PENDING: Mutex<Option<(usize, Vec<u16>)>> = Mutex::new(None);
          static SETTER: std::sync::Once = std::sync::Once::new();
          *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text));
-@@ -13651,12 +14769,20 @@ impl Meter {
+@@ -13651,12 +14777,20 @@ impl Meter {
              let _ = std::thread::Builder::new()
                  .name("larp-caption".into())
                  .spawn(|| {
@@ -21483,7 +21553,7 @@ index bee38bd0..5e5b6f18 100644
                              },
                              None => std::thread::sleep(std::time::Duration::from_millis(100)),
                          }
-@@ -13666,6 +14792,23 @@ impl Meter {
+@@ -13666,6 +14800,23 @@ impl Meter {
      }
  }
  
@@ -21507,7 +21577,7 @@ index bee38bd0..5e5b6f18 100644
  #[cfg(test)]
  mod meter_tests {
      use std::sync::Arc;
-@@ -14231,22 +15374,21 @@ impl Host {
+@@ -14231,22 +15382,21 @@ impl Host {
                      crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
                  }
              }
@@ -21539,7 +21609,7 @@ index bee38bd0..5e5b6f18 100644
              #[cfg(feature = "diagnostics")]
              let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
              // Diagnostics: rows for the pass recorder's flash detector.
-@@ -14282,7 +15424,11 @@ impl Host {
+@@ -14282,7 +15432,11 @@ impl Host {
                  if streamline {
                      crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                  }
@@ -21552,7 +21622,7 @@ index bee38bd0..5e5b6f18 100644
                  if streamline {
                      crate::slfg::after_present();
                  }
-@@ -14827,6 +15973,7 @@ impl Host {
+@@ -14827,6 +15981,7 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &heap, b);
@@ -21560,7 +21630,7 @@ index bee38bd0..5e5b6f18 100644
                      note_buffer("shared", b, size);
                  })?,
                  data.cast(),
-@@ -14967,6 +16114,11 @@ impl Host {
+@@ -14967,6 +16122,11 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &reported_heap, b);
@@ -21572,7 +21642,7 @@ index bee38bd0..5e5b6f18 100644
                      note_buffer("mapped in the card's memory", b, size);
                  })?,
                  data.cast(),
-@@ -15019,6 +16171,7 @@ impl Host {
+@@ -15019,6 +16179,7 @@ impl Host {
          match made {
              Ok(()) => buffer.inspect(|b| {
                  crate::hostmem::committed(pool, &heap, b);
@@ -21580,7 +21650,7 @@ index bee38bd0..5e5b6f18 100644
                  note_buffer("unordered access", b, size);
              }),
              Err(e) => {
-@@ -15071,6 +16224,7 @@ impl Host {
+@@ -15071,6 +16232,7 @@ impl Host {
                  ).map(|()| {
                      if let Some(buffer) = &buffer {
                          crate::hostmem::committed(Pool::Copies, &heap, buffer);
@@ -21588,7 +21658,7 @@ index bee38bd0..5e5b6f18 100644
                          note_buffer("unordered access", buffer, size);
                      }
                  })
-@@ -15118,11 +16272,47 @@ impl Host {
+@@ -15118,11 +16280,47 @@ impl Host {
              }
          };
          crate::hostmem::heap(pool, &heap);
@@ -27882,6 +27952,19 @@ index 9a19f773..4fcaddf4 100644
          count(hash, P_DROPPED);
          return false;
      }
+diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
+index 8d41db82..5075e57b 100644
+--- a/crates/larp-gpu/src/shader_cache.rs
++++ b/crates/larp-gpu/src/shader_cache.rs
+@@ -82,6 +82,8 @@ fn build() -> &'static [u8; 32] {
+             u8::from(larp_shader::emit::heap_first_lane_enabled()),
+             u8::from(larp_shader::emit::loop_exit()),
+             u8::from(larp_shader::emit::join_edges()),
++            // port-gellhorn: native halves (`larp_shader::emit::native_16bit`), by host GPU.
++            larp_shader::emit::native_16bit_level(),
+         ]);
+         // So are the switches a translation reads: without them here a
+         // run with a translator switch set is served the translations an
 diff --git a/crates/larp-gpu/src/shadow.rs b/crates/larp-gpu/src/shadow.rs
 index caf3753f..194ae1a3 100644
 --- a/crates/larp-gpu/src/shadow.rs
@@ -34846,6 +34929,105 @@ index 6ea75bc8..2839a0a5 100644
  }
  
  fn start_of(thread: HANDLE) -> usize {
+diff --git a/crates/larp-shader/src/emit/bitcode.rs b/crates/larp-shader/src/emit/bitcode.rs
+index 56d926c9..bcd91484 100644
+--- a/crates/larp-shader/src/emit/bitcode.rs
++++ b/crates/larp-shader/src/emit/bitcode.rs
+@@ -90,6 +90,8 @@ pub(crate) struct Ty(u32);
+ enum TypeDef {
+     Void,
+     Int(u32),
++    /// A 16-bit float (DXIL's native low precision).
++    Half,
+     Float,
+     Double,
+     /// Pointee and address space.
+@@ -169,6 +171,7 @@ pub(crate) enum Cast {
+     FpToSi = 4,
+     UiToFp = 5,
+     SiToFp = 6,
++    FpTrunc = 7,
+     Bitcast = 11,
+ }
+ 
+@@ -296,6 +299,8 @@ pub(crate) struct Module {
+     blocks: Vec<Block>,
+     mds: Vec<MdDef>,
+     named: Vec<(String, Vec<Md>)>,
++    /// The module uses 16-bit types natively: its data layout says so.
++    pub native16: bool,
+ }
+ 
+ impl Module {
+@@ -353,6 +358,9 @@ impl Module {
+     pub fn double(&mut self) -> Ty {
+         self.ty(TypeDef::Double)
+     }
++    pub fn half(&mut self) -> Ty {
++        self.ty(TypeDef::Half)
++    }
+     pub fn ptr(&mut self, to: Ty) -> Ty {
+         self.ty(TypeDef::Ptr(to, 0))
+     }
+@@ -403,6 +411,10 @@ impl Module {
+         let t = self.float();
+         self.constant(t, Const::Float(bits))
+     }
++    pub fn f16(&mut self, bits: u16) -> V {
++        let t = self.half();
++        self.constant(t, Const::Float(u32::from(bits)))
++    }
+     pub fn undef(&mut self, ty: Ty) -> V {
+         self.constant(ty, Const::Undef)
+     }
+@@ -1153,6 +1165,7 @@ impl Module {
+         for t in &self.types {
+             match t {
+                 TypeDef::Void => w.record(2, &[]),
++                TypeDef::Half => w.record(10, &[]),
+                 TypeDef::Float => w.record(3, &[]),
+                 TypeDef::Double => w.record(4, &[]),
+                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
+@@ -1181,11 +1194,13 @@ impl Module {
+         w.exit();
+ 
+         w.record_bytes(2, &[], b"dxil-ms-dx");
+-        w.record_bytes(
+-            3,
+-            &[],
+-            b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64",
+-        );
++        // DXC's two layouts: 16-bit types native, or minimum precision.
++        let layout: &[u8] = if self.native16 {
++            b"e-m:e-p:32:32-i1:32-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64"
++        } else {
++            b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
++        };
++        w.record_bytes(3, &[], layout);
+         let first_const = (self.globals.len() + self.funcs.len()) as u64;
+         for g in &self.globals {
+             // [type, address space << 2 | explicit type | constant, init id
+diff --git a/crates/larp-shader/src/emit/bitcode/opt.rs b/crates/larp-shader/src/emit/bitcode/opt.rs
+index 98dcda94..5980e18b 100644
+--- a/crates/larp-shader/src/emit/bitcode/opt.rs
++++ b/crates/larp-shader/src/emit/bitcode/opt.rs
+@@ -92,6 +92,8 @@ pub(crate) struct Usage {
+     pub heap_samplers: bool,
+     /// A 64-bit atomic.
+     pub atomic64: bool,
++    /// A 16-bit value (a half, or the 16-bit integer of its bits).
++    pub native16: bool,
+ }
+ 
+ const EMPTY_SLOT: u32 = u32::MAX;
+@@ -1432,6 +1434,7 @@ impl Module {
+             for &i in blk.phis.iter().chain(&blk.body) {
+                 let inst = &self.insts[i as usize];
+                 u.int64 |= wide(inst.ty);
++                u.native16 |= matches!(self.types[inst.ty.0 as usize], TypeDef::Half | TypeDef::Int(16));
+                 for_each_operand(&inst.op, |v| u.int64 |= wide(self.type_of(v)));
+                 let Op::Call(f, args) = &inst.op else {
+                     continue;
 diff --git a/crates/larp-shader/src/emit/halves.rs b/crates/larp-shader/src/emit/halves.rs
 index 9c28428f..264e76af 100644
 --- a/crates/larp-shader/src/emit/halves.rs
@@ -34860,7 +35042,7 @@ index 9c28428f..264e76af 100644
  
      /// Whether `inst` is a format load of whole dwords (not d16) whose
 diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
-index 8750fc54..b060d2cd 100644
+index 8750fc54..25b8508c 100644
 --- a/crates/larp-shader/src/emit/lower.rs
 +++ b/crates/larp-shader/src/emit/lower.rs
 @@ -109,12 +109,13 @@ enum Stop {
@@ -35373,7 +35555,33 @@ index 8750fc54..b060d2cd 100644
      }
  
      /// The title address (low dword, bits from 32 up) of the buffer view
-@@ -5956,7 +6089,7 @@ impl<'a> Lower<'a> {
+@@ -5104,6 +5237,25 @@ impl<'a> Lower<'a> {
+     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
+     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+         let c = self.cur;
++        // Native halves (`shader::NATIVE16`): `fptrunc` rounds to nearest even, as below.
++        if super::native_16bit() {
++            let (h, i16t, i32t, f32t) = (self.s.m.half(), self.s.m.int(16), self.s.t.i32, self.s.t.f32);
++            let f = if self.s.m.type_of(f) == f32t { f } else { self.as_float(f) };
++            let h = self.s.m.cast(c, Cast::FpTrunc, f, h);
++            let bits = self.s.m.cast(c, Cast::Bitcast, h, i16t);
++            let bits = self.s.m.cast(c, Cast::ZExt, bits, i32t);
++            if !rtz {
++                return bits;
++            }
++            // Toward zero: one step down in magnitude where nearest even went past `f` (an
++            // overflow to infinity included: the largest half then, as below). Ordered, so a
++            // NaN stays as it is.
++            let back = self.s.op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[bits]);
++            let (back, whole) = (self.unary(6, back), self.unary(6, f));
++            let past = self.s.m.cmp(c, pred::OGT, back, whole);
++            let past = self.s.m.cast(c, Cast::ZExt, past, i32t);
++            return self.s.m.bin(c, Bin::Sub, bits, past);
++        }
+         let x = self.as_int(f);
+         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+         let (k13, k16, k31) = (k(self, 13), k(self, 16), k(self, 31));
+@@ -5956,7 +6108,7 @@ impl<'a> Lower<'a> {
          }
          let p = self.x.p;
          let offset = |b: usize| p.blocks[b].insts.last().map_or(p.blocks[b].offset, |i| i.machine.offset);
@@ -35382,7 +35590,7 @@ index 8750fc54..b060d2cd 100644
              // No lane wakes in the region that was not in EXEC at the branch (what a
              // whole-wave section does to every lane is not seen outside it), and the
              // region hands on no such lane.
-@@ -8514,18 +8647,8 @@ impl<'a> Lower<'a> {
+@@ -8514,18 +8666,8 @@ impl<'a> Lower<'a> {
          // How the program uses the descriptor tells the view's kind: an image or buffer
          // instruction before a scalar buffer load, which reads any buffer.
          let x = self.x;
@@ -35403,7 +35611,7 @@ index 8750fc54..b060d2cd 100644
          let by_scalar_load = |u: &(Site, u8)| {
              matches!(x.p.blocks[u.0.0].insts[u.0.1].fields, Fields::Smem { .. })
          };
-@@ -8629,12 +8752,7 @@ impl<'a> Lower<'a> {
+@@ -8629,12 +8771,7 @@ impl<'a> Lower<'a> {
              // A sampler's descriptor: no program reads its dwords as numbers, so where one
              // meets numbers at a join the register is dead on that path (`dead`), as a
              // descriptor's address or format is.
@@ -35417,7 +35625,157 @@ index 8750fc54..b060d2cd 100644
              if sampler {
                  self.stale.extend(inst.writes.iter().map(|w| w.1));
                  return Err("a sampler's descriptor read as data");
-@@ -15057,22 +15175,19 @@ impl<'a> Lower<'a> {
+@@ -11531,6 +11668,100 @@ impl<'a> Lower<'a> {
+         Ok(f)
+     }
+ 
++    /// Whether halves' arithmetic is computed as halves (`shader::NATIVE16` level 2): only
++    /// where MODE rounds them to nearest even, as the host's half operations do.
++    fn native_math16(&self) -> bool {
++        super::native_16bit_level() >= 2 && self.mode16 != Some(3)
++    }
++
++    /// The low 16 bits of `x` (an i32) as a half.
++    fn half_of(&mut self, x: V) -> V {
++        let (i16t, h) = (self.s.m.int(16), self.s.m.half());
++        let x = self.s.m.cast(self.cur, Cast::Trunc, x, i16t);
++        self.s.m.cast(self.cur, Cast::Bitcast, x, h)
++    }
++
++    /// A half's bits in the low 16 bits of an i32, the high ones zero.
++    fn half_bits(&mut self, h: V) -> V {
++        let i16t = self.s.m.int(16);
++        let x = self.s.m.cast(self.cur, Cast::Bitcast, h, i16t);
++        self.s.m.cast(self.cur, Cast::ZExt, x, self.s.t.i32)
++    }
++
++    /// DXIL's unary operation `op` on a half (FAbs 6, Saturate 7).
++    fn unary16(&mut self, op: u32, x: V) -> V {
++        let h = self.s.m.half();
++        self.s.op(self.cur, "unary.f16", Attr::ReadNone, h, op, &[x])
++    }
++
++    /// `a × b + c` in halves (DXIL's FMad: RDNA3 and NVIDIA fuse it, as the console's
++    /// `v_fma_f16` is).
++    fn fmad16(&mut self, a: V, b: V, c: V) -> V {
++        let h = self.s.m.half();
++        self.s.op(self.cur, "tertiary.f16", Attr::ReadNone, h, 46, &[a, b, c])
++    }
++
++    /// `-x` for a half.
++    fn neg16(&mut self, x: V) -> V {
++        let z = self.s.m.f16(0x8000);
++        self.s.m.bin(self.cur, Bin::Sub, z, x)
++    }
++
++    /// An f16 source as a half, with its abs/neg modifiers ([`Self::half_fsrc`] as halves).
++    fn half_hsrc(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
++        let Fields::Valu(v) = &inst.fields else {
++            unreachable!()
++        };
++        let h = self.half_src(inst, k)?;
++        let mut x = self.half_of(h);
++        if v.abs >> k & 1 != 0 {
++            x = self.unary16(6, x);
++        }
++        if v.neg >> k & 1 != 0 {
++            x = self.neg16(x);
++        }
++        Ok(x)
++    }
++
++    /// [`Self::valu16_op`]'s sums, differences, products and multiply-adds of halves,
++    /// computed as halves (`shader::NATIVE16` level 2): each rounds once to nearest even,
++    /// as the f32 path's one narrowing does.
++    fn valu16_native(&mut self, inst: &Inst, name: &str, guard: Option<V>) -> Result<(), Why> {
++        let Fields::Valu(v) = &inst.fields else {
++            unreachable!()
++        };
++        let c = self.cur;
++        let (a, b) = (self.half_hsrc(inst, 0)?, self.half_hsrc(inst, 1)?);
++        let r = match name {
++            "v_add_f16" => self.s.m.bin(c, Bin::Add, a, b),
++            "v_sub_f16" => self.s.m.bin(c, Bin::Sub, a, b),
++            "v_subrev_f16" => self.s.m.bin(c, Bin::Sub, b, a),
++            "v_mul_f16" => self.s.m.bin(c, Bin::Mul, a, b),
++            "v_fmac_f16" | "v_mac_f16" => {
++                // The accumulator is the destination's half that is written.
++                let Some(Operand::Vector { reg, .. }) = v.dst else {
++                    return Err("an accumulator");
++                };
++                let x = self.i32_of(inst.read(Reg::V(reg)).ok_or("an accumulator")?)?;
++                let x = if v.opsel >> 3 & 1 != 0 {
++                    let k16 = self.s.m.i32(16);
++                    self.s.m.bin(c, Bin::LShr, x, k16)
++                } else {
++                    x
++                };
++                let acc = self.half_of(x);
++                self.fmad16(a, b, acc)
++            }
++            _ => {
++                let acc = self.half_hsrc(inst, 2)?;
++                self.fmad16(a, b, acc)
++            }
++        };
++        let r = if v.clamp { self.unary16(7, r) } else { r };
++        let bits = self.half_bits(r);
++        self.write_half(inst, bits, guard)
++    }
++
+     /// Writes a 16-bit result (low bits of `x`) into the destination's low
+     /// half, or its high half with op_sel bit 3 (or an SDWA WORD_1 select);
+     /// the other half is kept (GFX10).
+@@ -11677,6 +11908,15 @@ impl<'a> Lower<'a> {
+             let f = self.fsrc(inst, 0)?;
+             return float_result(self, f);
+         }
++        if v.omod == 0
++            && matches!(
++                name,
++                "v_add_f16" | "v_sub_f16" | "v_subrev_f16" | "v_mul_f16" | "v_fma_f16" | "v_fmac_f16" | "v_mad_f16" | "v_mac_f16"
++            )
++            && self.native_math16()
++        {
++            return self.valu16_native(inst, name, guard);
++        }
+         if float2.contains(&name) {
+             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
+             let r = match name {
+@@ -11969,8 +12209,32 @@ impl<'a> Lower<'a> {
+         }
+         let c = self.cur;
+         let f32t = self.s.t.f32;
++        // Sums, products and multiply-adds as halves (`shader::NATIVE16` level 2), as
++        // [`Self::valu16_native`]; the maximum and minimum keep the f32 path's zero order.
++        let native = matches!(op, "add_f16" | "mul_f16" | "fma_f16") && self.native_math16();
+         let mut halves = Vec::new();
+         for high in [false, true] {
++            if native {
++                let mut xs = Vec::new();
++                for k in 0..n {
++                    let h = self.packed_src(inst, k, high, true)?;
++                    let mut x = self.half_of(h);
++                    if (if high { v.neg_hi } else { v.neg }) >> k & 1 != 0 {
++                        x = self.neg16(x);
++                    }
++                    xs.push(x);
++                }
++                let mut r = match op {
++                    "add_f16" => self.s.m.bin(c, Bin::Add, xs[0], xs[1]),
++                    "mul_f16" => self.s.m.bin(c, Bin::Mul, xs[0], xs[1]),
++                    _ => self.fmad16(xs[0], xs[1], xs[2]),
++                };
++                if v.clamp {
++                    r = self.unary16(7, r);
++                }
++                halves.push(self.half_bits(r));
++                continue;
++            }
+             let mut xs = Vec::new();
+             for k in 0..n {
+                 let h = self.packed_src(inst, k, high, float)?;
+@@ -15057,22 +15321,19 @@ impl<'a> Lower<'a> {
      /// names the same values on both edges; the control flow is reducible.) An edge the
      /// program's own rules name for the join's register (`by_hash::Unread`) is dead.
      fn live_edges(&self) -> HashSet<(Value, usize)> {
@@ -35442,7 +35800,7 @@ index 8750fc54..b060d2cd 100644
              for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                  if self.tail[q].is_none() {
                      continue;
-@@ -15933,3 +16048,68 @@ mod int_image_load_tests {
+@@ -15933,3 +16194,68 @@ mod int_image_load_tests {
          assert!(!names.iter().any(|n| n == "dx.op.textureLoad.i32"), "{names:?}");
      }
  }
@@ -35512,10 +35870,18 @@ index 8750fc54..b060d2cd 100644
 +    }
 +}
 diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
-index 9c2bceff..f63a8a2e 100644
+index 9c2bceff..c19e71f7 100644
 --- a/crates/larp-shader/src/emit/mod.rs
 +++ b/crates/larp-shader/src/emit/mod.rs
-@@ -868,7 +868,7 @@ fn emit_forms(
+@@ -131,6 +131,7 @@ pub use shader::{
+     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit, view_heap_limit, view_title_limit,
+ };
+ pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
++pub use shader::{native_16bit, native_16bit_level, set_native_16bit};
+ 
+ /// The loop limit without an override: 2^20.
+ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
+@@ -868,7 +869,7 @@ fn emit_forms(
          // around its cross-lane code are the whole wave's ([`widen`]), and the two host
          // waves exchange there.
          if by_hash::rule(c) == Some(by_hash::Rule::WaveWide) {
@@ -35524,7 +35890,7 @@ index 9c2bceff..f63a8a2e 100644
              if done(&again) {
                  return again.map(|(shader, _)| shader);
              }
-@@ -879,7 +879,7 @@ fn emit_forms(
+@@ -879,7 +880,7 @@ fn emit_forms(
          // exchange there, and first-lane reads of values made of scalars need no exchange
          // ([`lower::with_made`]).
          if by_hash::rule(c) == Some(by_hash::Rule::WaveWideMade) {
@@ -35533,7 +35899,7 @@ index 9c2bceff..f63a8a2e 100644
              if done(&again) {
                  return again.map(|(shader, _)| shader);
              }
-@@ -893,6 +893,9 @@ fn emit_forms(
+@@ -893,6 +894,9 @@ fn emit_forms(
                  }
              }
          }
@@ -35543,7 +35909,7 @@ index 9c2bceff..f63a8a2e 100644
          // exact first: each host wave on its own where that is exact (the idiom, every
          // form; no barriers), then the other exact forms; then approximate
          for exact in [true, false] {
-@@ -901,8 +904,8 @@ fn emit_forms(
+@@ -901,8 +905,8 @@ fn emit_forms(
                  // Every skip left out that the code after it cannot see
                  // ([`ir::without_skips`], `deep`): most of the body is then code every
                  // lane runs, where the two host waves can exchange.
@@ -35554,7 +35920,7 @@ index 9c2bceff..f63a8a2e 100644
                      let again = emit_program(c, native, p, st, io, res);
                      if done(&again) {
                          return again.map(|(shader, _)| shader);
-@@ -914,7 +917,7 @@ fn emit_forms(
+@@ -914,7 +918,7 @@ fn emit_forms(
                  // region stays out of it as on the console), and the two host waves exchange
                  // those values there.
                  if by_hash::rule(c) == Some(by_hash::Rule::ConsoleBranches) {
@@ -35563,7 +35929,7 @@ index 9c2bceff..f63a8a2e 100644
                      if done(&again) {
                          return again.map(|(shader, _)| shader);
                      }
-@@ -972,7 +975,7 @@ fn emit_forms(
+@@ -972,7 +976,7 @@ fn emit_forms(
          // waves (its pipeline fails, E_INVALIDARG on an RTX 5070), so it never runs either
          // way. On an RTX 5070 this brings `CS_Tiling_Generate_Opaque` and `CS_Visibility` to
          // 32 lanes.
@@ -35572,7 +35938,7 @@ index 9c2bceff..f63a8a2e 100644
          let bases = [
              deep.as_ref().map(|f| &f.0),
              forms[1].as_ref().map(|f| &f.0),
-@@ -980,7 +983,8 @@ fn emit_forms(
+@@ -980,7 +984,8 @@ fn emit_forms(
              Some(p),
          ];
          if let Some(base) = bases.into_iter().flatten().next() {
@@ -35582,7 +35948,7 @@ index 9c2bceff..f63a8a2e 100644
              if done(&again) {
                  return again.map(|(shader, _)| shader);
              }
-@@ -1019,7 +1023,7 @@ fn emit_forms(
+@@ -1019,7 +1024,7 @@ fn emit_forms(
              } else {
                  lower::branches_around_of(p, st, res, &initial_needs).unwrap_or_default()
              };
@@ -35591,7 +35957,7 @@ index 9c2bceff..f63a8a2e 100644
              match again {
                  Ok(_) => again,
                  // (a descriptor joined after a per-lane skip: each lane's own, non-uniform,
-@@ -1081,16 +1085,21 @@ fn widen(
+@@ -1081,16 +1086,21 @@ fn widen(
      native: &NativeProgram,
      p: &ir::Program,
      per_lane_resources: bool,
@@ -35614,7 +35980,7 @@ index 9c2bceff..f63a8a2e 100644
  ) -> Result<(HostShader, Option<u32>), ShaderError> {
      const NOT: ShaderError = ShaderError::Unsupported {
          offset: 0,
-@@ -1109,19 +1118,27 @@ fn widen_with(
+@@ -1109,19 +1119,27 @@ fn widen_with(
      } else {
          None
      };
@@ -35650,7 +36016,7 @@ index 9c2bceff..f63a8a2e 100644
          let needs = lower::take_needs();
          // (or translated for 64-lane waves still: shared memory read and written where not
          // every lane runs, whose blocks the lowering names too)
-@@ -1134,7 +1151,7 @@ fn widen_with(
+@@ -1134,7 +1152,7 @@ fn widen_with(
              // others run too (a thread that skipped the writer would hold another value):
              // refused otherwise.
              if lower::made_on() && r.is_ok() {
@@ -35659,7 +36025,7 @@ index 9c2bceff..f63a8a2e 100644
                  if escapes.is_none_or(|e| !e.is_empty()) {
                      return Err(ShaderError::Unsupported {
                          offset: 0,
-@@ -1146,7 +1163,7 @@ fn widen_with(
+@@ -1146,7 +1164,7 @@ fn widen_with(
              WIDENED.set(wide.len());
              return r;
          }
@@ -35668,6 +36034,75 @@ index 9c2bceff..f63a8a2e 100644
              .unwrap_or_default()
              .into_iter()
              .filter(|b| !wide.contains(b))
+diff --git a/crates/larp-shader/src/emit/shader.rs b/crates/larp-shader/src/emit/shader.rs
+index 553eee8e..584408c3 100644
+--- a/crates/larp-shader/src/emit/shader.rs
++++ b/crates/larp-shader/src/emit/shader.rs
+@@ -223,6 +223,9 @@ pub(crate) mod flags {
+     pub const WAVE_OPS: u64 = 1 << 19;
+     pub const BARYCENTRICS: u64 = 1 << 22;
+     pub const INT64: u64 = 1 << 20;
++    /// LowPrecisionPresent and UseNativeLowPrecision: 16-bit types as DXC's
++    /// `-enable-16bit-types` makes them.
++    pub const NATIVE16: u64 = 1 << 5 | 1 << 23;
+     pub const ATOMIC_TYPED64: u64 = 1 << 27;
+     pub const ATOMIC_HEAP64: u64 = 1 << 32;
+     /// Inline ray queries (`crate::emit::sites`).
+@@ -268,6 +271,29 @@ pub(crate) struct Geometry {
+ /// RDNA3 took a page fault and removed the device.
+ static VIEW_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+ 
++/// How far translations use DXIL's native 16-bit types, where the host runs them
++/// (`D3D12_OPTIONS4.Native16BitShaderOpsSupported`), as `LARP_NATIVE_F16` says (default 2):
++/// 0 not at all; 1 for narrowing an f32 to a half (one conversion instead of about forty
++/// integer instructions on its bits); 2 also for the sums, differences, products and fused
++/// multiply-adds of halves, computed as halves instead of through f32.
++static NATIVE16: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++
++/// See [`NATIVE16`]: `supported` is the host device's answer.
++pub fn set_native_16bit(supported: bool) {
++    let wanted = std::env::var("LARP_NATIVE_F16").ok().and_then(|v| v.trim().parse::<u8>().ok()).map_or(2, |l| l.min(2));
++    NATIVE16.store(if supported { wanted } else { 0 }, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// See [`NATIVE16`]: its level.
++pub fn native_16bit_level() -> u8 {
++    NATIVE16.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// See [`NATIVE16`]: halves narrowed natively.
++pub fn native_16bit() -> bool {
++    native_16bit_level() >= 1
++}
++
+ /// See [`VIEW_LIMIT`]: `null_slot` is the last slot of the host's view heap, kept null.
+ pub fn set_view_heap_limit(null_slot: u32) {
+     VIEW_LIMIT.store(null_slot, std::sync::atomic::Ordering::Relaxed);
+@@ -844,7 +870,13 @@ impl Shader {
+         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+         if passes != 0 {
+             self.m.optimise(passes);
+-            let used = self.m.usage();
++        }
++        let used = self.m.usage();
++        if used.native16 {
++            self.flags |= flags::NATIVE16;
++            self.m.native16 = true;
++        }
++        if passes != 0 {
+             for (flag, used) in [
+                 (flags::WAVE_OPS, used.wave_ops),
+                 (flags::INT64, used.int64),
+@@ -1208,6 +1240,9 @@ impl Shader {
+         if self.flags & flags::INT64 != 0 {
+             features |= 0x8000;
+         }
++        if self.flags & flags::NATIVE16 != 0 {
++            features |= 0x4_0000;
++        }
+         if self.flags & flags::BARYCENTRICS != 0 {
+             features |= 0x2_0000;
+         }
 diff --git a/crates/larp-shader/src/structure.rs b/crates/larp-shader/src/structure.rs
 index a2afb98e..57612792 100644
 --- a/crates/larp-shader/src/structure.rs
