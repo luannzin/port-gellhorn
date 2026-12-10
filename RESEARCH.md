@@ -4331,6 +4331,39 @@ at 0.12.0), card busy 90 % (93), 60.0 shown a second; Cell1 (larp-20261210-18392
 over 50 ms and 1 over 100 (100 and 14), 58.3 to 58.9 shown (54.2 to 60.3). 0 errors; the one warning in each is the
 swap chain refusing to move back at the window's close, as before. Released as 0.12.1.
 
+The same split was tried a day before at 1920x1080 ("Frame generation's generation on a compute queue of ours"):
+0.22 ms in the city, under that try's stop line, and set aside. At 2560x1440 the generation's work grows with the
+picture (2.46 ms of the graphics queue against about 1.2), and beside the title's frame it gives back 0.8 ms of it.
+
+### Where the house's card time goes at 1440p with the generation beside (a measure first)
+
+House1 misses the held 30 by 1 to 2 ms of the card's frame. One boot with the card's times (`LARP_CARD_TIMES=1`),
+House1, 2560x1440, FSR performance, generation 2x, cap 60, 180 s. Prediction: the graphics queue 30 to 32 ms a
+frame; the time between lists under 2.5 ms (the generation no longer on that queue: 4.5 at 1440p quality before);
+`layer: frame generation` (the picture copied in) under 0.3 ms; FSR's upscaling about 1.2 ms; no title program
+over 1.1 ms. Decision: if the stretches between lists with no wait put on the queue still hold over 1 ms, those are
+the target (the card idle while it has work); otherwise the passes that grow with the output's size, by how much
+each grew from 1080p (larp-20261210-144528).
+
+Result (larp-20261210-190415, 0 errors; 33.6 ms in the middle with the times on): the graphics queue 32.3 to 32.4 ms
+a frame in 1,432 kinds; between lists 2.6 ms, of which 0.53 with no wait put on the queue and 0.55 behind the copy
+queue; `layer: frame generation` 0.23 ms; FSR's upscaling 0.84; the heaviest title program a draw with pixel program
+48e74d16cbfa45e3 at 1.24 ms. The prediction held in its parts, but the largest single item was not in it: `layer:
+uploads into texture objects` 2.72 to 2.85 ms a frame, in 5 lists a frame, the longest 2.5 to 4.0 ms. Those are the
+video planes larp writes back from the title's Bink player into its texture objects (`host.rs` `object_send`): the
+house's television plays a 1920x1080 movie, and each plane goes up from upload memory over PCIe on the graphics queue
+ahead of the title's lists, which wait behind it. The city has no screen in view; the house has. So the next target
+is those uploads: off the graphics queue onto the copy queue, where they cross PCIe beside the title's work.
+
+First a count, for the bytes and for uploads of a movie frame already up: one boot, House1, the same settings, 120 s,
+`LARP_LOG=info,larp_gpu::texevents=debug` (the video planes' line). Prediction: about 5 planes uploaded a frame, 5 to 8
+MB a frame; the write-backs of the same set as the player's last under a third of them. Decision: if a third or more
+re-send a set already up, skip those first (no upload at all); the copy queue for the rest either way.
+
+Paused before that boot ended (the owner's word, 2026-12-10). The copy-queue path is written on the engine branch and
+not yet built: `GELLHORN_VIDEO_STAGE` (on unless 0) copies each submission's video-plane bytes on the copy queue into a
+pooled card buffer and puts the graphics queue behind them; the graphics list then copies from that buffer.
+
 ### The shader cache only grows
 
 A player's word: the launcher's engine page would not get the new engine with 7.7 GB free, since it asked for 10.
