@@ -4360,9 +4360,32 @@ First a count, for the bytes and for uploads of a movie frame already up: one bo
 MB a frame; the write-backs of the same set as the player's last under a third of them. Decision: if a third or more
 re-send a set already up, skip those first (no upload at all); the copy queue for the rest either way.
 
-Paused before that boot ended (the owner's word, 2026-12-10). The copy-queue path is written on the engine branch and
-not yet built: `GELLHORN_VIDEO_STAGE` (on unless 0) copies each submission's video-plane bytes on the copy queue into a
-pooled card buffer and puts the graphics queue behind them; the graphics list then copies from that buffer.
+That count boot was stopped (the owner's word, 2026-12-10): the fix was built straight away and one A/B boot measured
+both.
+
+### The video planes on the copy queue (result)
+
+`GELLHORN_VIDEO_STAGE` (on unless 0, engine 6daea75b): each submission's video-plane bytes go on the copy queue into a
+pooled card buffer of ours, the graphics queue goes behind that copy, and its list copies the planes into the textures
+from the card's own memory. Prediction: up to 2.5 ms off the graphics queue; stop line 0.5 ms of the frame.
+
+House1, 2560x1440, FSR performance, generation 2x, cap 60, 120 s each, same evening, `LARP_CARD_TIMES=1`:
+
+| | Stage on | Stage off |
+|---|---|---|
+| Middle frame | 33.2 ms | 33.9 ms |
+| Average | 29.1 fps | 28.0 fps |
+| Frames over 50 / 100 ms | 62 / 1 | 50 / 0 |
+| Graphics queue a frame | 30.89 ms | 32.28 ms |
+| `layer: uploads into texture objects` | not among the six largest | 2.77 ms |
+| Between lists | 3.64 ms (1.70 behind a wait for the copy queue) | 2.48 ms |
+| Video planes on the copy queue | 27 copies, 14.4 MB a frame | none |
+| Errors | 0 | 0 |
+
+Kept and released (0.12.2): 0.7 ms off the middle, 1.1 fps on the average, the graphics queue 1.4 ms lighter. The
+crossing still costs the graphics queue 1.7 ms of waiting, because each submission's planes go up just before the list
+that reads them: sending them one submission ahead, or skipping planes the title writes back unchanged (14.4 MB a frame
+is about two full sets), is the next step there.
 
 ### The shader cache only grows
 
