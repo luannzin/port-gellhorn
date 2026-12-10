@@ -4240,6 +4240,40 @@ Result (larp-20261210-162710, `LARP_COHERENT_VIEWS=0`, 0 errors): the graphics q
 on average over the last six counts against 24.86 with the marking; the frame 28.7 ms against 28.6. Nothing to take:
 the coherent views cost the card nothing measurable here, and they stay.
 
+### Sixty shown at 1440p from the 1080p profile's render size (prediction)
+
+The 1440p boot with frame generation (larp-20261210-154124) rendered at FSR's quality, 1712x960: 1.78 times the
+pixels of the profile's 1080p at quality (1280x720), which runs 26.4 ms without frame generation (larp-20261210-164734).
+At 1440p with FSR at performance the title renders 1280x720 again, and only the passes at the output's size, FSR's
+upscale and the generation grow. One boot: City1, the profile with `resolution = 2560x1440`, `upscaler_mode =
+performance`, frame generation 2x, cap 30, 180 s. Prediction: 31 to 33 ms a frame of the title's (26.4, about 2 ms of
+output-size passes at 1440p, about 4 of generation), 57 to 60 shown a second, no errors. If it holds, the RX 7600's
+1440p profile is FSR at performance with generation: the goal's 60 at 1440p, from the same rendered pixels as its 1080p.
+
+Result (larp-20261210-170340, 0 errors): rendered 1280x720 into 2560x1440, the title's frame 33.3 ms in the middle,
+its cap of 30 held (30.0 a second on average), 12 frames over 50 ms in three minutes, none over 100; shown 59.6 to
+60.0 a second, 16.8 ms apart in the middle; the card 93 % busy, against 99 % at quality (larp-20261210-154124, 36.5
+ms, 53.6 to 55.2 shown). The picture at the minute's end matches quality's at the same place (frame-6954 against
+frame-6332 of that boot). The goal's first row, 30 held and 60 shown at 1440p with ray tracing, holds in City1 at
+FSR performance. Next: the same in House1 and the cell and over a longer run, then a 1440p choice in the launcher
+(it holds the Series S's 1920x1080 for now).
+
+House1 at the same settings (larp-20261210-171037, 0 errors): 33.5 ms in the middle but 28.4 a second on average,
+62 frames over 50 ms, one over 100; shown 54.6 to 58.1. The house misses the held 30 where the city keeps it.
+
+### The player's picture at 2560x1440 (prediction)
+
+The launcher holds Series S at 1920x1080, though larp sizes the UI memory for 2560x1440 on Series S as well
+(`legacy_ui_size`, larp-hle settings.rs) and every 1440p boot above reached the world without an error. The
+RX 7600's profile renders at FSR performance: 960x540 into 1920x1080 today, 1280x720 into 2560x1440 on a 1440p
+monitor. Two boots of City1, 180 s each, the profile's world detail (scratchpad settings-profile.ini), FSR
+performance, no generation, cap 60: one at 1920x1080, one at 2560x1440.
+
+Prediction: 1080p 21 to 24 ms; 1440p 27 to 29 ms, near the gate's 26.4 at 1080p quality (the same 1280x720
+rendered) plus FSR's larger output and the passes sized from it; no error in either. If 1440p lands under 30 ms,
+the launcher takes the main monitor's 2560x1440 by itself from the RX 7600's profile up: a sharper picture on the
+monitor it is shown on, for about a fifth of the frame rate.
+
 ### The shader cache only grows
 
 A player's word: the launcher's engine page would not get the new engine with 7.7 GB free, since it asked for 10.
