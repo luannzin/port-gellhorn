@@ -13654,7 +13654,7 @@ index 10a8132e..dd80483b 100644
      let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
      let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
-index b3495435..622c1f33 100644
+index b3495435..a89b2736 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
 @@ -88,8 +88,8 @@ use windows::Win32::Graphics::Direct3D12::{
@@ -14178,7 +14178,7 @@ index b3495435..622c1f33 100644
              let mut state = D3D12_RESOURCE_STATE_PRESENT;
              let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                  if *state != next {
-@@ -1387,41 +1647,52 @@ impl Presenting {
+@@ -1387,41 +1647,53 @@ impl Presenting {
                  }
                  to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
              }
@@ -14214,8 +14214,9 @@ index b3495435..622c1f33 100644
 +            Shown::Kept => crate::pacing::Kind::Kept,
 +        };
 +        crate::host::presented(crate::pacing::present(&self.swap_chain, kind, || {
++            let (interval, flags) = crate::host::present_args();
 +            // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-+            unsafe { self.swap_chain.Present(0, crate::host::present_flags()) }
++            unsafe { self.swap_chain.Present(interval, flags) }
 +        }));
          PRESENTED.fetch_add(1, Relaxed);
      }
@@ -14246,7 +14247,7 @@ index b3495435..622c1f33 100644
                  }
              }
          }
-@@ -1437,13 +1708,13 @@ impl Presenting {
+@@ -1437,13 +1709,13 @@ impl Presenting {
          }
      }
  
@@ -14263,7 +14264,7 @@ index b3495435..622c1f33 100644
          {
              return Some(p.clone());
          }
-@@ -1472,13 +1743,45 @@ impl Presenting {
+@@ -1472,13 +1744,45 @@ impl Presenting {
              })
              .collect::<Option<Vec<_>>>()?;
          let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
@@ -14310,7 +14311,7 @@ index b3495435..622c1f33 100644
  /// Makes the feature `made` names (NGX's on `list`).
  fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature> {
      let _zone = larp_tracy::zone!("frame generation: make the feature");
-@@ -1911,9 +2214,15 @@ fn switch(
+@@ -1911,9 +2215,15 @@ fn switch(
      if wanted == 0 {
          if let Some(mut p) = presenting.take() {
              // The last frame's own picture before the caller presents this
@@ -14328,7 +14329,7 @@ index b3495435..622c1f33 100644
          }
          forget_inputs();
          GENERATED_EACH.store(0, Relaxed);
-@@ -1988,10 +2297,18 @@ pub(crate) fn present(
+@@ -1988,10 +2298,18 @@ pub(crate) fn present(
      let generator = target.0;
      let Some(p) = presenting.as_mut() else { return false };
      if p.swap_chain != *swap_chain {
@@ -14349,7 +14350,7 @@ index b3495435..622c1f33 100644
      p.window = (window, format);
      TITLE_FRAMES.fetch_add(1, Relaxed);
      let now = Instant::now();
-@@ -2003,11 +2320,20 @@ pub(crate) fn present(
+@@ -2003,11 +2321,20 @@ pub(crate) fn present(
          p.interval = (p.interval + step) / 2;
      }
      let inputs = held(&SUBMITTED).take();
@@ -14371,7 +14372,19 @@ index b3495435..622c1f33 100644
          false
      };
      if plain {
-@@ -2060,7 +2386,13 @@ pub(crate) fn present(
+@@ -2031,8 +2358,10 @@ pub(crate) fn present(
+     {
+         static SAID: AtomicBool = AtomicBool::new(false);
+         if !SAID.swap(true, Relaxed) {
+-            tracing::debug!(
++            tracing::info!(
+                 camera = ?inputs.camera,
++                planes = ?inputs.planes,
++                fov = inputs.fov,
+                 render = format_args!("{}x{}", inputs.render[0], inputs.render[1]),
+                 motion_vectors = format_args!("{}x{} scale {} {}", inputs.vectors_size[0], inputs.vectors_size[1], inputs.vectors_scale[0], inputs.vectors_scale[1]),
+                 jitter = format_args!("{} {}", inputs.jitter[0], inputs.jitter[1]),
+@@ -2060,7 +2389,13 @@ pub(crate) fn present(
      if p.refused == Some(wanted) {
          return aside(p, failed);
      }
@@ -14386,7 +14399,7 @@ index b3495435..622c1f33 100644
          give_up(
              generator,
              format_args!("no textures for the generated frames"),
-@@ -2089,26 +2421,7 @@ pub(crate) fn present(
+@@ -2089,26 +2424,7 @@ pub(crate) fn present(
          // one does (`crate::barriers::bracket`); our pictures and copies in
          // their states of rest, which they are left in.
          unsafe {
@@ -14414,7 +14427,34 @@ index b3495435..622c1f33 100644
              if let Some(feature) = &feature {
                  let to_write: Vec<_> = pictures
                      .generated
-@@ -2269,27 +2582,45 @@ pub(crate) fn present(
+@@ -2180,6 +2496,26 @@ pub(crate) fn present(
+                             hudless: hudless.as_ref(),
+                         };
+                         failure = context.generate(list, &frame).err();
++                        // port-gellhorn: the parts FSR guesses where the scene left or entered the screen, from
++                        // the picture that has them ([`crate::mvfg::border`]); this picture is kept for the next.
++                        let mended = crate::mvfg::border(
++                            list,
++                            frame.picture,
++                            &inputs.copies.vectors,
++                            &pictures.generated[0],
++                            size,
++                            format,
++                            inputs.vectors_size,
++                            inputs.vectors_scale,
++                            1.0 / (each as f32 + 1.0),
++                            reset || failure.is_some(),
++                        );
++                        if let Err(why) = mended {
++                            static SAID: AtomicBool = AtomicBool::new(false);
++                            if !SAID.swap(true, Relaxed) {
++                                tracing::warn!("FSR frame generation: the screen's edges not mended ({why})");
++                            }
++                        }
+                         if let (None, Some(bare)) = (&failure, bare) {
+                             let generated = &pictures.generated[..1];
+                             if let Err(why) = crate::mvfg::interface(list, &pictures.kept, bare, generated, size, format) {
+@@ -2269,27 +2605,45 @@ pub(crate) fn present(
                  );
              }
          }
@@ -14470,7 +14510,7 @@ index b3495435..622c1f33 100644
      drop(presenting);
      WAITING.notify_one();
      true
-@@ -2298,14 +2629,19 @@ pub(crate) fn present(
+@@ -2298,14 +2652,19 @@ pub(crate) fn present(
  /// The swap chain's buffers are about to be made again: nothing of ours
  /// waits to be shown, and no list of ours that names a buffer still runs.
  pub(crate) fn before_resize() {
@@ -14491,7 +14531,7 @@ index b3495435..622c1f33 100644
  }
  
  /// Whether the steps between shown pictures start when the card has made
-@@ -2373,13 +2709,17 @@ impl ShownMeter {
+@@ -2373,13 +2732,17 @@ impl ShownMeter {
      /// then (at the cap, when the wait gave up), not at its call. Taken at its call instead,
      /// it looks shown right after the title's picture before it, and the title's picture
      /// long after it, however evenly the screen shows them.
@@ -14511,7 +14551,7 @@ index b3495435..622c1f33 100644
      }
  
      /// One picture shown at `now`, after `skipped` that were late and left out.
-@@ -2482,7 +2822,7 @@ fn shown_meter_tells_uneven_pacing_from_even() {
+@@ -2482,7 +2845,7 @@ fn shown_meter_tells_uneven_pacing_from_even() {
      made.since = t;
      let mut present = t;
      for _ in 0..20 {
@@ -14520,7 +14560,7 @@ index b3495435..622c1f33 100644
          made.shown(Shown::Kept, 0, present + ms(29));
          present += ms(30);
      }
-@@ -2507,55 +2847,55 @@ fn pacer() {
+@@ -2507,55 +2870,55 @@ fn pacer() {
      let Some(host) = crate::host::host() else { return };
      let mut presenting = held(&PRESENTING);
      loop {
@@ -19117,7 +19157,7 @@ index b29efb8b..a5a14442 100644
      let mut free = BTreeMap::new();
      if HEAP > len {
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index bee38bd0..5e92d9db 100644
+index bee38bd0..aa70e562 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -297,6 +297,34 @@ struct GenSpans {
@@ -19547,16 +19587,16 @@ index bee38bd0..5e92d9db 100644
 -        .unwrap_or_else(|e| e.into_inner())
 -        .push((started, bytes, Box::new(object)));
 +    retired.push((submission, bytes, Box::new(object)));
++}
++
++enum ReapItem {
++    One(usize, Box<dyn std::any::Any + Send>),
++    Batch(usize, Vec<ReleaseEntry>),
  }
  
 -fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<ReleaseEntry>)>> {
 -    static TX: OnceLock<Option<std::sync::mpsc::SyncSender<(usize, Vec<ReleaseEntry>)>>> =
 -        OnceLock::new();
-+enum ReapItem {
-+    One(usize, Box<dyn std::any::Any + Send>),
-+    Batch(usize, Vec<ReleaseEntry>),
-+}
-+
 +/// Bounded background reaper channel so heavy COM `Release()` drops of completed
 +/// uploads/shadows do not stall `larp-relay`, `larp-land`, or `Host::submit`.
 +fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<ReapItem>> {
@@ -21043,7 +21083,24 @@ index bee38bd0..5e92d9db 100644
      if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
  }
  
-@@ -13273,7 +14368,9 @@ impl Meter {
+@@ -13124,6 +14219,16 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
+     if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
+ }
+ 
++/// port-gellhorn: the interval and flags of a present of the layer's own. With frame
++/// generation on, every picture waits for a refresh of the screen: at once, a generated
++/// picture and the title's tear into each other, a band of the screen showing a picture half a
++/// frame apart, which players see as doubled edges (AMD's advice for its frame generation is
++/// v-sync: tearing shows even on screens of variable refresh). Else at once, torn where
++/// [`TEARING`] allows.
++pub(crate) fn present_args() -> (u32, DXGI_PRESENT) {
++    if crate::dlssfg::generated_each() != 0 { (1, DXGI_PRESENT(0)) } else { (0, present_flags()) }
++}
++
+ struct Presenter {
+     swap_chain: IDXGISwapChain3,
+     width: u32,
+@@ -13273,7 +14378,9 @@ impl Meter {
      /// the frames reach the screen, which the frame line's average does
      /// not say. The title moves its world by the time its frame before took,
      /// so what shows as uneven motion is the change from
@@ -21054,7 +21111,7 @@ index bee38bd0..5e92d9db 100644
      fn intervals_line(&mut self) {
          let mut times = std::mem::take(&mut self.intervals);
          if times.len() >= 2 {
-@@ -13283,9 +14380,12 @@ impl Meter {
+@@ -13283,9 +14390,12 @@ impl Meter {
              let at = |sorted: &[u32], share: f64| {
                  f64::from(sorted[((sorted.len() - 1) as f64 * share).round() as usize]) / 1e3
              };
@@ -21068,7 +21125,7 @@ index bee38bd0..5e92d9db 100644
                  times.len(),
                  at(&times, 0.0),
                  at(&times, 0.5),
-@@ -13295,6 +14395,8 @@ impl Meter {
+@@ -13295,6 +14405,8 @@ impl Meter {
                  at(&steps, 0.5),
                  at(&steps, 0.95),
                  at(&steps, 1.0),
@@ -21077,16 +21134,20 @@ index bee38bd0..5e92d9db 100644
              );
          }
          times.clear();
-@@ -13422,7 +14524,7 @@ impl Meter {
+@@ -13422,7 +14534,11 @@ impl Meter {
          #[cfg(feature = "diagnostics")]
          crate::nullviews::line(frames);
          let busy = card_clock_line(frames, ms);
 -        crate::overlay::perf::second(busy, copy_mb);
 +        crate::overlay::perf::second(busy);
++        if draws >= 1000.0 {
++            let memory = host().and_then(|h| h.video_memory()).map(|[budget, used, ..]| used as f64 / budget.max(1) as f64);
++            crate::overlay::perf::world_line(fps, memory);
++        }
          crate::hostmem::second();
          crate::heapfeed::line(frames);
          copy_line(frames);
-@@ -13472,6 +14574,14 @@ impl Meter {
+@@ -13472,6 +14588,14 @@ impl Meter {
              crate::draw::HEAP_BUFFER_MICROS.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
          let [picked_views, picked_copies] =
              [0, 1].map(|i| crate::draw::HEAP_PASS_VIEWS[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -21101,7 +21162,7 @@ index bee38bd0..5e92d9db 100644
          // Copies between depth textures and their colour twins, each way.
          let [twin_to_depth, twin_to_colour] =
              [2, 3].map(|i| crate::resource::TWINS[i].swap(0, Ordering::Relaxed) as f64 / frames);
-@@ -13578,7 +14688,7 @@ impl Meter {
+@@ -13578,7 +14702,7 @@ impl Meter {
              }
              tracing::debug!(
                  "heap buffer views picked by index per frame: {picked:.1} passes, {picked_ms:.1} ms, {picked_views:.0} \
@@ -21110,7 +21171,7 @@ index bee38bd0..5e92d9db 100644
                   placed, {objects} of objects; buffer views left null as the host would refuse them, so far: {refused}",
                  placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                  objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed),
-@@ -13629,21 +14739,15 @@ impl Meter {
+@@ -13629,21 +14753,15 @@ impl Meter {
                  }
              }
          }
@@ -21137,7 +21198,7 @@ index bee38bd0..5e92d9db 100644
          static PENDING: Mutex<Option<(usize, Vec<u16>)>> = Mutex::new(None);
          static SETTER: std::sync::Once = std::sync::Once::new();
          *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text));
-@@ -13651,12 +14755,20 @@ impl Meter {
+@@ -13651,12 +14769,20 @@ impl Meter {
              let _ = std::thread::Builder::new()
                  .name("larp-caption".into())
                  .spawn(|| {
@@ -21160,7 +21221,7 @@ index bee38bd0..5e92d9db 100644
                              },
                              None => std::thread::sleep(std::time::Duration::from_millis(100)),
                          }
-@@ -13666,6 +14778,23 @@ impl Meter {
+@@ -13666,6 +14792,23 @@ impl Meter {
      }
  }
  
@@ -21184,7 +21245,7 @@ index bee38bd0..5e92d9db 100644
  #[cfg(test)]
  mod meter_tests {
      use std::sync::Arc;
-@@ -14231,22 +15360,21 @@ impl Host {
+@@ -14231,22 +15374,21 @@ impl Host {
                      crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
                  }
              }
@@ -21216,18 +21277,20 @@ index bee38bd0..5e92d9db 100644
              #[cfg(feature = "diagnostics")]
              let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
              // Diagnostics: rows for the pass recorder's flash detector.
-@@ -14282,7 +15410,9 @@ impl Host {
+@@ -14282,7 +15424,11 @@ impl Host {
                  if streamline {
                      crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                  }
 -                presented(p.swap_chain.Present(0, present_flags()));
++                // Streamline's frame generation asks for presents at once.
++                let (interval, flags) = if streamline { (0, present_flags()) } else { present_args() };
 +                presented(crate::pacing::present(&p.swap_chain, crate::pacing::Kind::Real, || {
-+                    p.swap_chain.Present(0, present_flags())
++                    p.swap_chain.Present(interval, flags)
 +                }));
                  if streamline {
                      crate::slfg::after_present();
                  }
-@@ -14827,6 +15957,7 @@ impl Host {
+@@ -14827,6 +15973,7 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &heap, b);
@@ -21235,7 +21298,7 @@ index bee38bd0..5e92d9db 100644
                      note_buffer("shared", b, size);
                  })?,
                  data.cast(),
-@@ -14967,6 +16098,11 @@ impl Host {
+@@ -14967,6 +16114,11 @@ impl Host {
              Ok(()) => Some((
                  buffer.inspect(|b| {
                      crate::hostmem::committed(pool, &reported_heap, b);
@@ -21247,7 +21310,7 @@ index bee38bd0..5e92d9db 100644
                      note_buffer("mapped in the card's memory", b, size);
                  })?,
                  data.cast(),
-@@ -15019,6 +16155,7 @@ impl Host {
+@@ -15019,6 +16171,7 @@ impl Host {
          match made {
              Ok(()) => buffer.inspect(|b| {
                  crate::hostmem::committed(pool, &heap, b);
@@ -21255,7 +21318,7 @@ index bee38bd0..5e92d9db 100644
                  note_buffer("unordered access", b, size);
              }),
              Err(e) => {
-@@ -15071,6 +16208,7 @@ impl Host {
+@@ -15071,6 +16224,7 @@ impl Host {
                  ).map(|()| {
                      if let Some(buffer) = &buffer {
                          crate::hostmem::committed(Pool::Copies, &heap, buffer);
@@ -21263,7 +21326,7 @@ index bee38bd0..5e92d9db 100644
                          note_buffer("unordered access", buffer, size);
                      }
                  })
-@@ -15118,6 +16256,7 @@ impl Host {
+@@ -15118,6 +16272,7 @@ impl Host {
              }
          };
          crate::hostmem::heap(pool, &heap);
@@ -21625,11 +21688,117 @@ index 44f20379..05f718be 100644
      /// The mapping's start: the footprints' offsets are from there.
      base: *const u8,
      copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+diff --git a/crates/larp-gpu/src/mvfg.hlsl b/crates/larp-gpu/src/mvfg.hlsl
+index ada3f1c0..f8195d81 100644
+--- a/crates/larp-gpu/src/mvfg.hlsl
++++ b/crates/larp-gpu/src/mvfg.hlsl
+@@ -9,7 +9,8 @@
+ // passes: 1 prep (B's motion dilated by nearest depth), 0 clear (keys and level 0, before each generated frame),
+ // 2 scatter keys (B's texels to time t, 2x2 footprint, the nearest wins), 3 scatter motion (the winners),
+ // 4 pyramid down (farthest valid child), 5 pyramid up (holes take the parent), 6 resolve at the picture's size;
+-// 7 the title's interface put back over a frame generated from pictures without it (crate::mvfg::interface).
++// 7 the title's interface put back over a frame generated from pictures without it (crate::mvfg::interface);
++// 8 another generator's frame mended where the scene left or entered the screen (crate::mvfg::border).
+ 
+ cbuffer Constants : register(b0)
+ {
+@@ -36,6 +37,7 @@ cbuffer Constants : register(b0)
+ #define F_NOCORE 64u
+ #define F_NOBOTH 128u
+ #define F_MVFLIP 256u  // the title's vectors point the other way
++#define F_LOOK 512u    // pass 8: the motion and the mended parts shown instead (LARP_FG_LOOK)
+ #define F_NOFRINGE 0x80000000u
+ 
+ Texture2D<float4> frameA : register(t0);
+@@ -499,4 +501,64 @@ bool near_edge(bool inA_, int2 q, float zP)
+     if (w > 0.0)
+         outImg[p] = lerp(outImg[p], shown, w);
+ }
++#elif PASS == 8 // ---------------- border: what left or entered the screen, from the one frame that has it ----------------
++// (crate::mvfg::border) frameA the title's picture before, frameB this one, mvB this one's motion; outImg a frame
++// generated between them at time t by another generator. Where the scene moves past an edge (the road under a car at
++// speed, the sides while turning), the texel at p at time t is in only one of the two pictures; a generator that
++// guesses it there shows a doubled band along that edge. Here it is taken from the picture that has it, moved to t:
++// from A where it has left B, from B where it was not in A yet; from 8 pixels inside the edge on, in proportion, so
++// that no line shows where the generator's part ends.
++// The texel's place in B is found along B's own motion there (xB = c - (1 - t) m(xB), a few steps); past B's edge, the
++// motion goes on along its slope at the edge: the road under the camera moves faster the nearer it is (with the
++// square of its height under the horizon), and the motion of the last row a texel left from was too short by a
++// quarter (the owner's pictures while driving, 2026-12-10).
++float outside(float2 q) // picture pixels past the picture's edge, if positive
++{
++    const float2 o = max(-q, q - float2(osz));
++    return max(o.x, o.y);
++}
++float2 m_on(float2 q) // B's motion at q (render pixels), carried on past the edge; render pixels
++{
++    const float2 lo = float2(0.5, 0.5), hi = float2(rsz) - 0.5;
++    const float2 qc = clamp(q, lo, hi);
++    const float2 d = q - qc;
++    const float2 m = mB(int2(qc));
++    const float K = 8.0;
++    float2 more = float2(0.0, 0.0);
++    if (d.x != 0.0)
++        more += (m - mB(int2(clamp(qc - float2(sign(d.x) * K, 0.0), lo, hi)))) * (abs(d.x) / K);
++    if (d.y != 0.0)
++        more += (m - mB(int2(clamp(qc - float2(0.0, sign(d.y) * K), lo, hi)))) * (abs(d.y) / K);
++    // an object's outline at the edge is no slope: at most half as much again
++    const float2 most = abs(m) * 0.5 + 4.0;
++    return m + clamp(more, -most, most);
++}
++[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
++{
++    const int2 p = int2(id.xy);
++    if (p.x >= int(osz.x) || p.y >= int(osz.y))
++        return;
++    const float2 sc = float2(osz) / float2(rsz);
++    const float2 c = float2(p) + 0.5;
++    float2 v = m_on(c / sc) * sc; // to A, in picture pixels
++    [unroll] for (int i = 0; i < 4; ++i)
++        v = m_on((c - (1.0 - t) * v) / sc) * sc;
++    const float2 xB = c - (1.0 - t) * v; // where the texel at p at time t is in B
++    const float2 xA = c + t * v;         // and in A
++    const float offB = outside(xB), offA = outside(xA);
++    const float wA = offA <= 0.0 ? saturate((offB + 8.0) / 16.0) : 0.0; // from A, at and past B's edge
++    const float wB = offB <= 0.0 ? saturate((offA + 8.0) / 16.0) : 0.0; // from B, at and past A's
++    if ((flags & F_LOOK) != 0u)
++    {
++        // red the motion across, green down or up (full at 32 picture pixels a frame), blue where mended
++        const float3 seen = float3(saturate(abs(v.x) / 32.0), saturate(abs(v.y) / 32.0), max(wA, wB));
++        outImg[p] = float4(lerp(outImg[p].rgb, seen, 0.7), 1.0);
++        return;
++    }
++    if (max(wA, wB) <= 0.0)
++        return;
++    const float4 take = wA >= wB ? frameA.SampleLevel(linearClamp, xA / float2(osz), 0.0)
++                                 : frameB.SampleLevel(linearClamp, xB / float2(osz), 0.0);
++    outImg[p] = lerp(outImg[p], take, max(wA, wB));
++}
+ #endif
 diff --git a/crates/larp-gpu/src/mvfg.rs b/crates/larp-gpu/src/mvfg.rs
-index bbf71ffd..c88aafdc 100644
+index bbf71ffd..27ee4892 100644
 --- a/crates/larp-gpu/src/mvfg.rs
 +++ b/crates/larp-gpu/src/mvfg.rs
-@@ -290,6 +290,7 @@ fn make_resource(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES, what:
+@@ -19,6 +19,8 @@
+ //!
+ //! [`interface`] is a pass of the same shader for any generator given the title's picture without its interface
+ //! ([`crate::hudless`]): it puts the interface back, unmoved, over the frames generated from such pictures.
++//! [`border`], port-gellhorn, is another, for FSR's frames: where the scene left or entered the screen between the
++//! two pictures, it takes the one picture that has what is there.
+ 
+ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+ use std::sync::{Mutex, OnceLock};
+@@ -56,7 +58,8 @@ const DOWN: usize = 4;
+ const UP: usize = 5;
+ const RESOLVE: usize = 6;
+ const INTERFACE: usize = 7;
+-const PASSES: usize = 8;
++const BORDER: usize = 8;
++const PASSES: usize = 9;
+ 
+ // The shader's flags.
+ const F_DEPTH_INVERTED: u32 = 1;
+@@ -290,6 +293,7 @@ fn make_resource(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES, what:
          .map_err(|e| format!("{what} could not be made ({e})"))?;
      let made = made.ok_or_else(|| format!("{what} could not be made"))?;
      crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, &made);
@@ -21637,8 +21806,131 @@ index bbf71ffd..c88aafdc 100644
      Ok(made)
  }
  
+@@ -671,3 +675,122 @@ pub(crate) fn interface(
+     }
+     Ok(())
+ }
++
++/// port-gellhorn: the picture before, for [`border`]: our copy of the last picture given to it, its size and format;
++/// and those it replaced (another size or format), kept for the run, as lists that read them may not have run yet (a
++/// picture's size changes a few times a run at most).
++struct Before {
++    picture: Option<(ID3D12Resource, [u32; 2], DXGI_FORMAT)>,
++    replaced: Vec<ID3D12Resource>,
++}
++// SAFETY: D3D12 objects are free-threaded.
++unsafe impl Send for Before {}
++static BEFORE: Mutex<Before> = Mutex::new(Before { picture: None, replaced: Vec::new() });
++
++/// port-gellhorn: records on `list` the edges of `output` mended, a frame another generator made at time `t` (0 the
++/// picture given here before, 1 `picture`): where the scene left or entered the screen between the two pictures, the
++/// one that has what is there, moved to `t` (the pass `BORDER`). FSR's generation guesses those parts, which shows as a
++/// doubled band along the edge the scene moves past: the road at the bottom when driving, the sides when turning.
++/// Then `picture` becomes the picture before. `picture` (of `size` and `format`) and `vectors` (the title's motion
++/// vectors, `render` of them in use, `vectors_scale` to their pixels) in the state of a shader's read outside the
++/// pixel stage, `output` in that of unordered access, each left as it was. `fresh`: the picture before is not this
++/// one's (a reset); nothing is mended. Err: what failed.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn border(
++    list: &ID3D12GraphicsCommandList,
++    picture: &ID3D12Resource,
++    vectors: &ID3D12Resource,
++    output: &ID3D12Resource,
++    size: [u32; 2],
++    format: DXGI_FORMAT,
++    render: [u32; 2],
++    vectors_scale: [f32; 2],
++    t: f32,
++    fresh: bool,
++) -> Result<(), String> {
++    let host = crate::host::host().ok_or("no host device")?;
++    let device = &host.device;
++    let shared = shared(device)?;
++    let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
++    let had = before.picture.as_ref().is_some_and(|(_, s, f)| *s == size && *f == format);
++    if !had {
++        let made = make_resource(&texture_desc(size, format, D3D12_RESOURCE_FLAG_NONE), HISTORY_REST, "the picture before")?;
++        if let Some((old, ..)) = before.picture.replace((made, size, format)) {
++            before.replaced.push(old);
++        }
++    }
++    let a = before.picture.as_ref().map(|(p, ..)| p.clone()).ok_or("no picture before")?;
++    drop(before);
++    if had && !fresh {
++        // LARP_FG_LOOK=1: the generated frames show the title's motion and the parts mended instead (a diagnosis).
++        static LOOK: OnceLock<bool> = OnceLock::new();
++        let look = *LOOK.get_or_init(|| std::env::var("LARP_FG_LOOK").is_ok_and(|v| !v.is_empty() && v != "0"));
++        let flags = switches() | if look { 512 } else { 0 };
++        let constants = Constants { rsz: render, osz: size, vscale: vectors_scale, t, flags, ..Default::default() };
++        // t0 the picture before, t1 this one, t3 this one's motion, u9 the generated frame; the pass reads no other.
++        let slot = shared.next.fetch_add(1, Relaxed) % TABLES * TABLE;
++        let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: shared.cpu + ((slot + at) * shared.step) as usize };
++        let srv = |resource: &ID3D12Resource, at: u32| {
++            // SAFETY: a live resource.
++            let format = read_format(unsafe { resource.GetDesc() }.Format);
++            let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
++                Format: format,
++                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
++                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
++                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
++                    Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
++                },
++            };
++            // SAFETY: a live resource and a slot of our heap.
++            unsafe { device.CreateShaderResourceView(resource, Some(&desc), cpu(at)) };
++        };
++        srv(&a, 0);
++        srv(picture, 1);
++        srv(vectors, 3);
++        let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
++            Format: write_format(format),
++            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
++            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
++        };
++        // SAFETY: a live resource and a slot of our heap.
++        unsafe { device.CreateUnorderedAccessView(output, None::<&ID3D12Resource>, Some(&uav), cpu(15)) };
++        let all_uav = D3D12_RESOURCE_BARRIER {
++            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
++            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++            Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
++            },
++        };
++        // SAFETY: an open list; our heap, root signature and pipeline, live for the run; the table written above; the
++        // caller's resources live until the list has run, ours for the run.
++        unsafe {
++            // (the generator's writes to the frame finished before it is read here)
++            list.ResourceBarrier(std::slice::from_ref(&all_uav));
++            list.SetDescriptorHeaps(&[Some(shared.views.clone())]);
++            list.SetComputeRootSignature(&shared.root);
++            list.SetPipelineState(&shared.pipelines[BORDER]);
++            list.SetComputeRoot32BitConstants(0, CONSTANTS, (&constants as *const Constants).cast(), 0);
++            list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: shared.gpu + u64::from(slot * shared.step) });
++            list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
++            list.ResourceBarrier(std::slice::from_ref(&all_uav));
++        }
++        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++        if !SAID.swap(true, Relaxed) {
++            tracing::info!("frame generation: the screen's edges mended where the scene left or entered it (first time)");
++        }
++    }
++    // This picture becomes the picture before.
++    // SAFETY: an open list; live resources in the states named.
++    unsafe {
++        list.ResourceBarrier(&[
++            transition(picture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
++            transition(&a, HISTORY_REST, D3D12_RESOURCE_STATE_COPY_DEST),
++        ]);
++        list.CopyResource(&a, picture);
++        list.ResourceBarrier(&[
++            transition(picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
++            transition(&a, D3D12_RESOURCE_STATE_COPY_DEST, HISTORY_REST),
++        ]);
++    }
++    Ok(())
++}
 diff --git a/crates/larp-gpu/src/overlay.rs b/crates/larp-gpu/src/overlay.rs
-index 98a15af7..c67a5f16 100644
+index 98a15af7..396918ff 100644
 --- a/crates/larp-gpu/src/overlay.rs
 +++ b/crates/larp-gpu/src/overlay.rs
 @@ -14,10 +14,12 @@
@@ -21654,7 +21946,7 @@ index 98a15af7..c67a5f16 100644
  
  use std::sync::Mutex;
  use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-@@ -222,26 +224,44 @@ pub(crate) fn show_painted_in_corner(painter: Painter) {
+@@ -222,26 +224,54 @@ pub(crate) fn show_painted_in_corner(painter: Painter) {
      put_content(Place::Corner, Content::Painted(painter));
  }
  
@@ -21697,7 +21989,17 @@ index 98a15af7..c67a5f16 100644
 +
 +/// Shows `text` in the toast at the top for two seconds, in place of what it says (port-gellhorn: what F11 did).
 +pub fn note(text: String) {
-+    say(toast::Says::Note(text), Some(toast::NOTE_STAYS));
++    note_for(text, toast::NOTE_STAYS);
++}
++
++/// Shows `text` in the toast at the top for `stays`.
++pub fn note_for(text: String, stays: std::time::Duration) {
++    say(toast::Says::Note(text), Some(stays));
++}
++
++/// Whether the toast at the top says nothing now (the pipelines' progress has gone).
++pub fn top_free() -> bool {
++    toast::says().is_none()
 +}
 +
 +fn say(says: toast::Says, stays: Option<std::time::Duration>) {
@@ -21710,7 +22012,7 @@ index 98a15af7..c67a5f16 100644
  }
  
  /// Whether a panel is to be drawn.
-@@ -732,8 +752,17 @@ mod blend {
+@@ -732,8 +762,17 @@ mod blend {
      use crate::host::{Host, transition};
  
      const SOURCE: &str = r#"
@@ -21730,7 +22032,7 @@ index 98a15af7..c67a5f16 100644
  ByteAddressBuffer picture : register(t0);
  static const float PQ_M1 = 0.1593017578125, PQ_M2 = 78.84375;
  static const float PQ_C1 = 0.8359375, PQ_C2 = 18.8515625, PQ_C3 = 18.6875;
-@@ -753,6 +782,16 @@ float4 shade(float4 at : SV_Position) : SV_Target {
+@@ -753,6 +792,16 @@ float4 shade(float4 at : SV_Position) : SV_Target {
      uint2 p = uint2(clamp(int2(at.xy) - int2(left, top), int2(0, 0), int2(wide, high) - 1));
      uint word = picture.Load(p.y * pitch + p.x * 4);
      float4 c = float4(word & 255, (word >> 8) & 255, (word >> 16) & 255, word >> 24) / 255.0;
@@ -21747,7 +22049,7 @@ index 98a15af7..c67a5f16 100644
      if (linear_light != 0) {
          float3 lo = c.rgb / 12.92;
          float3 hi = pow((c.rgb + 0.055) / 1.055, 2.4);
-@@ -851,6 +890,21 @@ float4 shade(float4 at : SV_Position) : SV_Target {
+@@ -851,6 +900,21 @@ float4 shade(float4 at : SV_Position) : SV_Target {
          takes(format) && pass(host).is_some_and(|p| pipeline(host, p, format).is_some())
      }
  
@@ -21769,7 +22071,7 @@ index 98a15af7..c67a5f16 100644
      /// Records `picture` (RGBA rows `pitch` bytes apart, `size` pixels)
      /// blended over `back` (a copy destination, left so) at `at`.
      #[allow(clippy::too_many_arguments)]
-@@ -864,6 +918,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
+@@ -864,6 +928,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
          pitch: u32,
          at: (u32, u32),
          size: (u32, u32),
@@ -21777,7 +22079,7 @@ index 98a15af7..c67a5f16 100644
      ) -> bool {
          if !takes(format) || at.0 >= width || at.1 >= height {
              return false;
-@@ -873,7 +928,21 @@ float4 shade(float4 at : SV_Position) : SV_Target {
+@@ -873,7 +938,21 @@ float4 shade(float4 at : SV_Position) : SV_Target {
          let rtv = host.rtv(0, Some(back), None);
          let linear = u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT);
          let pq = u32::from(format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active());
@@ -21800,7 +22102,7 @@ index 98a15af7..c67a5f16 100644
          let rect = RECT {
              left: at.0 as i32,
              top: at.1 as i32,
-@@ -991,6 +1060,16 @@ mod copy {
+@@ -991,6 +1070,16 @@ mod copy {
          height: u32,
          place: Place,
      ) -> Option<ID3D12Resource> {
@@ -21817,7 +22119,7 @@ index 98a15af7..c67a5f16 100644
          let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
          let sq = squeeze_of(width, height);
          let output = (width, height, format.0, sq);
-@@ -1035,7 +1114,7 @@ mod copy {
+@@ -1035,7 +1124,7 @@ mod copy {
                  d.number = number;
                  d.inset = 0;
                  d.blend = true;
@@ -21826,7 +22128,7 @@ index 98a15af7..c67a5f16 100644
              }
              d.blend = false;
              let pitch = (picture.width as u64 * texel.bytes() as u64)
-@@ -1059,7 +1138,7 @@ mod copy {
+@@ -1059,7 +1148,7 @@ mod copy {
              d.inset = inset;
          }
          if d.blend {
@@ -21835,7 +22137,7 @@ index 98a15af7..c67a5f16 100644
          }
          let (buffer, footprint) = d.buffer.as_ref()?;
          let f = footprint.Footprint;
-@@ -1091,7 +1170,8 @@ mod copy {
+@@ -1091,7 +1180,8 @@ mod copy {
          Some(buffer.clone())
      }
  
@@ -21845,7 +22147,7 @@ index 98a15af7..c67a5f16 100644
      fn blended(
          host: &crate::host::Host,
          list: &ID3D12GraphicsCommandList,
-@@ -1101,6 +1181,7 @@ mod copy {
+@@ -1101,6 +1191,7 @@ mod copy {
          height: u32,
          d: &Drawn,
          place: Place,
@@ -21853,7 +22155,7 @@ index 98a15af7..c67a5f16 100644
      ) -> Option<ID3D12Resource> {
          let (buffer, footprint) = d.buffer.as_ref()?;
          let f = footprint.Footprint;
-@@ -1109,9 +1190,18 @@ mod copy {
+@@ -1109,9 +1200,18 @@ mod copy {
          }
          let at = match place {
              Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
@@ -24134,7 +24436,7 @@ index 4c2573c2..de6f50be 100644
      }
      f32::from(p) / 100.0
 diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/perf.rs
-index fbecd2c2..f1f3f42b 100644
+index fbecd2c2..67f58b7e 100644
 --- a/crates/larp-gpu/src/overlay/perf.rs
 +++ b/crates/larp-gpu/src/overlay/perf.rs
 @@ -1,19 +1,17 @@
@@ -24169,7 +24471,7 @@ index fbecd2c2..f1f3f42b 100644
  
  use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
  
-@@ -162,38 +160,37 @@ pub(crate) fn presented() {
+@@ -162,38 +160,63 @@ pub(crate) fn presented() {
      PRESENTS.fetch_add(1, Ordering::Relaxed);
  }
  
@@ -24190,6 +24492,32 @@ index fbecd2c2..f1f3f42b 100644
 -    COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
 +pub(crate) fn second(busy_percent: Option<f64>) {
 +    BUSY.store((busy_percent.unwrap_or(f64::NAN) as f32).to_bits(), Ordering::Relaxed);
++}
++
++/// port-gellhorn: what the settings suggested for this PC are read from (`larp_hle`'s menu), over the frame lines in
++/// the world (a thousand draws a frame or more; loading screens draw fewer): the title's frames a second on average,
++/// and the most of the card's own memory in use against its budget (over 1: past it).
++#[derive(Clone, Copy, Debug, Default)]
++pub struct Measured {
++    pub fps: f32,
++    pub memory: f32,
++    lines: u32,
++}
++
++static MEASURED: std::sync::Mutex<Measured> = std::sync::Mutex::new(Measured { fps: 0.0, memory: 0.0, lines: 0 });
++
++/// A frame line in the world (`host`'s meter): its frames a second and the card's memory in use against its budget.
++pub(crate) fn world_line(fps: f64, memory: Option<f64>) {
++    let mut m = MEASURED.lock().unwrap_or_else(|e| e.into_inner());
++    m.lines += 1;
++    m.fps += (fps as f32 - m.fps) / m.lines as f32;
++    m.memory = m.memory.max(memory.unwrap_or(0.0) as f32);
++}
++
++/// What the world's frame lines measured, once there are two (ten seconds or so).
++pub fn measured() -> Option<Measured> {
++    let m = *MEASURED.lock().unwrap_or_else(|e| e.into_inner());
++    (m.lines >= 2).then_some(m)
  }
  
  pub(crate) use sampler::frame;
@@ -24221,7 +24549,7 @@ index fbecd2c2..f1f3f42b 100644
  }
  
  #[cfg(test)]
-@@ -210,6 +207,9 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
+@@ -210,6 +233,9 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
          let mean = |k: usize| times[..k].iter().sum::<f32>() / k as f32;
          assert_eq!(got, Some([mean(n.div_ceil(100)), mean(n.div_ceil(1000)), times[0]]));
      }
@@ -24231,16 +24559,14 @@ index fbecd2c2..f1f3f42b 100644
  }
  
  mod sampler {
-@@ -217,19 +217,11 @@ mod sampler {
+@@ -217,19 +243,11 @@ mod sampler {
      use std::sync::{Mutex, MutexGuard};
      use std::time::{Duration, Instant};
  
 -    use super::super::{Band, Panel, Row, Span, Tone};
 -    use crate::hostmem::{Place, Pool};
 -    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
-+    use super::super::painted::Stats;
-+    use super::{BUSY, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
- 
+-
 -    /// The panel's width in characters with English labels: its values are
 -    /// laid against it, and [`Panel::fit`] widens the panel when a
 -    /// translated label needs more. The graph has a bar for each three
@@ -24250,12 +24576,15 @@ index fbecd2c2..f1f3f42b 100644
 -    fn graph(columns: u16) -> usize {
 -        usize::from(columns) * 4
 -    }
++    use super::super::painted::Stats;
++    use super::{BUSY, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
++
 +    /// The frames the graph has bars for.
 +    const GRAPH: usize = 120;
      /// How often the panel is made anew.
      const REFRESH: Duration = Duration::from_millis(250);
      /// The frames the rate and the time are of: the last second's.
-@@ -254,10 +246,6 @@ mod sampler {
+@@ -254,10 +272,6 @@ mod sampler {
          refreshed: Option<Instant>,
          /// The presents' count at the last refreshes, oldest first.
          presents: VecDeque<(Instant, u64)>,
@@ -24266,7 +24595,7 @@ index fbecd2c2..f1f3f42b 100644
      }
  
      static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
-@@ -275,7 +263,7 @@ mod sampler {
+@@ -275,7 +289,7 @@ mod sampler {
              return;
          }
          if size == Size::Small {
@@ -24275,7 +24604,7 @@ index fbecd2c2..f1f3f42b 100644
              super::super::painted::frame(PRESENTS.load(Ordering::Relaxed));
              return;
          }
-@@ -289,19 +277,18 @@ mod sampler {
+@@ -289,19 +303,18 @@ mod sampler {
              *held = Some(Sampler {
                  session: session(t),
                  last: now,
@@ -24297,7 +24626,7 @@ index fbecd2c2..f1f3f42b 100644
                  s.times.pop_front();
              }
              s.minute.push_back(ms);
-@@ -319,132 +306,13 @@ mod sampler {
+@@ -319,132 +332,13 @@ mod sampler {
          if s.presents.len() > PRESENT_SAMPLES {
              s.presents.pop_front();
          }
@@ -24434,7 +24763,7 @@ index fbecd2c2..f1f3f42b 100644
              // was given while frame generation runs.
              let (mut n, mut sum) = (0u32, 0.0f32);
              for &ms in self.times.iter().rev() {
-@@ -453,120 +321,32 @@ mod sampler {
+@@ -453,120 +347,32 @@ mod sampler {
                  }
                  (n, sum) = (n + 1, sum + ms);
              }
@@ -29371,6 +29700,40 @@ index 9a66c06d..b44112bb 100644
 +        release(q);
 +    }
  }
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+index 9621e1c1..906a390d 100644
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -422,8 +422,8 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+     use crate::settings as menu;
+     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+     // Q and E (the tabs of the new look), Space and F (back to the default:
+-    // the row, the tab).
+-    const KEYS: [(u8, u32); 15] = [
++    // the row, the tab), R (start again).
++    const KEYS: [(u8, u32); 16] = [
+         (0x79, menu::TOGGLE),
+         (0x76, menu::FIRST_PERSON),
+         (0x26, menu::UP),
+@@ -439,8 +439,9 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+         (0x45, menu::NEXT_PAGE),
+         (0x20, menu::RESET),
+         (0x46, menu::RESET_ALL),
++        (0x52, menu::RESTART),
+     ];
+-    const BUTTONS: [(u32, u32); 10] = [
++    const BUTTONS: [(u32, u32); 11] = [
+         (UP, menu::UP),
+         (DOWN, menu::DOWN),
+         (LEFT, menu::LEFT),
+@@ -451,6 +452,7 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+         (RIGHT_SHOULDER, menu::NEXT_PAGE),
+         (X, menu::RESET),
+         (Y, menu::RESET_ALL),
++        (RIGHT_STICK, menu::RESTART),
+     ];
+     let mut held = KEYS
+         .iter()
 diff --git a/crates/larp-hle/src/modules/gameinput/script.rs b/crates/larp-hle/src/modules/gameinput/script.rs
 index 15602865..21df43cc 100644
 --- a/crates/larp-hle/src/modules/gameinput/script.rs
@@ -29948,10 +30311,10 @@ index 4d6ce34f..6ccfc7a6 100644
 +    }
 +}
 diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
-index a979f901..99b70eb3 100644
+index a979f901..7bbf86e4 100644
 --- a/crates/larp-hle/src/settings.rs
 +++ b/crates/larp-hle/src/settings.rs
-@@ -25,8 +25,8 @@ mod menu;
+@@ -25,14 +25,14 @@ mod menu;
  mod share;
  
  use std::path::{Path, PathBuf};
@@ -29962,6 +30325,13 @@ index a979f901..99b70eb3 100644
  
  use larp_game::hooks::SettingsManager;
  use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+ 
+ pub use menu::{
+-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input,
++    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RESTART, RIGHT, TOGGLE, UP, from_pad, input,
+     input_with_keys, is_open,
+ };
+ 
 @@ -87,6 +87,12 @@ impl Opt {
              When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
                  When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
@@ -30267,7 +30637,7 @@ index a979f901..99b70eb3 100644
          assert_eq!(scale_from_env("junk"), None);
      }
 diff --git a/crates/larp-hle/src/settings/extra.rs b/crates/larp-hle/src/settings/extra.rs
-index d6e01c82..93f0c6d0 100644
+index d6e01c82..85442eb0 100644
 --- a/crates/larp-hle/src/settings/extra.rs
 +++ b/crates/larp-hle/src/settings/extra.rs
 @@ -109,13 +109,13 @@ pub(super) const STARTS: &[Start] = &[
@@ -30286,7 +30656,23 @@ index d6e01c82..93f0c6d0 100644
          first: Some("LARP_PANEL_COLOR"),
      },
      Start { key: "panel_small_detail", store: Store::Menu, values: ON_OFF, first: Some("LARP_PANEL_SMALL_DETAIL") },
-@@ -439,11 +439,25 @@ pub(super) fn restart() -> bool {
+@@ -412,7 +412,15 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
+ /// Starts larp again with the same command line and ends this run. The
+ /// variables `larp run` set from the menu's file are left out, so the new
+ /// run reads that file again. False if the new run could not be started.
++/// port-gellhorn: Port Gellhorn's launcher ends whatever a run of its starts
++/// together with it, and starts the game again itself, with its own settings,
++/// when the run ends with the code `GELLHORN_RESTART_EXIT` names.
+ pub(super) fn restart() -> bool {
++    if let Some(code) = std::env::var("GELLHORN_RESTART_EXIT").ok().and_then(|c| c.parse::<i32>().ok()) {
++        println!("settings       menu: restarting through the launcher");
++        crate::modules::gameinput::shutdown();
++        std::process::exit(code);
++    }
+     let Ok(exe) = std::env::current_exe() else { return false };
+     let mut cmd = std::process::Command::new(exe);
+     cmd.args(std::env::args_os().skip(1));
+@@ -439,11 +447,25 @@ pub(super) fn restart() -> bool {
  /// (none: the driver's default, 512).
  static HEAP: Mutex<Option<Option<u32>>> = Mutex::new(None);
  
@@ -30313,7 +30699,7 @@ index d6e01c82..93f0c6d0 100644
  pub(super) fn heap() -> Option<Option<u32>> {
      *HEAP.lock().unwrap_or_else(|e| e.into_inner())
  }
-@@ -497,6 +511,18 @@ pub(super) fn set_heap(mb: u32) -> bool {
+@@ -497,6 +519,18 @@ pub(super) fn set_heap(mb: u32) -> bool {
  mod tests {
      use super::*;
  
@@ -30354,10 +30740,10 @@ index a336a48e..081d3fb0 100644
      };
      larp_core::i18n::text(key)
 diff --git a/crates/larp-hle/src/settings/look.rs b/crates/larp-hle/src/settings/look.rs
-index 922c342f..b6b42fcb 100644
+index 922c342f..ad4a3820 100644
 --- a/crates/larp-hle/src/settings/look.rs
 +++ b/crates/larp-hle/src/settings/look.rs
-@@ -1,22 +1,18 @@
+@@ -1,27 +1,23 @@
 -//! The settings menu's new look, as Darner's F1 menu draws it: the whole
 -//! picture in a plum gradient, the tabs along the top, the rows of the tab
 -//! on the left and what the row picked does on the right. The rows, their
@@ -30391,7 +30777,75 @@ index 922c342f..b6b42fcb 100644
  
  use crate::modules::gameinput::mouse;
  
-@@ -71,57 +67,57 @@ struct Tab {
+ use super::State;
+-use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
++use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RESTART, RIGHT, UP};
+ 
+ /// Where the cursor is in the new look.
+ #[derive(Default)]
+@@ -36,6 +32,61 @@ pub(super) struct Place {
+     pub(super) choosing: Option<usize>,
+     /// The last input came from a pad: its buttons are shown at the foot.
+     pub(super) pad: bool,
++    /// Asking whether to take the settings suggested for this PC ([`suggested`]), these changes.
++    suggest: Vec<(usize, usize)>,
++}
++
++/// The menu file's key that keeps the answer to the suggested settings.
++const SUGGESTED: &str = "suggested";
++
++/// port-gellhorn: the settings suggested for this PC, as (option, choice) changes, from what the world measured
++/// (`larp_gpu::overlay::perf::measured`); none before it did. The base is the owner's own on an RX 7600 (FSR at
++/// "ultra quality", frame generation 2x), textures a level further down while the card's memory is past its budget,
++/// and the cap at the base rate the PC holds.
++fn suggested(s: &State) -> Vec<(usize, usize)> {
++    let Some(m) = larp_gpu::overlay::perf::measured() else {
++        return Vec::new();
++    };
++    let mut out = Vec::new();
++    for (o, opt) in s.opts.iter().enumerate().filter(|(_, o)| o.env.is_none()) {
++        let at = |text: &str| opt.def.choices.iter().position(|c| c.text == text);
++        let now = opt.wanted.unwrap_or(0);
++        let to = match opt.def.key {
++            "upscaler" if now == 0 => at("fsr"),
++            "upscaler_mode" => at("ultra quality"),
++            "frame_generation" if now == 0 => at("2x"),
++            "texture_detail" if m.memory > 1.0 => Some((now + 1).min(opt.def.choices.len() - 1)),
++            "frame_rate" => at(if m.fps >= 55.0 { "60" } else if m.fps >= 38.0 { "40" } else { "30" }),
++            _ => None,
++        };
++        if let Some(to) = to
++            && opt.wanted != Some(to)
++        {
++            out.push((o, to));
++        }
++    }
++    out
++}
++
++/// F10 opens: the first time after the world measured, it asks to take the suggested settings.
++pub(super) fn opened(s: &mut State) {
++    if s.menu.look.suggest.is_empty() && menu::value(s, SUGGESTED).is_none() {
++        s.menu.look.suggest = suggested(s);
++    }
++}
++
++/// While the menu is closed: once a run, when the world has measured and the pipelines' toast has gone, the toast
++/// says that F10 has suggested settings, if they wait for an answer.
++pub(super) fn tip(s: &State) {
++    static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    use std::sync::atomic::Ordering::Relaxed;
++    if TOLD.load(Relaxed) || larp_gpu::overlay::perf::measured().is_none() || !larp_gpu::overlay::top_free() {
++        return;
++    }
++    TOLD.store(true, Relaxed);
++    if menu::value(s, SUGGESTED).is_none() && !suggested(s).is_empty() {
++        larp_gpu::overlay::note_for(t("look.suggest.toast").to_owned(), std::time::Duration::from_secs(6));
++    }
+ }
+ 
+ /// A row of a tab: an option (an index into the state's) or the menu's style.
+@@ -71,57 +122,57 @@ struct Tab {
      sections: Vec<Section>,
  }
  
@@ -30404,8 +30858,7 @@ index 922c342f..b6b42fcb 100644
  const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
      (
 -        "look.tab.display",
-+        "look.tab.graphics",
-         &[
+-        &[
 -            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
 -            ("look.section.image", &["gamma", "exposure"]),
 -            ("look.section.language", &["language"]),
@@ -30415,7 +30868,8 @@ index 922c342f..b6b42fcb 100644
 -    ),
 -    (
 -        "look.tab.controls",
--        &[
++        "look.tab.graphics",
+         &[
 -            ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
 -            ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
 -            ("look.section.vehicle", &["*keyboard_driving"]),
@@ -30477,7 +30931,54 @@ index 922c342f..b6b42fcb 100644
          ],
      ),
  ];
-@@ -414,7 +410,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+@@ -299,6 +350,19 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+     let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
+     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
+     s.menu.note = None;
++    // The suggested settings? Take them or not now, nothing else; asked once.
++    if !s.menu.look.suggest.is_empty() {
++        if act & (CONFIRM | BACK) != 0 {
++            let take = act & CONFIRM != 0;
++            for (o, to) in std::mem::take(&mut s.menu.look.suggest) {
++                if take {
++                    menu::change(s, o, Some(to));
++                }
++            }
++            menu::set_value(s, SUGGESTED, Some(if take { "taken" } else { "not now" }));
++        }
++        return;
++    }
+     // Reset the tab? Yes or no, nothing else.
+     if s.menu.look.ask_reset {
+         if act & CONFIRM != 0 {
+@@ -333,6 +397,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+         }
+         return;
+     }
++    // port-gellhorn: R (a pad's right stick pressed in) starts the game again where a change waits for it.
++    if act & RESTART != 0 {
++        if waits(s) {
++            restart(s, armed);
++        }
++        return;
++    }
+     if act & UP != 0 {
+         s.menu.look.row[tab] = (at + list.len() - 1) % list.len();
+     } else if act & DOWN != 0 {
+@@ -363,11 +434,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+             }
+             Some(Item::Restart) => {
+                 if act & CONFIRM != 0 {
+-                    if !armed {
+-                        s.menu.note = Some(t("look.restart.again").to_owned());
+-                    } else if !super::extra::restart() {
+-                        s.menu.note = Some(t("look.restart.failed").to_owned());
+-                    }
++                    restart(s, armed);
+                 }
+             }
+             Some(Item::Style) => {
+@@ -414,7 +481,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                  super::extra::set(s, i, to);
              }
              Some(Item::See) => {
@@ -30486,7 +30987,7 @@ index 922c342f..b6b42fcb 100644
                  let count = menu::SEES.len();
                  let to = if act & RESET != 0 {
                      menu::SEE_DEFAULT
-@@ -458,9 +454,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+@@ -458,9 +525,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
  /// A row's control at the right of the list.
  #[derive(Clone, Copy, PartialEq, Debug)]
  enum Control {
@@ -30498,7 +30999,7 @@ index 922c342f..b6b42fcb 100644
      Choice,
  }
  
-@@ -468,16 +464,18 @@ enum Control {
+@@ -468,16 +535,18 @@ enum Control {
  #[derive(Clone)]
  enum Line {
      Heading(String),
@@ -30519,7 +31020,7 @@ index 922c342f..b6b42fcb 100644
      tab: usize,
      lines: Vec<Line>,
      picked: usize,
-@@ -486,6 +484,7 @@ struct View {
+@@ -486,9 +555,11 @@ struct View {
      options: Vec<(String, bool)>,
      /// The option the cursor is on while a value is chosen from the list.
      pub(super) choosing: Option<usize>,
@@ -30527,13 +31028,19 @@ index 922c342f..b6b42fcb 100644
      notes: Vec<String>,
      foot_note: Option<String>,
      pad: bool,
-@@ -499,12 +498,21 @@ struct View {
++    /// The question over all of it: reset the tab, or take the suggested settings.
+     ask_reset: bool,
+     see: u8,
+     /// The text's own scale (letters and button prompts, not the layout).
+@@ -499,12 +570,22 @@ struct View {
  /// The look's own words in the language shown.
  #[derive(Clone)]
  struct Words {
 +    eyebrow: String,
      options: String,
-     buttons: [(String, char); 5],
+-    buttons: [(String, char); 5],
++    /// What each key does and the key ('R' starting again, only while a change waits for it).
++    buttons: Vec<(String, char)>,
      reset_title: String,
      reset_text: String,
      yes: String,
@@ -30549,7 +31056,7 @@ index 922c342f..b6b42fcb 100644
  }
  
  fn upper(text: &str, chinese: bool) -> String {
-@@ -541,6 +549,11 @@ fn console_name(series_s: bool) -> &'static str {
+@@ -541,8 +622,50 @@ fn console_name(series_s: bool) -> &'static str {
      if series_s { "Xbox Series S" } else { "Xbox Series X" }
  }
  
@@ -30558,10 +31065,58 @@ index 922c342f..b6b42fcb 100644
 +    matches!(key, "display_mode" | "graphics_preset") || key.starts_with("panel_")
 +}
 +
++/// Whether a row's change waits for the next start. A start option's is told from its value when the menu first
++/// showed: only the menu changes those.
++fn waiting(s: &State, item: Item) -> bool {
++    static FIRST: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
++    match item {
++        Item::KeyboardDriving => mouse::keyboard_driving_wanted() != crate::vehicle::keyboard_driving(),
++        Item::Heap => super::extra::asked().is_some_and(|a| Some(Some(a)) != super::extra::heap()),
++        Item::Console => {
++            !menu::console_fixed() && menu::series_s(s) != (crate::console::current() == crate::console::Console::SeriesS)
++        }
++        Item::Start(i) => {
++            let first = FIRST.get_or_init(|| (0..super::extra::STARTS.len()).map(|i| super::extra::current(s, i)).collect());
++            !start_now(super::extra::STARTS[i].key) && !super::extra::fixed(i) && super::extra::current(s, i) != first[i]
++        }
++        Item::Opt(o) => {
++            let opt = &s.opts[o];
++            opt.env.is_none() && opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_))
++        }
++        _ => false,
++    }
++}
++
++/// Whether a change of any tab waits for the next start.
++fn waits(s: &State) -> bool {
++    tabs(s).iter().flat_map(rows).any(|i| waiting(s, i))
++}
++
++/// A press to start again: the first asks for a second, the second starts the game again.
++fn restart(s: &mut State, armed: bool) {
++    if !armed {
++        s.menu.note = Some(t("look.restart.again").to_owned());
++    } else if !super::extra::restart() {
++        s.menu.note = Some(t("look.restart.failed").to_owned());
++    }
++}
++
  fn view(s: &State) -> View {
      let chinese = larp_core::i18n::language().starts_with("zh");
++    let suggest = !s.menu.look.suggest.is_empty();
      let tabs = tabs(s);
-@@ -568,6 +581,7 @@ fn view(s: &State) -> View {
+     let tab = s.menu.look.tab.min(tabs.len() - 1);
+     let list = rows(&tabs[tab]);
+@@ -552,7 +675,7 @@ fn view(s: &State) -> View {
+     let mut lines = Vec::new();
+     let mut picked = 0;
+     let mut n = 0;
+-    let mut pending_any = false;
++    let waits = waits(s);
+     for section in &tabs[tab].sections {
+         lines.push(Line::Heading(upper(t(section.title), chinese)));
+         for item in &section.items {
+@@ -568,6 +691,7 @@ fn view(s: &State) -> View {
                      control: Control::Choice,
                      dim: false,
                      pending: false,
@@ -30569,7 +31124,7 @@ index 922c342f..b6b42fcb 100644
                  },
                  Item::Export => Line::Row {
                      label: t("look.share.export.label").to_owned(),
-@@ -576,6 +590,7 @@ fn view(s: &State) -> View {
+@@ -576,6 +700,7 @@ fn view(s: &State) -> View {
                      control: Control::Choice,
                      dim: false,
                      pending: false,
@@ -30577,7 +31132,7 @@ index 922c342f..b6b42fcb 100644
                  },
                  Item::Import => Line::Row {
                      label: t("look.share.import.label").to_owned(),
-@@ -584,6 +599,7 @@ fn view(s: &State) -> View {
+@@ -584,6 +709,7 @@ fn view(s: &State) -> View {
                      control: Control::Choice,
                      dim: false,
                      pending: false,
@@ -30585,7 +31140,7 @@ index 922c342f..b6b42fcb 100644
                  },
                  Item::Restart => Line::Row {
                      label: t("look.restart.label").to_owned(),
-@@ -592,6 +608,7 @@ fn view(s: &State) -> View {
+@@ -592,18 +718,18 @@ fn view(s: &State) -> View {
                      control: Control::Choice,
                      dim: false,
                      pending: false,
@@ -30593,15 +31148,21 @@ index 922c342f..b6b42fcb 100644
                  },
                  Item::KeyboardDriving => {
                      let on = mouse::keyboard_driving_wanted();
-@@ -604,6 +621,7 @@ fn view(s: &State) -> View {
+-                    let pending = on != crate::vehicle::keyboard_driving();
+-                    pending_any |= pending;
+                     Line::Row {
+                         label: t("controls.keyboard_driving.label").to_owned(),
+                         value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
+                         values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
                          control: Control::Switch(on),
                          dim: false,
-                         pending,
+-                        pending,
++                        pending: waiting(s, *item),
 +                        later: true,
                      }
                  }
                  Item::Text => Line::Row {
-@@ -613,6 +631,7 @@ fn view(s: &State) -> View {
+@@ -613,11 +739,10 @@ fn view(s: &State) -> View {
                      control: Control::Choice,
                      dim: false,
                      pending: false,
@@ -30609,23 +31170,32 @@ index 922c342f..b6b42fcb 100644
                  },
                  Item::Heap => {
                      let read = super::extra::heap();
-@@ -626,6 +645,7 @@ fn view(s: &State) -> View {
+-                    let pending = super::extra::asked().is_some_and(|a| Some(Some(a)) != read);
+-                    pending_any |= pending;
+                     let shown = super::extra::asked().map(Some).or(read);
+                     Line::Row {
+                         label: t("look.heap.label").to_owned(),
+@@ -625,7 +750,8 @@ fn view(s: &State) -> View {
+                         values: super::extra::HEAPS.iter().map(|&mb| heap_name(Some(mb))).collect(),
                          control: Control::Choice,
                          dim: read.is_none(),
-                         pending,
+-                        pending,
++                        pending: waiting(s, *item),
 +                        later: true,
                      }
                  }
                  Item::Start(i) => {
-@@ -641,6 +661,7 @@ fn view(s: &State) -> View {
+@@ -640,7 +766,8 @@ fn view(s: &State) -> View {
+                         control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
                          values,
                          dim: fixed,
-                         pending: false,
+-                        pending: false,
++                        pending: waiting(s, *item),
 +                        later: !start_now(o.key),
                      }
                  }
                  Item::See => Line::Row {
-@@ -650,6 +671,7 @@ fn view(s: &State) -> View {
+@@ -650,19 +777,18 @@ fn view(s: &State) -> View {
                      control: Control::Choice,
                      dim: false,
                      pending: false,
@@ -30633,15 +31203,22 @@ index 922c342f..b6b42fcb 100644
                  },
                  Item::Console => {
                      let chosen = menu::series_s(s);
-@@ -663,6 +685,7 @@ fn view(s: &State) -> View {
+-                    let running = crate::console::current() == crate::console::Console::SeriesS;
+-                    let pending = !menu::console_fixed() && chosen != running;
+-                    pending_any |= pending;
+                     Line::Row {
+                         label: t("look.console.label").to_owned(),
+                         value: console_words[usize::from(chosen)].clone(),
+                         values: console_words.to_vec(),
                          control: Control::Choice,
                          dim: menu::console_fixed(),
-                         pending,
+-                        pending,
++                        pending: waiting(s, *item),
 +                        later: true,
                      }
                  }
                  Item::Opt(o) => {
-@@ -676,6 +699,7 @@ fn view(s: &State) -> View {
+@@ -676,6 +802,7 @@ fn view(s: &State) -> View {
                              control: Control::Choice,
                              dim: true,
                              pending: false,
@@ -30649,14 +31226,14 @@ index 922c342f..b6b42fcb 100644
                          },
                          None => {
                              let values: Vec<String> = std::iter::once(opt.display_text(None))
-@@ -686,11 +710,12 @@ fn view(s: &State) -> View {
+@@ -686,11 +813,11 @@ fn view(s: &State) -> View {
                                  Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
                                  _ => Control::Choice,
                              };
 -                            let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
+-                            pending_any |= pending;
 +                            let later = matches!(opt.when(s.live), When::Start(_));
-+                            let pending = opt.wanted != opt.running && later;
-                             pending_any |= pending;
++                            let pending = waiting(s, *item);
                              let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
                              let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
 -                            Line::Row { label, value, values, control, dim: unused(s, opt), pending }
@@ -30664,7 +31241,7 @@ index 922c342f..b6b42fcb 100644
                          }
                      }
                  }
-@@ -729,7 +754,7 @@ fn view(s: &State) -> View {
+@@ -729,7 +856,7 @@ fn view(s: &State) -> View {
                  (t("menu.choice.off").to_owned(), !mouse::keyboard_driving_wanted()),
                  (t("menu.choice.on").to_owned(), mouse::keyboard_driving_wanted()),
              ],
@@ -30673,7 +31250,7 @@ index 922c342f..b6b42fcb 100644
          ),
          Some(Item::Text) => (
              t("look.text.label").to_owned(),
-@@ -756,11 +781,7 @@ fn view(s: &State) -> View {
+@@ -756,11 +883,7 @@ fn view(s: &State) -> View {
          Some(&Item::Start(i)) => {
              let o = &super::extra::STARTS[i];
              let at = super::extra::current(s, i);
@@ -30686,7 +31263,7 @@ index 922c342f..b6b42fcb 100644
              if super::extra::fixed(i) {
                  notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
              }
-@@ -794,12 +815,12 @@ fn view(s: &State) -> View {
+@@ -794,12 +917,12 @@ fn view(s: &State) -> View {
          }
          Some(&Item::Opt(o)) => {
              let opt = &s.opts[o];
@@ -30701,7 +31278,7 @@ index 922c342f..b6b42fcb 100644
              let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
              let default_text = match detail {
                  Some(d) if !d.is_empty() => format!("{whose}: {d}"),
-@@ -808,13 +829,6 @@ fn view(s: &State) -> View {
+@@ -808,13 +931,6 @@ fn view(s: &State) -> View {
              let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
              options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
              let mut notes = Vec::new();
@@ -30715,7 +31292,7 @@ index 922c342f..b6b42fcb 100644
              match (&opt.env, opt.def.env) {
                  (Some((text, _)), Some(var)) => notes.push(larp_core::i18n::format("menu.effect.env", &[&var, text])),
                  _ => {
-@@ -825,14 +839,21 @@ fn view(s: &State) -> View {
+@@ -825,14 +941,21 @@ fn view(s: &State) -> View {
                      } else {
                          super::ours_status(opt.def.target)
                      };
@@ -30739,7 +31316,12 @@ index 922c342f..b6b42fcb 100644
              }
              if s.manager.is_none() && opt.def.target.in_block() {
                  notes.push(t("menu.status.no_hooks").to_owned());
-@@ -850,8 +871,8 @@ fn view(s: &State) -> View {
+@@ -846,12 +969,12 @@ fn view(s: &State) -> View {
+     }
+     let foot_note = match &s.menu.note {
+         Some(note) => Some(note.clone()),
+-        None if pending_any => Some(t("look.pending_restart").to_owned()),
++        None if waits => Some(t("look.pending_restart").to_owned()),
          None => None,
      };
      View {
@@ -30750,20 +31332,52 @@ index 922c342f..b6b42fcb 100644
          tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
          tab,
          lines,
-@@ -867,7 +888,8 @@ fn view(s: &State) -> View {
+@@ -863,22 +986,39 @@ fn view(s: &State) -> View {
+         notes,
+         foot_note,
+         pad: s.menu.look.pad,
+-        ask_reset: s.menu.look.ask_reset,
++        ask_reset: s.menu.look.ask_reset || suggest,
          see: menu::see(s),
          text: text_size(s).2,
          words: Words {
 -            options: t("look.options").to_owned(),
+-            buttons: [
+-                (upper(t("look.foot.reset_all"), chinese), 'Y'),
+-                (upper(t("look.foot.reset_default"), chinese), 'X'),
+-                (upper(t("look.foot.switch_tab"), chinese), 'T'),
+-                (upper(t("look.foot.select"), chinese), 'A'),
+-                (upper(t("look.foot.back"), chinese), 'B'),
+-            ],
+-            reset_title: upper(t("look.reset.title"), chinese),
+-            reset_text: t("look.reset.text").to_owned(),
+-            yes: upper(t("look.reset.yes"), chinese),
+-            no: upper(t("look.reset.no"), chinese),
 +            eyebrow: "PORT GELLHORN".to_owned(),
 +            options: upper(t("look.options"), chinese),
-             buttons: [
-                 (upper(t("look.foot.reset_all"), chinese), 'Y'),
-                 (upper(t("look.foot.reset_default"), chinese), 'X'),
-@@ -879,6 +901,10 @@ fn view(s: &State) -> View {
-             reset_text: t("look.reset.text").to_owned(),
-             yes: upper(t("look.reset.yes"), chinese),
-             no: upper(t("look.reset.no"), chinese),
++            buttons: waits
++                .then(|| (upper(t("look.foot.restart"), chinese), 'R'))
++                .into_iter()
++                .chain([
++                    (upper(t("look.foot.reset_all"), chinese), 'Y'),
++                    (upper(t("look.foot.reset_default"), chinese), 'X'),
++                    (upper(t("look.foot.switch_tab"), chinese), 'T'),
++                    (upper(t("look.foot.select"), chinese), 'A'),
++                    (upper(t("look.foot.back"), chinese), 'B'),
++                ])
++                .collect(),
++            reset_title: upper(t(if suggest { "look.suggest.title" } else { "look.reset.title" }), chinese),
++            reset_text: if suggest {
++                let changes = s.menu.look.suggest.iter().map(|&(o, to)| {
++                    let opt = &s.opts[o];
++                    format!("{}: {} → {}", menu::setting_label(opt.def), opt.display_text(opt.wanted), opt.display_text(Some(to)))
++                });
++                std::iter::once(t("look.suggest.text").to_owned()).chain(changes).collect::<Vec<_>>().join("\n")
++            } else {
++                t("look.reset.text").to_owned()
++            },
++            yes: upper(t(if suggest { "look.suggest.yes" } else { "look.reset.yes" }), chinese),
++            no: upper(t(if suggest { "look.suggest.no" } else { "look.reset.no" }), chinese),
 +            off_on: (upper(t("menu.choice.off"), chinese), upper(t("menu.choice.on"), chinese)),
 +            live: [t("menu.effect.now").to_owned(), t("menu.effect.reset").to_owned()],
 +            later: upper(t("look.tag.next_start"), chinese),
@@ -30771,7 +31385,7 @@ index 922c342f..b6b42fcb 100644
          },
      }
  }
-@@ -953,638 +979,247 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) ->
+@@ -953,638 +1093,248 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) ->
  /// Shows the menu as it stands in the new look, from the next present on.
  /// False if it cannot be (the caller shows the classic panel).
  pub(super) fn show(s: &State) -> bool {
@@ -31292,6 +31906,24 @@ index 922c342f..b6b42fcb 100644
 -    };
 -    let key_w = if key == 'T' {
 -        boxed(c, if pad { "LB / RB" } else { "Q / E" })
+-    } else if pad {
+-        let cx = right - r;
+-        c.ring(cx, mid, r - geo.s(1.0), geo.s(2.2), WHITE);
+-        let k = key.to_string();
+-        let kf = (HEAD_FACE, geo.px(22.0), 400);
+-        let kw = c.width(&k, kf);
+-        c.text(cx - kw / 2.0, mid, &k, kf, WHITE);
+-        2.0 * r
+-    } else {
+-        boxed(
+-            c,
+-            match key {
+-                'A' => "ENTER",
+-                'X' => "SPACE",
+-                'Y' => "F",
+-                _ => "ESC",
+-            },
+-        )
 +/// A key as the launcher shows one: its name in spaced capitals in a thin box, its middle at `mid` and its right at
 +/// `right`. Where it begins.
 +fn key_box(c: &mut Canvas, g: Geo, right: f32, mid: f32, name: &str) -> f32 {
@@ -31321,33 +31953,18 @@ index 922c342f..b6b42fcb 100644
 +
 +/// A button of the foot: its key at `right`, what it does before it in spaced capitals. Where it begins.
 +fn foot_button(c: &mut Canvas, g: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool) -> f32 {
-+    let x = if key == 'T' {
-+        key_box(c, g, right, mid, if pad { "LB / RB" } else { "Q / E" })
-     } else if pad {
--        let cx = right - r;
--        c.ring(cx, mid, r - geo.s(1.0), geo.s(2.2), WHITE);
--        let k = key.to_string();
--        let kf = (HEAD_FACE, geo.px(22.0), 400);
--        let kw = c.width(&k, kf);
--        c.text(cx - kw / 2.0, mid, &k, kf, WHITE);
--        2.0 * r
-+        pad_button(c, g, right, mid, key)
-     } else {
--        boxed(
--            c,
--            match key {
--                'A' => "ENTER",
--                'X' => "SPACE",
--                'Y' => "F",
--                _ => "ESC",
--            },
--        )
-+        key_box(c, g, right, mid, match key {
++    let x = match (key, pad) {
++        ('T', true) => key_box(c, g, right, mid, "LB / RB"),
++        ('T', false) => key_box(c, g, right, mid, "Q / E"),
++        ('R', true) => key_box(c, g, right, mid, "R3"),
++        (_, true) => pad_button(c, g, right, mid, key),
++        _ => key_box(c, g, right, mid, match key {
 +            'A' => "ENTER",
 +            'X' => "SPACE",
 +            'Y' => "F",
++            'R' => "R",
 +            _ => "ESC",
-+        })
++        }),
      };
 -    let font = (HEAD_FACE, px, 400);
 -    let ww = c.width(word, font);
@@ -31506,7 +32123,7 @@ index 922c342f..b6b42fcb 100644
 +        if x1 > room1 + 0.5 {
 +            hidden_r = true;
 +            continue;
-         }
++        }
 +        if i == v.tested && i > 0 {
 +            let tick = (x0 - gap).round();
 +            c.rect(tick, mid - g.s(9.0), tick + g.hair(), mid + g.s(9.0), EDGE, 1.0);
@@ -31515,7 +32132,7 @@ index 922c342f..b6b42fcb 100644
 +        c.text(x0, tbase, name, f, if on { CREAM } else if i >= v.tested { MUTED } else { LILAC }, 1.0);
 +        if on {
 +            c.rect(x0, rule - g.hair(), x1 - f.px * f.tracking, rule + g.hair(), PINK, 1.0);
-+        }
+         }
 +        end = x1;
      }
 -    let right_key = (room0 + row_len.min(room) + geo.s(35.0)).min(room1 + geo.s(35.0));
@@ -31588,33 +32205,27 @@ index 922c342f..b6b42fcb 100644
      let mut counter = (0, 0);
      for (i, (l, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
          if matches!(l, Line::Row { .. }) {
-@@ -1594,136 +1229,261 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+@@ -1594,136 +1344,261 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
              }
          }
          let (y0, y1) = (y0 - scroll, y1 - scroll);
 -        if y0 < top - 0.5 || y1 > bottom + 0.5 {
 +        if y0 < LIST_TOP - 0.5 || y1 > LIST_BOTTOM + 0.5 {
-             continue;
-         }
--        // A heading is not left at the foot without its first row.
--        if matches!(l, Line::Heading(_)) && ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > bottom + 0.5) {
++            continue;
++        }
 +        // A section's title is not left at the foot without its first row.
 +        if matches!(l, Line::Heading(_)) && ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > LIST_BOTTOM + 0.5) {
              continue;
          }
--        let mid = geo.y((y0 + y1) / 2.0);
--        match l {
--            Line::Heading(title) => c.text(geo.x(lx0), geo.y(y0 + 35.0), title, heading_font, WHITE),
--            Line::Row { label, value, values, control, dim, pending } => {
--                let picked = i == v.picked;
--                let ink = if picked { INK } else if *dim { DIM } else { WHITE };
+-        // A heading is not left at the foot without its first row.
+-        if matches!(l, Line::Heading(_)) && ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > bottom + 0.5) {
 +        let (py0, py1) = (g.y(y0), g.y(y1));
 +        let mid = ((py0 + py1) / 2.0).round();
 +        let Line::Row { label, value, values, control, dim, pending, later } = l else {
 +            if let Line::Heading(title) = l {
 +                c.text(x0, g.y(y1 - 14.0), title, heading, CREAM, 1.0);
 +            }
-+            continue;
+             continue;
 +        };
 +        let picked = i == v.picked;
 +        if picked {
@@ -31622,7 +32233,13 @@ index 922c342f..b6b42fcb 100644
 +            c.rect(x0, py0, x0 + g.s(3.0).round().max(2.0), py1, PINK, 1.0);
 +        } else {
 +            c.rect(x0, py1 - g.hair(), x1, py1, HAIRLINE, 1.0);
-+        }
+         }
+-        let mid = geo.y((y0 + y1) / 2.0);
+-        match l {
+-            Line::Heading(title) => c.text(geo.x(lx0), geo.y(y0 + 35.0), title, heading_font, WHITE),
+-            Line::Row { label, value, values, control, dim, pending } => {
+-                let picked = i == v.picked;
+-                let ink = if picked { INK } else if *dim { DIM } else { WHITE };
 +        // The control, from the right: where it begins.
 +        let ink = if *dim { MUTED } else if picked { CREAM } else { LILAC };
 +        let ctl_left = match *control {
@@ -31932,7 +32549,7 @@ index 922c342f..b6b42fcb 100644
 +        c.rect(g.x(480.0), rule, g.x(1440.0), rule + g.hair(), HAIRLINE, 1.0);
 +        let f = Font::sans(g.f(19.0));
 +        let mut ty = rule + g.s(12.0).round();
-+        for l in brand::wrap(&v.words.reset_text, f, g.s(640.0)) {
++        for l in v.words.reset_text.lines().flat_map(|p| brand::wrap(p, f, g.s(640.0))) {
 +            ty += g.st(30.0).round();
 +            c.text(g.x(480.0), ty, &l, f, LILAC, 1.0);
          }
@@ -31948,7 +32565,7 @@ index 922c342f..b6b42fcb 100644
  }
  
  #[cfg(test)]
-@@ -1753,65 +1513,161 @@ mod tests {
+@@ -1753,65 +1628,171 @@ mod tests {
          );
      }
  
@@ -31991,7 +32608,9 @@ index 922c342f..b6b42fcb 100644
 +        Words {
 +            eyebrow: "PORT GELLHORN".into(),
 +            options: "OPTIONS".into(),
-+            buttons: [('Y', "RESET ALL"), ('X', "RESET TO DEFAULT"), ('T', "SWITCH TAB"), ('A', "SELECT"), ('B', "BACK")].map(|(k, w)| (w.to_owned(), k)),
++            buttons: [('R', "RESTART AND APPLY"), ('Y', "RESET ALL"), ('X', "RESET TO DEFAULT"), ('T', "SWITCH TAB"), ('A', "SELECT"), ('B', "BACK")]
++                .map(|(k, w)| (w.to_owned(), k))
++                .to_vec(),
 +            reset_title: "RESET SETTINGS TO DEFAULT?".into(),
 +            reset_text: "The settings in this tab will be set back to their defaults.".into(),
 +            yes: "YES".into(),
@@ -32135,7 +32754,15 @@ index 922c342f..b6b42fcb 100644
 +        let Some(dir) = std::env::var_os("GELLHORN_SHOTS").map(std::path::PathBuf::from) else { return };
 +        let large = View { text: 1.25, ..graphics() };
 +        let reset = View { ask_reset: true, ..graphics() };
-+        for (name, v) in [("graphics", graphics()), ("advanced", advanced()), ("large-text", large), ("reset", reset)] {
++        let mut suggest = View { ask_reset: true, ..graphics() };
++        suggest.words.reset_title = "SETTINGS SUGGESTED FOR THIS PC".into();
++        suggest.words.reset_text = "Measured in your game: the sharpest picture your card keeps up with, frame generation on, and the \
++                                    frame cap your PC holds. These change:\nUpscaler mode: Quality → Ultra quality\nFrame \
++                                    generation: Off → 2x\nTexture detail: Full → 1 level down\nFrame-rate cap: 60 → 30"
++            .into();
++        (suggest.words.yes, suggest.words.no) = ("APPLY".into(), "NOT NOW".into());
++        let pictures = [("graphics", graphics()), ("advanced", advanced()), ("large-text", large), ("reset", reset), ("suggest", suggest)];
++        for (name, v) in pictures {
 +            for (w, h) in [(1920, 1080), (2560, 1440)] {
 +                let (_, _, px) = paint(&v, w, h).unwrap();
 +                let mut under = brand::backdrop(w, h);
@@ -32152,10 +32779,19 @@ index 922c342f..b6b42fcb 100644
      }
  }
 diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
-index 4e41c3f4..aa5d04f4 100644
+index 4e41c3f4..8e10283a 100644
 --- a/crates/larp-hle/src/settings/menu.rs
 +++ b/crates/larp-hle/src/settings/menu.rs
-@@ -162,9 +162,9 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
+@@ -30,6 +30,8 @@ pub const FIRST_PERSON: u32 = 0x200;
+ pub const RESET: u32 = 0x400;
+ /// Every option of the tab back to its default, asked first (Y on a pad, F).
+ pub const RESET_ALL: u32 = 0x800;
++/// port-gellhorn: the game started again where a change waits for it, asked first (R; a pad's right stick pressed in).
++pub const RESTART: u32 = 0x1000;
+ 
+ /// Whether the last press came from a pad (the new look shows its buttons).
+ pub fn from_pad(pad: bool) {
+@@ -162,9 +164,9 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
      }
  }
  
@@ -32167,7 +32803,7 @@ index 4e41c3f4..aa5d04f4 100644
  }
  
  /// The console chosen for the next start (true: Series S).
-@@ -182,9 +182,10 @@ pub(super) fn console_fixed() -> bool {
+@@ -182,9 +184,10 @@ pub(super) fn console_fixed() -> bool {
  }
  
  /// The see-through choices of the new look's background, in percent.
@@ -32181,7 +32817,7 @@ index 4e41c3f4..aa5d04f4 100644
  
  /// How much of the game shows through the new look, in percent.
  pub(super) fn see(s: &State) -> u8 {
-@@ -282,6 +283,27 @@ fn release_step(until: Instant, now: Instant, anything: bool) -> Option<Instant>
+@@ -282,6 +285,27 @@ fn release_step(until: Instant, now: Instant, anything: bool) -> Option<Instant>
  
  /// Legacy signature kept for callers/tests without raw key list.
  #[allow(dead_code)]
@@ -32209,7 +32845,7 @@ index 4e41c3f4..aa5d04f4 100644
  pub fn input(held: u32, anything: bool) -> bool {
      input_with_keys(held, anything, &[])
  }
-@@ -316,6 +338,18 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+@@ -316,6 +340,18 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
          s.menu.held = if s.menu.dialog_release.is_some() { held } else { 0 };
          return true;
      }
@@ -32228,7 +32864,23 @@ index 4e41c3f4..aa5d04f4 100644
      // While listening for a keybind press, capture the next keyboard key.
      if s.menu.open
          && let Some(mut rb) = s.menu.rebind
-@@ -761,7 +795,7 @@ fn act_on_controls(s: &mut State, act: u32) {
+@@ -418,11 +454,15 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+             s.menu.open = true;
+             super::set_menu_open(true);
+             s.menu.swallow = false;
++            if !classic(s) {
++                super::look::opened(s);
++            }
+             show(s);
+         }
+         return true;
+     }
+     if !s.menu.open {
++        super::look::tip(s);
+         if s.menu.swallow && anything {
+             return true;
+         }
+@@ -761,7 +801,7 @@ fn act_on_controls(s: &mut State, act: u32) {
          match cur {
              ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
                  s.menu.note = Some(
@@ -32237,7 +32889,7 @@ index 4e41c3f4..aa5d04f4 100644
                  );
              }
              ControlRow::Bind(control_idx) => {
-@@ -959,7 +993,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
+@@ -959,7 +999,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
              } else {
                  "now"
              },
@@ -35662,7 +36314,7 @@ index 00000000..59fab609
 +# pipeline is made; nothing else is pressed. Read by LARP_INPUT_SCRIPT (larp-hle gameinput/script.rs).
 +h5 press A
 diff --git a/locales/de.json b/locales/de.json
-index 83535b3c..ec400a43 100644
+index 83535b3c..caf4815e 100644
 --- a/locales/de.json
 +++ b/locales/de.json
 @@ -16,6 +16,7 @@
@@ -35673,7 +36325,7 @@ index 83535b3c..ec400a43 100644
          "look.color.brown": "Braun",
          "look.color.forest": "Waldgrün",
          "look.color.graphite": "Graphit",
-@@ -35,13 +36,13 @@
+@@ -35,17 +36,18 @@
          "look.corner.bottom_right": "Unten rechts",
          "look.corner.top_left": "Oben links",
          "look.corner.top_right": "Oben rechts",
@@ -35690,7 +36342,24 @@ index 83535b3c..ec400a43 100644
          "look.foot.back": "Zurück",
          "look.foot.new": "Neues Menü",
          "look.foot.reset_all": "Alles zurücksetzen",
-@@ -85,6 +86,7 @@
+         "look.foot.reset_default": "Auf Standard zurücksetzen",
++        "look.foot.restart": "Neustart und anwenden",
+         "look.foot.select": "Auswählen",
+         "look.foot.switch_tab": "Reiter wechseln",
+         "look.heap.about": "Der Treiberspeicher für kompilierte Shader. Mit den standardmäßigen 512 MiB kann das Spiel mit verlorenem Gerät abbrechen; 1024 oder 2048 MiB verhindern das.",
+@@ -73,6 +75,11 @@
+         "look.res.output": "Ausgabe: {0}. Jeder Wert zeigt die sich ergebende Rendergröße.",
+         "look.res.unused_upscaler": "Ohne Wirkung: DLSS oder FSR ist an und dessen Modus bestimmt die Rendergröße.",
+         "look.reset.no": "Nein",
++        "look.suggest.title": "Empfohlene Einstellungen für diesen PC",
++        "look.suggest.text": "In deinem Spiel gemessen: das schärfste Bild, das deine Karte schafft, Frame-Generierung an und die Bildratengrenze, die dein PC hält. Das ändert sich:",
++        "look.suggest.yes": "Anwenden",
++        "look.suggest.no": "Nicht jetzt",
++        "look.suggest.toast": "F10 drücken für empfohlene Einstellungen für diesen PC",
+         "look.reset.text": "Die Einstellungen dieses Reiters werden auf ihre Standardwerte zurückgesetzt.",
+         "look.reset.title": "Einstellungen auf Standard zurücksetzen?",
+         "look.reset.yes": "Ja",
+@@ -85,6 +92,7 @@
          "look.section.camera": "Kamera",
          "look.section.compat": "Kompatibilitätsmods",
          "look.section.detail": "Detail",
@@ -35698,7 +36367,7 @@ index 83535b3c..ec400a43 100644
          "look.section.generation": "Bildgenerierung",
          "look.section.image": "Bild",
          "look.section.indicators": "Anzeigen auf dem Bildschirm",
-@@ -98,6 +100,7 @@
+@@ -98,6 +106,7 @@
          "look.section.pad": "Controller",
          "look.section.panel_small": "Kleine Anzeige",
          "look.section.panels": "Leistungsanzeigen",
@@ -35706,7 +36375,7 @@ index 83535b3c..ec400a43 100644
          "look.section.untested": "Ungetestet: vom Titel gelesen, Wirkung hier unbekannt",
          "look.section.upscaler": "Hochskalierer",
          "look.section.vehicle": "Fahrzeug",
-@@ -120,10 +123,10 @@
+@@ -120,10 +129,10 @@
          "look.start.display_mode.label": "Fenstermodus",
          "look.start.ds_triggers.about": "Sendet die Trigger-Effekte und -Vibration des Spiels an einen DualSense.",
          "look.start.ds_triggers.label": "Adaptive Trigger des DualSense",
@@ -35720,7 +36389,7 @@ index 83535b3c..ec400a43 100644
          "look.start.graphics_preset.about": "Wendet ein umkehrbares Grafikprofil an: Upscaling-Modus Ultra Performance und Texturdetails zwei Stufen niedriger. Auflösung, Frame Generation, Speicherbudgets und andere Einstellungen bleiben unverändert. A wendet an oder stellt die vorherigen Werte wieder her.",
          "look.start.graphics_preset.label": "Leistungsprofil",
          "look.start.invert_y.about": "Maus nach vorn bewegen blickt nach unten.",
-@@ -156,9 +159,11 @@
+@@ -156,9 +165,11 @@
          "look.start.vehicle_auto_center.label": "Kamera beim Fahren automatisch zentrieren",
          "look.start.wheel_invert.about": "Das Mausrad scrollt in die andere Richtung.",
          "look.start.wheel_invert.label": "Mausrad umkehren",
@@ -35732,7 +36401,7 @@ index 83535b3c..ec400a43 100644
          "look.tab.hud": "HUD und Statistik",
          "look.tab.memory": "Speicher",
          "look.tab.quality": "Qualität",
-@@ -166,15 +171,17 @@
+@@ -166,15 +177,17 @@
          "look.tab.textures": "Texturen",
          "look.tab.upscaling": "Hochskalierung",
          "look.tab.water": "Wasser und Volumetrie",
@@ -35751,7 +36420,7 @@ index 83535b3c..ec400a43 100644
          "menu.choice.auto": "auto",
          "menu.choice.balanced": "ausgewogen",
          "menu.choice.boost": "Boost",
-@@ -186,18 +193,19 @@
+@@ -186,18 +199,19 @@
          "menu.choice.off": "aus",
          "menu.choice.on": "ein",
          "menu.choice.performance": "Leistung",
@@ -35773,7 +36442,7 @@ index 83535b3c..ec400a43 100644
          "menu.page.picture": "Bild",
          "menu.page.untested": "Ungetestet",
          "menu.page_about.picture": "Im Code des Titels geprüft.",
-@@ -213,9 +221,16 @@
+@@ -213,9 +227,16 @@
          "menu.when.start": "nächster Start",
          "overlay.compiling_pipelines": "Kompiliere Pipelines",
          "overlay.loading_pipelines": "Lade Pipeline-Cache",
@@ -35790,7 +36459,7 @@ index 83535b3c..ec400a43 100644
          "perf.compiling_detail": "{0} aktiv, {1} wartend",
          "perf.heaps_free": "Heap frei",
          "perf.longest": "längster",
-@@ -358,6 +373,7 @@
+@@ -358,6 +379,7 @@
          "setting.ssro_sample_count.label": "SSRO-Samples",
          "setting.start_reason.no_update_hook": "kein Hook für die Update-Bedingung des Einstellungs-Managers",
          "setting.start_reason.no_upscaler_or_reset": "weder DLSS noch FSR aktiv, oder kein Hook für den Frame-Reset",
@@ -35799,7 +36468,7 @@ index 83535b3c..ec400a43 100644
          "setting.subsurface_scatter_quality.about": "Qualität der Subsurface Scattering (Haut usw.).",
          "setting.subsurface_scatter_quality.label": "Subsurface Scattering",
 diff --git a/locales/en.json b/locales/en.json
-index 97c57b3f..484a5940 100644
+index 97c57b3f..9c696aa1 100644
 --- a/locales/en.json
 +++ b/locales/en.json
 @@ -13,6 +13,7 @@
@@ -35819,7 +36488,7 @@ index 97c57b3f..484a5940 100644
          "look.console.cli": "Fixed by --console on the command line: the menu's choice is not used.",
          "look.console.label": "Console",
          "look.console.next": "Takes effect at the next start.",
-@@ -32,13 +33,13 @@
+@@ -32,17 +33,18 @@
          "look.corner.bottom_right": "Bottom right",
          "look.corner.top_left": "Top left",
          "look.corner.top_right": "Top right",
@@ -35836,7 +36505,24 @@ index 97c57b3f..484a5940 100644
          "look.foot.back": "Back",
          "look.foot.new": "New menu",
          "look.foot.reset_all": "Reset all",
-@@ -82,6 +83,7 @@
+         "look.foot.reset_default": "Reset to default",
++        "look.foot.restart": "Restart and apply",
+         "look.foot.select": "Select",
+         "look.foot.switch_tab": "Switch tab",
+         "look.heap.about": "The driver’s memory for compiled shaders. At its default of 512 MiB the game can stop with a lost device; 1024 or 2048 MiB avoids it.",
+@@ -70,6 +72,11 @@
+         "look.res.output": "Output: {0}. Each value shows the render size it gives.",
+         "look.res.unused_upscaler": "Not used: DLSS or FSR is on and its mode sets the render size.",
+         "look.reset.no": "No",
++        "look.suggest.title": "Settings suggested for this PC",
++        "look.suggest.text": "Measured in your game: the sharpest picture your card keeps up with, frame generation on, and the frame cap your PC holds. These change:",
++        "look.suggest.yes": "Apply",
++        "look.suggest.no": "Not now",
++        "look.suggest.toast": "Press F10 for settings suggested for this PC",
+         "look.reset.text": "The settings in this tab will be set back to their defaults.",
+         "look.reset.title": "Reset settings to default?",
+         "look.reset.yes": "Yes",
+@@ -82,6 +89,7 @@
          "look.section.camera": "Camera",
          "look.section.compat": "Compatibility mods",
          "look.section.detail": "Detail",
@@ -35844,7 +36530,7 @@ index 97c57b3f..484a5940 100644
          "look.section.generation": "Frame generation",
          "look.section.image": "Picture",
          "look.section.indicators": "On-screen indicators",
-@@ -95,7 +97,8 @@
+@@ -95,7 +103,8 @@
          "look.section.pad": "Controller",
          "look.section.panel_small": "Small panel",
          "look.section.panels": "Performance panels",
@@ -35854,7 +36540,7 @@ index 97c57b3f..484a5940 100644
          "look.section.upscaler": "Upscaler",
          "look.section.vehicle": "Vehicle",
          "look.see.about": "How much of the game shows through the menu's background. The text and the controls stay solid.",
-@@ -109,18 +112,18 @@
+@@ -109,18 +118,18 @@
          "look.share.import.value": "Choose file...",
          "look.start.advisor.about": "The advisor’s checks at the start (shader heap, memory speed) in the log.",
          "look.start.advisor.label": "Start-up advice",
@@ -35878,7 +36564,7 @@ index 97c57b3f..484a5940 100644
          "look.start.graphics_preset.about": "Applies a reversible graphics preset: ultra-performance upscaling and textures two levels down. It leaves resolution, frame generation, memory budgets and other settings unchanged. Press A to apply or restore the previous values.",
          "look.start.graphics_preset.label": "Performance preset",
          "look.start.invert_y.about": "Moving the mouse forward looks down.",
-@@ -143,7 +146,7 @@
+@@ -143,7 +152,7 @@
          "look.start.perf_overlay.label": "Performance panel at start (F9)",
          "look.start.prompts.about": "Which buttons the game shows: chosen by the controller connected (auto), Xbox, PlayStation or keyboard keys.",
          "look.start.prompts.label": "Button icons",
@@ -35887,7 +36573,7 @@ index 97c57b3f..484a5940 100644
          "look.start.sensitivity.label": "Mouse sensitivity",
          "look.start.stream_budget.about": "Memory the game streams textures and geometry into, in place of the console’s: lower it for a card with less memory.",
          "look.start.stream_budget.label": "Streaming budget",
-@@ -153,9 +156,11 @@
+@@ -153,9 +162,11 @@
          "look.start.vehicle_auto_center.label": "Auto-center the camera when driving",
          "look.start.wheel_invert.about": "The wheel scrolls the other way.",
          "look.start.wheel_invert.label": "Invert mouse wheel",
@@ -35899,7 +36585,7 @@ index 97c57b3f..484a5940 100644
          "look.tab.hud": "HUD and stats",
          "look.tab.memory": "Memory",
          "look.tab.quality": "Quality",
-@@ -163,15 +168,17 @@
+@@ -163,15 +174,17 @@
          "look.tab.textures": "Textures",
          "look.tab.upscaling": "Upscaling",
          "look.tab.water": "Water and volumetrics",
@@ -35918,7 +36604,7 @@ index 97c57b3f..484a5940 100644
          "menu.choice.auto": "auto",
          "menu.choice.balanced": "balanced",
          "menu.choice.boost": "boost",
-@@ -183,61 +190,69 @@
+@@ -183,61 +196,69 @@
          "menu.choice.off": "off",
          "menu.choice.on": "on",
          "menu.choice.performance": "performance",
@@ -36006,7 +36692,7 @@ index 97c57b3f..484a5940 100644
          "setting.async_compute_enabled.label": "Asynchronous compute",
          "setting.bvh_quality.about": "Quality of the ray-tracing structures.",
          "setting.bvh_quality.label": "Ray-tracing structure quality",
-@@ -249,7 +264,7 @@
+@@ -249,7 +270,7 @@
          "setting.decoration_resolution_shift.label": "Decoration texture shift",
          "setting.deepsurface_quality.about": "Quality of deep surfaces (snow, mud, sand that deforms).",
          "setting.deepsurface_quality.label": "Deep surface quality",
@@ -36015,7 +36701,7 @@ index 97c57b3f..484a5940 100644
          "setting.desired_fps.label": "Desired frame rate",
          "setting.directional_screen_space_shadow_quality.about": "Quality of the sun's screen-space shadows.",
          "setting.directional_screen_space_shadow_quality.label": "Sun screen-space shadows",
-@@ -257,21 +272,21 @@
+@@ -257,21 +278,21 @@
          "setting.directional_shadow_quality.label": "Sun shadow quality",
          "setting.exposure.about": "Live brightness offset in EV for the finished picture (-2.0 to +2.0 EV). Works immediately without restarting.",
          "setting.exposure.label": "Exposure (EV)",
@@ -36043,7 +36729,7 @@ index 97c57b3f..484a5940 100644
          "setting.graphics_quality_preset.label": "Graphics quality preset",
          "setting.grass_lod.about": "Distance scale of grass detail.",
          "setting.grass_lod.label": "Grass detail distance",
-@@ -303,11 +318,11 @@
+@@ -303,11 +324,11 @@
          "setting.max_tex_upgrades_per_frame.label": "Texture upgrades a frame",
          "setting.mirror_quality.about": "Quality of mirror reflections.",
          "setting.mirror_quality.label": "Mirror quality",
@@ -36058,7 +36744,7 @@ index 97c57b3f..484a5940 100644
          "setting.motion_blur_scale.label": "Motion blur scale",
          "setting.nvapi_cvv.about": "Opt-in NVIDIA NVAPI CPU-visible VRAM for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 GPU_UPLOAD is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50). Off by default; takes effect on next start.",
          "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
-@@ -323,7 +338,7 @@
+@@ -323,7 +344,7 @@
          "setting.reflection_quality.label": "Reflection quality",
          "setting.reflex.about": "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.",
          "setting.reflex.label": "NVIDIA Reflex",
@@ -36067,7 +36753,7 @@ index 97c57b3f..484a5940 100644
          "setting.resolution.label": "Resolution",
          "setting.rt_directional_shadows.about": "Ray-traced shadows of the sun.",
          "setting.rt_directional_shadows.label": "Ray-traced sun shadows",
-@@ -333,8 +348,8 @@
+@@ -333,8 +354,8 @@
          "setting.rt_local_shadows.label": "Ray-traced local shadows",
          "setting.rt_lod_light_shadows.about": "Ray-traced shadows of distant lights.",
          "setting.rt_lod_light_shadows.label": "Ray-traced distant lights",
@@ -36078,7 +36764,7 @@ index 97c57b3f..484a5940 100644
          "setting.shadow_alpha_shadow_quality.about": "Quality of shadows of see-through surfaces.",
          "setting.shadow_alpha_shadow_quality.label": "See-through shadow quality",
          "setting.shadow_alpha_tinted_shadows.about": "Tinted shadows of see-through surfaces.",
-@@ -354,13 +369,14 @@
+@@ -354,13 +375,14 @@
          "setting.ssro_sample_count.about": "Samples of the screen-space reflection and occlusion.",
          "setting.ssro_sample_count.label": "Screen-space samples",
          "setting.start_reason.no_update_hook": "no hook of the condition of the settings manager's update",
@@ -36096,7 +36782,7 @@ index 97c57b3f..484a5940 100644
          "setting.taa.label": "Temporal anti-aliasing",
          "setting.tessellation.about": "Tessellation level.",
          "setting.tessellation.label": "Tessellation",
-@@ -392,7 +408,7 @@
+@@ -392,7 +414,7 @@
          "setting.tex_lod_scale_slod3.label": "Texture distance, far 3",
          "setting.tex_lod_scale_slod4.about": "Texture detail distance scale, far models, level 4.",
          "setting.tex_lod_scale_slod4.label": "Texture distance, far 4",
@@ -36105,7 +36791,7 @@ index 97c57b3f..484a5940 100644
          "setting.texture_detail.label": "Texture detail",
          "setting.texture_quality.about": "Texture quality; no reader of it was found.",
          "setting.texture_quality.label": "Texture quality",
-@@ -400,17 +416,17 @@
+@@ -400,17 +422,17 @@
          "setting.texture_streaming_quality.label": "Texture streaming quality",
          "setting.timecycle_quality.about": "Quality of the time-of-day effects.",
          "setting.timecycle_quality.label": "Time-of-day quality",
@@ -36127,7 +36813,7 @@ index 97c57b3f..484a5940 100644
          "setting.upscaler_sharpening.label": "Upscaler sharpening",
          "setting.vehicle_hd_count.about": "Vehicles in high detail at once.",
          "setting.vehicle_hd_count.label": "High-detail vehicles",
-@@ -454,7 +470,7 @@
+@@ -454,7 +476,7 @@
          "share.imported": "Imported: {0} applied, {1} skipped, {2} ignored.",
          "share.restart": "Some need a restart.",
          "status.antilag2_frame_generation": "Off while frame generation runs.",
@@ -36136,7 +36822,7 @@ index 97c57b3f..484a5940 100644
          "status.ditto_answers": "DittoSR answers.",
          "status.ditto_version_answers": "{0} answers.",
          "status.dlss_answers": "DLSS answers.",
-@@ -464,13 +480,13 @@
+@@ -464,13 +486,13 @@
          "status.fg_fsr_active": "FSR generates {0} to each frame ({1}x), by {2}.",
          "status.fg_most": "Its most is {0}x.",
          "status.fg_mvfg_active": "MVFG generates {0} to each frame ({1}x).",
@@ -36153,7 +36839,7 @@ index 97c57b3f..484a5940 100644
          "status.reflex_refused": "The driver refused the mode.",
          "status.sharpen_fsr": "FSR's own sharpening (RCAS).",
          "status.sharpen_mode_hdr": "linear HDR",
-@@ -478,10 +494,10 @@
+@@ -478,10 +500,10 @@
          "status.sharpen_nis_failed": "NVIDIA Image Scaling failed: {0}.",
          "status.sharpen_nis_mode": "NVIDIA Image Scaling on DLSS's picture ({0}).",
          "status.sharpen_off": "Off.",
@@ -36168,7 +36854,7 @@ index 97c57b3f..484a5940 100644
      }
  }
 diff --git a/locales/es.json b/locales/es.json
-index 26662c90..c13be8af 100644
+index 26662c90..502618c4 100644
 --- a/locales/es.json
 +++ b/locales/es.json
 @@ -14,6 +14,7 @@
@@ -36179,7 +36865,7 @@ index 26662c90..c13be8af 100644
          "look.color.brown": "Marrón",
          "look.color.forest": "Verde bosque",
          "look.color.graphite": "Grafito",
-@@ -33,13 +34,13 @@
+@@ -33,17 +34,18 @@
          "look.corner.bottom_right": "Abajo a la derecha",
          "look.corner.top_left": "Arriba a la izquierda",
          "look.corner.top_right": "Arriba a la derecha",
@@ -36196,7 +36882,24 @@ index 26662c90..c13be8af 100644
          "look.foot.back": "Volver",
          "look.foot.new": "Menú nuevo",
          "look.foot.reset_all": "Restablecer todo",
-@@ -83,6 +84,7 @@
+         "look.foot.reset_default": "Restablecer al valor por defecto",
++        "look.foot.restart": "Reiniciar y aplicar",
+         "look.foot.select": "Seleccionar",
+         "look.foot.switch_tab": "Cambiar pestaña",
+         "look.heap.about": "La memoria del controlador para shaders compilados. Con los 512 MiB por defecto el juego puede cerrarse por pérdida del dispositivo; 1024 o 2048 MiB lo evitan.",
+@@ -71,6 +73,11 @@
+         "look.res.output": "Salida: {0}. Cada valor muestra la resolución interna que da.",
+         "look.res.unused_upscaler": "Sin efecto: DLSS o FSR está activo y su modo fija la resolución interna.",
+         "look.reset.no": "No",
++        "look.suggest.title": "Ajustes sugeridos para este PC",
++        "look.suggest.text": "Medidos en tu juego: la imagen más nítida que tu tarjeta sostiene, generación de fotogramas activada y el límite de fotogramas que tu PC mantiene. Esto cambia:",
++        "look.suggest.yes": "Aplicar",
++        "look.suggest.no": "Ahora no",
++        "look.suggest.toast": "Pulsa F10 para ver los ajustes sugeridos para este PC",
+         "look.reset.text": "Se restablecerán los valores por defecto para los ajustes de esta pestaña.",
+         "look.reset.title": "¿Restablecer los ajustes por defecto?",
+         "look.reset.yes": "Sí",
+@@ -83,6 +90,7 @@
          "look.section.camera": "Cámara",
          "look.section.compat": "Mods de compatibilidad",
          "look.section.detail": "Detalle",
@@ -36204,7 +36907,7 @@ index 26662c90..c13be8af 100644
          "look.section.generation": "Generación de fotogramas",
          "look.section.image": "Imagen",
          "look.section.indicators": "Indicadores en pantalla",
-@@ -96,6 +98,7 @@
+@@ -96,6 +104,7 @@
          "look.section.pad": "Mando",
          "look.section.panel_small": "Panel pequeño",
          "look.section.panels": "Paneles de rendimiento",
@@ -36212,7 +36915,7 @@ index 26662c90..c13be8af 100644
          "look.section.untested": "Sin probar: las lee el juego, su efecto aquí no se conoce",
          "look.section.upscaler": "Escalador",
          "look.section.vehicle": "Vehículo",
-@@ -118,10 +121,10 @@
+@@ -118,10 +127,10 @@
          "look.start.display_mode.label": "Modo de ventana",
          "look.start.ds_triggers.about": "Envía al DualSense los efectos y la vibración de gatillos del juego.",
          "look.start.ds_triggers.label": "Gatillos adaptativos del DualSense",
@@ -36226,7 +36929,7 @@ index 26662c90..c13be8af 100644
          "look.start.graphics_preset.about": "Aplica un perfil gráfico reversible: escalado Ultra Performance y texturas dos niveles más bajas. No cambia la resolución, la generación de fotogramas, los presupuestos de memoria ni otros ajustes. Pulsa A para aplicar o restaurar los valores anteriores.",
          "look.start.graphics_preset.label": "Perfil de rendimiento",
          "look.start.invert_y.about": "Mover el ratón hacia delante mira hacia abajo.",
-@@ -154,9 +157,11 @@
+@@ -154,9 +163,11 @@
          "look.start.vehicle_auto_center.label": "Autocentrar la cámara al conducir",
          "look.start.wheel_invert.about": "La rueda desplaza en el otro sentido.",
          "look.start.wheel_invert.label": "Invertir la rueda del ratón",
@@ -36238,7 +36941,7 @@ index 26662c90..c13be8af 100644
          "look.tab.hud": "HUD y estadísticas",
          "look.tab.memory": "Memoria",
          "look.tab.quality": "Calidad",
-@@ -164,15 +169,17 @@
+@@ -164,15 +175,17 @@
          "look.tab.textures": "Texturas",
          "look.tab.upscaling": "Escalado",
          "look.tab.water": "Agua y volumétricos",
@@ -36257,7 +36960,7 @@ index 26662c90..c13be8af 100644
          "menu.choice.auto": "auto",
          "menu.choice.balanced": "equilibrado",
          "menu.choice.boost": "máximo",
-@@ -184,18 +191,19 @@
+@@ -184,18 +197,19 @@
          "menu.choice.off": "no",
          "menu.choice.on": "sí",
          "menu.choice.performance": "rendimiento",
@@ -36279,7 +36982,7 @@ index 26662c90..c13be8af 100644
          "menu.page.picture": "Imagen",
          "menu.page.untested": "Sin probar",
          "menu.page_about.picture": "Leídas en el código del juego.",
-@@ -211,9 +219,16 @@
+@@ -211,9 +225,16 @@
          "menu.when.start": "próximo inicio",
          "overlay.compiling_pipelines": "Compilando pipelines",
          "overlay.loading_pipelines": "Cargando caché de pipelines",
@@ -36296,7 +36999,7 @@ index 26662c90..c13be8af 100644
          "perf.compiling_detail": "{0} ahora, {1} en cola",
          "perf.heaps_free": "espacio libre de montones",
          "perf.longest": "más largo",
-@@ -356,6 +371,7 @@
+@@ -356,6 +377,7 @@
          "setting.ssro_sample_count.label": "Muestras en pantalla",
          "setting.start_reason.no_update_hook": "sin enganche de la condición de actualización del gestor de ajustes",
          "setting.start_reason.no_upscaler_or_reset": "no hay DLSS ni FSR, o no hay enganche del reinicio de fotograma del juego",
@@ -36305,7 +37008,7 @@ index 26662c90..c13be8af 100644
          "setting.subsurface_scatter_quality.about": "Calidad de la dispersión subsuperficial (piel y similares).",
          "setting.subsurface_scatter_quality.label": "Dispersión subsuperficial",
 diff --git a/locales/fr.json b/locales/fr.json
-index 309abeab..310c610a 100644
+index 309abeab..f7ef6ceb 100644
 --- a/locales/fr.json
 +++ b/locales/fr.json
 @@ -16,6 +16,7 @@
@@ -36316,7 +37019,7 @@ index 309abeab..310c610a 100644
          "look.color.brown": "Marron",
          "look.color.forest": "Vert forêt",
          "look.color.graphite": "Graphite",
-@@ -35,13 +36,13 @@
+@@ -35,17 +36,18 @@
          "look.corner.bottom_right": "En bas à droite",
          "look.corner.top_left": "En haut à gauche",
          "look.corner.top_right": "En haut à droite",
@@ -36333,7 +37036,24 @@ index 309abeab..310c610a 100644
          "look.foot.back": "Retour",
          "look.foot.new": "Nouveau menu",
          "look.foot.reset_all": "Tout réinitialiser",
-@@ -85,6 +86,7 @@
+         "look.foot.reset_default": "Valeur par défaut",
++        "look.foot.restart": "Redémarrer et appliquer",
+         "look.foot.select": "Sélectionner",
+         "look.foot.switch_tab": "Changer d’onglet",
+         "look.heap.about": "La mémoire du pilote pour les shaders compilés. À 512 Mio par défaut, le jeu peut s’arrêter (périphérique perdu) ; 1024 ou 2048 Mio l’évitent.",
+@@ -73,6 +75,11 @@
+         "look.res.output": "Sortie : {0}. Chaque valeur montre la taille de rendu obtenue.",
+         "look.res.unused_upscaler": "Sans effet : DLSS ou FSR est actif et son mode fixe la taille de rendu.",
+         "look.reset.no": "Non",
++        "look.suggest.title": "Réglages suggérés pour ce PC",
++        "look.suggest.text": "Mesurés dans votre partie : l'image la plus nette que votre carte suit, la génération d'images activée et la limite d'images que votre PC tient. Ceci change :",
++        "look.suggest.yes": "Appliquer",
++        "look.suggest.no": "Pas maintenant",
++        "look.suggest.toast": "Appuyez sur F10 pour les réglages suggérés pour ce PC",
+         "look.reset.text": "Les paramètres de cet onglet reprendront leurs valeurs par défaut.",
+         "look.reset.title": "Rétablir les paramètres par défaut ?",
+         "look.reset.yes": "Oui",
+@@ -85,6 +92,7 @@
          "look.section.camera": "Caméra",
          "look.section.compat": "Mods de compatibilité",
          "look.section.detail": "Détail",
@@ -36341,7 +37061,7 @@ index 309abeab..310c610a 100644
          "look.section.generation": "Génération d’images",
          "look.section.image": "Image",
          "look.section.indicators": "Indicateurs à l’écran",
-@@ -98,6 +100,7 @@
+@@ -98,6 +106,7 @@
          "look.section.pad": "Manette",
          "look.section.panel_small": "Petit panneau",
          "look.section.panels": "Panneaux de performances",
@@ -36349,7 +37069,7 @@ index 309abeab..310c610a 100644
          "look.section.untested": "Non testé : lu par le titre, effet ici inconnu",
          "look.section.upscaler": "Mise à l’échelle",
          "look.section.vehicle": "Véhicule",
-@@ -120,10 +123,10 @@
+@@ -120,10 +129,10 @@
          "look.start.display_mode.label": "Mode d'affichage",
          "look.start.ds_triggers.about": "Envoie les effets et vibrations de gâchettes du jeu à une DualSense.",
          "look.start.ds_triggers.label": "Gâchettes adaptatives DualSense",
@@ -36363,7 +37083,7 @@ index 309abeab..310c610a 100644
          "look.start.graphics_preset.about": "Applique un préréglage graphique réversible : mise à l’échelle Ultra Performance et textures deux niveaux plus bas. La résolution, la génération d’images, les budgets mémoire et les autres réglages restent inchangés. Appuyez sur A pour appliquer ou restaurer les valeurs précédentes.",
          "look.start.graphics_preset.label": "Préréglage de performances",
          "look.start.invert_y.about": "Pousser la souris vers l’avant regarde vers le bas.",
-@@ -156,9 +159,11 @@
+@@ -156,9 +165,11 @@
          "look.start.vehicle_auto_center.label": "Recentrer la caméra en conduisant",
          "look.start.wheel_invert.about": "La molette défile dans l’autre sens.",
          "look.start.wheel_invert.label": "Inverser la molette",
@@ -36375,7 +37095,7 @@ index 309abeab..310c610a 100644
          "look.tab.hud": "HUD et stats",
          "look.tab.memory": "Mémoire",
          "look.tab.quality": "Qualité",
-@@ -166,15 +171,17 @@
+@@ -166,15 +177,17 @@
          "look.tab.textures": "Textures",
          "look.tab.upscaling": "Mise à l’échelle",
          "look.tab.water": "Eau et volumétrie",
@@ -36394,7 +37114,7 @@ index 309abeab..310c610a 100644
          "menu.choice.auto": "auto",
          "menu.choice.balanced": "équilibré",
          "menu.choice.boost": "boost",
-@@ -186,18 +193,19 @@
+@@ -186,18 +199,19 @@
          "menu.choice.off": "désactivé",
          "menu.choice.on": "activé",
          "menu.choice.performance": "performance",
@@ -36416,7 +37136,7 @@ index 309abeab..310c610a 100644
          "menu.page.picture": "Image",
          "menu.page.untested": "Non testé",
          "menu.page_about.picture": "Vérifié dans le code du titre.",
-@@ -213,9 +221,16 @@
+@@ -213,9 +227,16 @@
          "menu.when.start": "proch. lanc.",
          "overlay.compiling_pipelines": "Compilation des pipelines",
          "overlay.loading_pipelines": "Chargement du cache des pipelines",
@@ -36433,7 +37153,7 @@ index 309abeab..310c610a 100644
          "perf.compiling_detail": "{0} en cours, {1} en file",
          "perf.heaps_free": "espace libre tas",
          "perf.longest": "plus longue",
-@@ -358,6 +373,7 @@
+@@ -358,6 +379,7 @@
          "setting.ssro_sample_count.label": "Échantillons SSRO",
          "setting.start_reason.no_update_hook": "aucun hook sur la condition de mise à jour des paramètres",
          "setting.start_reason.no_upscaler_or_reset": "ni DLSS ni FSR actif, ou aucun hook de réinitialisation d'image",
@@ -36442,7 +37162,7 @@ index 309abeab..310c610a 100644
          "setting.subsurface_scatter_quality.about": "Qualité de la diffusion sous-surfacique (peau, etc.).",
          "setting.subsurface_scatter_quality.label": "Diffusion sous-surf.",
 diff --git a/locales/pl.json b/locales/pl.json
-index bc358a6a..d9a72d53 100644
+index bc358a6a..70eb5ee7 100644
 --- a/locales/pl.json
 +++ b/locales/pl.json
 @@ -12,6 +12,7 @@
@@ -36453,7 +37173,7 @@ index bc358a6a..d9a72d53 100644
          "look.color.brown": "Brązowy",
          "look.color.forest": "Leśna zieleń",
          "look.color.graphite": "Grafitowy",
-@@ -31,13 +32,13 @@
+@@ -31,17 +32,18 @@
          "look.corner.bottom_right": "Prawy dolny",
          "look.corner.top_left": "Lewy górny",
          "look.corner.top_right": "Prawy górny",
@@ -36470,7 +37190,24 @@ index bc358a6a..d9a72d53 100644
          "look.foot.back": "Wstecz",
          "look.foot.new": "Nowe menu",
          "look.foot.reset_all": "Resetuj wszystko",
-@@ -81,6 +82,7 @@
+         "look.foot.reset_default": "Przywróć domyślne",
++        "look.foot.restart": "Zastosuj i zrestartuj",
+         "look.foot.select": "Wybierz",
+         "look.foot.switch_tab": "Zmień kartę",
+         "look.heap.about": "Pamięć sterownika na skompilowane shadery. Przy domyślnych 512 MiB gra może się zatrzymać z błędem utraty urządzenia; 1024 lub 2048 MiB temu zapobiega.",
+@@ -69,6 +71,11 @@
+         "look.res.output": "Wyjście: {0}. Każda wartość pokazuje wynikowy rozmiar renderowania.",
+         "look.res.unused_upscaler": "Nieużywane: DLSS lub FSR jest włączony i to jego tryb ustala rozmiar renderowania.",
+         "look.reset.no": "Nie",
++        "look.suggest.title": "Ustawienia sugerowane dla tego PC",
++        "look.suggest.text": "Zmierzone w twojej grze: najostrzejszy obraz, który twoja karta utrzyma, generowanie klatek włączone i limit klatek, który twój PC utrzyma. Zmieni się:",
++        "look.suggest.yes": "Zastosuj",
++        "look.suggest.no": "Nie teraz",
++        "look.suggest.toast": "Naciśnij F10, aby zobaczyć ustawienia sugerowane dla tego PC",
+         "look.reset.text": "Ustawienia tej karty wrócą do wartości domyślnych.",
+         "look.reset.title": "Przywrócić ustawienia domyślne?",
+         "look.reset.yes": "Tak",
+@@ -81,6 +88,7 @@
          "look.section.camera": "Kamera",
          "look.section.compat": "Mody zgodności",
          "look.section.detail": "Szczegóły",
@@ -36478,7 +37215,7 @@ index bc358a6a..d9a72d53 100644
          "look.section.generation": "Generowanie klatek",
          "look.section.image": "Obraz",
          "look.section.indicators": "Wskaźniki na ekranie",
-@@ -94,6 +96,7 @@
+@@ -94,6 +102,7 @@
          "look.section.pad": "Kontroler",
          "look.section.panel_small": "Mały panel",
          "look.section.panels": "Panele wydajności",
@@ -36486,7 +37223,7 @@ index bc358a6a..d9a72d53 100644
          "look.section.untested": "Nietestowane: gra je odczytuje, ale ich działanie tutaj jest nieznane",
          "look.section.upscaler": "Skaler",
          "look.section.vehicle": "Pojazd",
-@@ -116,10 +119,10 @@
+@@ -116,10 +125,10 @@
          "look.start.display_mode.label": "Tryb wyświetlania",
          "look.start.ds_triggers.about": "Przesyła efekty spustów i wibracje spustów z gry do kontrolera DualSense.",
          "look.start.ds_triggers.label": "Adaptacyjne spusty DualSense",
@@ -36500,7 +37237,7 @@ index bc358a6a..d9a72d53 100644
          "look.start.graphics_preset.about": "Włącza odwracalny profil grafiki: skalowanie w trybie ultra wydajności i tekstury o dwa poziomy niżej. Nie zmienia rozdzielczości, generowania klatek, budżetów pamięci ani innych ustawień. Naciśnij A, aby zastosować profil lub przywrócić poprzednie wartości.",
          "look.start.graphics_preset.label": "Profil wydajności",
          "look.start.invert_y.about": "Ruch myszy do przodu kieruje widok w dół.",
-@@ -152,9 +155,11 @@
+@@ -152,9 +161,11 @@
          "look.start.vehicle_auto_center.label": "Automatyczne centrowanie kamery w pojeździe",
          "look.start.wheel_invert.about": "Kółko przewija w przeciwną stronę.",
          "look.start.wheel_invert.label": "Odwróć kółko myszy",
@@ -36512,7 +37249,7 @@ index bc358a6a..d9a72d53 100644
          "look.tab.hud": "HUD i statystyki",
          "look.tab.memory": "Pamięć",
          "look.tab.quality": "Jakość",
-@@ -162,15 +167,17 @@
+@@ -162,15 +173,17 @@
          "look.tab.textures": "Tekstury",
          "look.tab.upscaling": "Skalowanie",
          "look.tab.water": "Woda i wolumetria",
@@ -36531,7 +37268,7 @@ index bc358a6a..d9a72d53 100644
          "menu.choice.auto": "auto",
          "menu.choice.balanced": "zrównoważony",
          "menu.choice.boost": "boost",
-@@ -182,18 +189,19 @@
+@@ -182,18 +195,19 @@
          "menu.choice.off": "wył.",
          "menu.choice.on": "wł.",
          "menu.choice.performance": "wydajność",
@@ -36553,7 +37290,7 @@ index bc358a6a..d9a72d53 100644
          "menu.page.picture": "Obraz",
          "menu.page.untested": "Nietestowane",
          "menu.page_about.picture": "Odczytane z kodu gry.",
-@@ -209,9 +217,16 @@
+@@ -209,9 +223,16 @@
          "menu.when.start": "nast. start",
          "overlay.compiling_pipelines": "Kompilacja shaderów",
          "overlay.loading_pipelines": "Wczytywanie shaderów z pamięci podręcznej",
@@ -36570,7 +37307,7 @@ index bc358a6a..d9a72d53 100644
          "perf.compiling_detail": "{0} teraz, {1} w kolejce",
          "perf.heaps_free": "wolne miejsce w stertach",
          "perf.longest": "najdłuższa",
-@@ -354,6 +369,7 @@
+@@ -354,6 +375,7 @@
          "setting.ssro_sample_count.label": "Próbki odbić i okluzji",
          "setting.start_reason.no_update_hook": "brak hooka warunku aktualizacji menedżera ustawień",
          "setting.start_reason.no_upscaler_or_reset": "brak DLSS i FSR lub brak hooka resetu klatki gry",
@@ -36578,7 +37315,7 @@ index bc358a6a..d9a72d53 100644
          "setting.start_reason.resolution": "gra tworzy okno i bufory tylne w tym rozmiarze tylko raz, przy uruchomieniu",
          "setting.subsurface_scatter_quality.about": "Jakość rozpraszania podpowierzchniowego (skóra i podobne).",
          "setting.subsurface_scatter_quality.label": "Rozpraszanie podpowierzchniowe",
-@@ -405,7 +421,7 @@
+@@ -405,7 +427,7 @@
          "setting.tree_quality.label": "Jakość drzew",
          "setting.tree_tessellation_enabled.about": "Teselacja drzew.",
          "setting.tree_tessellation_enabled.label": "Teselacja drzew",
@@ -36588,7 +37325,7 @@ index bc358a6a..d9a72d53 100644
          "setting.upscaler_mode.about": "Rozmiar renderowania, gdy skaluje DLSS, FSR lub DittoSR, każdy bok jako część boku wyjścia: natywna 1 (samo wygładzanie krawędzi), ultra jakość 0,77, jakość 0,667, zrównoważony 0,58, wydajność 0,5, ultra wydajność 0,333, zaokrąglone do najbliższej wielokrotności 16 pikseli.",
          "setting.upscaler_mode.label": "Tryb skalera",
 diff --git a/locales/pt-BR.json b/locales/pt-BR.json
-index 292bdc1e..bd2f9b4e 100644
+index 292bdc1e..7c744851 100644
 --- a/locales/pt-BR.json
 +++ b/locales/pt-BR.json
 @@ -12,6 +12,7 @@
@@ -36599,7 +37336,7 @@ index 292bdc1e..bd2f9b4e 100644
          "look.color.brown": "Marrom",
          "look.color.forest": "Verde floresta",
          "look.color.graphite": "Grafite",
-@@ -31,13 +32,13 @@
+@@ -31,17 +32,18 @@
          "look.corner.bottom_right": "Inferior direito",
          "look.corner.top_left": "Superior esquerdo",
          "look.corner.top_right": "Superior direito",
@@ -36616,7 +37353,24 @@ index 292bdc1e..bd2f9b4e 100644
          "look.foot.back": "Voltar",
          "look.foot.new": "Menu novo",
          "look.foot.reset_all": "Redefinir tudo",
-@@ -81,6 +82,7 @@
+         "look.foot.reset_default": "Restaurar padrão",
++        "look.foot.restart": "Reiniciar e aplicar",
+         "look.foot.select": "Selecionar",
+         "look.foot.switch_tab": "Trocar aba",
+         "look.heap.about": "A memória do driver para shaders compilados. No padrão de 512 MiB o jogo pode parar com o dispositivo perdido; 1024 ou 2048 MiB evitam isso.",
+@@ -69,6 +71,11 @@
+         "look.res.output": "Saída: {0}. Cada valor mostra o tamanho de renderização resultante.",
+         "look.res.unused_upscaler": "Sem efeito: DLSS ou FSR está ativado e o modo dele define o tamanho de renderização.",
+         "look.reset.no": "Não",
++        "look.suggest.title": "Configurações sugeridas para este PC",
++        "look.suggest.text": "Medidas no seu jogo: a imagem mais nítida que sua placa aguenta, geração de quadros ligada e o limite de quadros que seu PC segura. Isto muda:",
++        "look.suggest.yes": "Aplicar",
++        "look.suggest.no": "Agora não",
++        "look.suggest.toast": "Aperte F10 para ver as configurações sugeridas para este PC",
+         "look.reset.text": "As configurações desta aba voltarão aos valores padrão.",
+         "look.reset.title": "Restaurar as configurações padrão?",
+         "look.reset.yes": "Sim",
+@@ -81,6 +88,7 @@
          "look.section.camera": "Câmera",
          "look.section.compat": "Mods de compatibilidade",
          "look.section.detail": "Detalhe",
@@ -36624,7 +37378,7 @@ index 292bdc1e..bd2f9b4e 100644
          "look.section.generation": "Geração de quadros",
          "look.section.image": "Imagem",
          "look.section.indicators": "Indicadores na tela",
-@@ -94,6 +96,7 @@
+@@ -94,6 +102,7 @@
          "look.section.pad": "Controle",
          "look.section.panel_small": "Painel pequeno",
          "look.section.panels": "Painéis de desempenho",
@@ -36632,7 +37386,7 @@ index 292bdc1e..bd2f9b4e 100644
          "look.section.untested": "Não testadas: lidas pelo jogo, o efeito aqui é desconhecido",
          "look.section.upscaler": "Upscaler",
          "look.section.vehicle": "Veículo",
-@@ -108,18 +111,18 @@
+@@ -108,18 +117,18 @@
          "look.share.import.value": "Escolher arquivo...",
          "look.start.advisor.about": "As verificações do advisor na inicialização (shader heap, velocidade da memória) no log.",
          "look.start.advisor.label": "Avisos na inicialização",
@@ -36656,7 +37410,7 @@ index 292bdc1e..bd2f9b4e 100644
          "look.start.graphics_preset.about": "Aplica um perfil gráfico reversível: upscaling Ultra Performance e texturas dois níveis abaixo. Resolução, geração de quadros, limites de memória e outras configurações permanecem inalterados. Pressione A para aplicar ou restaurar os valores anteriores.",
          "look.start.graphics_preset.label": "Perfil de desempenho",
          "look.start.invert_y.about": "Mover o mouse para frente olha para baixo.",
-@@ -142,7 +145,7 @@
+@@ -142,7 +151,7 @@
          "look.start.perf_overlay.label": "Painel de desempenho ao iniciar (F9)",
          "look.start.prompts.about": "Quais botões o jogo mostra: conforme o controle conectado (automático), Xbox, PlayStation ou teclas do teclado.",
          "look.start.prompts.label": "Ícones de botões",
@@ -36665,7 +37419,7 @@ index 292bdc1e..bd2f9b4e 100644
          "look.start.sensitivity.label": "Sensibilidade do mouse",
          "look.start.stream_budget.about": "Memória onde o jogo carrega texturas e geometria por streaming, no lugar da do console: reduza para uma placa com menos memória.",
          "look.start.stream_budget.label": "Limite de streaming",
-@@ -152,9 +155,11 @@
+@@ -152,9 +161,11 @@
          "look.start.vehicle_auto_center.label": "Centralizar a câmera ao dirigir",
          "look.start.wheel_invert.about": "A roda rola no sentido contrário.",
          "look.start.wheel_invert.label": "Inverter roda do mouse",
@@ -36677,7 +37431,7 @@ index 292bdc1e..bd2f9b4e 100644
          "look.tab.hud": "HUD e estatísticas",
          "look.tab.memory": "Memória",
          "look.tab.quality": "Qualidade",
-@@ -162,15 +167,17 @@
+@@ -162,15 +173,17 @@
          "look.tab.textures": "Texturas",
          "look.tab.upscaling": "Upscaling",
          "look.tab.water": "Água e volumétricos",
@@ -36696,7 +37450,7 @@ index 292bdc1e..bd2f9b4e 100644
          "menu.choice.auto": "automático",
          "menu.choice.balanced": "balanceado",
          "menu.choice.boost": "boost",
-@@ -182,18 +189,19 @@
+@@ -182,18 +195,19 @@
          "menu.choice.off": "desativado",
          "menu.choice.on": "ativado",
          "menu.choice.performance": "desempenho",
@@ -36718,7 +37472,7 @@ index 292bdc1e..bd2f9b4e 100644
          "menu.page.picture": "Imagem",
          "menu.page.untested": "Não testadas",
          "menu.page_about.picture": "Lidas no código do jogo.",
-@@ -209,29 +217,36 @@
+@@ -209,29 +223,36 @@
          "menu.when.start": "próx. início",
          "overlay.compiling_pipelines": "Compilando pipelines",
          "overlay.loading_pipelines": "Carregando cache de pipelines",
@@ -36766,7 +37520,7 @@ index 292bdc1e..bd2f9b4e 100644
          "setting.alpha_transmission.about": "Qualidade da luz através de superfícies finas (folhas, tecido).",
          "setting.alpha_transmission.label": "Luz em superfícies finas",
          "setting.antilag2.about": "Inicia a lógica de cada quadro o mais tarde possível para reduzir a latência de entrada. Desliga sozinho enquanto a geração de quadros roda (AMD).",
-@@ -354,6 +369,7 @@
+@@ -354,6 +375,7 @@
          "setting.ssro_sample_count.label": "Amostras em espaço de tela",
          "setting.start_reason.no_update_hook": "sem hook da condição de atualização do gerenciador de configurações",
          "setting.start_reason.no_upscaler_or_reset": "não há DLSS nem FSR, ou não há hook de reinício de quadros do jogo",
@@ -36774,7 +37528,7 @@ index 292bdc1e..bd2f9b4e 100644
          "setting.start_reason.resolution": "o jogo cria a janela e os back buffers neste tamanho uma vez, na inicialização",
          "setting.subsurface_scatter_quality.about": "Qualidade do espalhamento subsuperficial (pele e semelhantes).",
          "setting.subsurface_scatter_quality.label": "Espalhamento subsuperficial",
-@@ -463,7 +479,7 @@
+@@ -463,7 +485,7 @@
          "status.fg_fsr_active": "FSR gera {0} para cada quadro ({1}x), por {2}.",
          "status.fg_most": "O máximo é {0}x.",
          "status.fg_mvfg_active": "MVFG gera {0} para cada quadro ({1}x).",
@@ -36784,7 +37538,7 @@ index 292bdc1e..bd2f9b4e 100644
          "status.fsr_answers": "FSR responde.",
          "status.fsr_version_answers": "FSR {0} responde.",
 diff --git a/locales/ru.json b/locales/ru.json
-index d2950bdf..5be169e2 100644
+index d2950bdf..d8241e52 100644
 --- a/locales/ru.json
 +++ b/locales/ru.json
 @@ -10,6 +10,7 @@
@@ -36795,7 +37549,7 @@ index d2950bdf..5be169e2 100644
      "look.color.brown": "Коричневый",
      "look.color.forest": "Лесной зелёный",
      "look.color.graphite": "Графитовый",
-@@ -29,13 +30,13 @@
+@@ -29,17 +30,18 @@
      "look.corner.bottom_right": "Снизу справа",
      "look.corner.top_left": "Сверху слева",
      "look.corner.top_right": "Сверху справа",
@@ -36812,7 +37566,24 @@ index d2950bdf..5be169e2 100644
      "look.foot.back": "Назад",
      "look.foot.new": "Новое меню",
      "look.foot.reset_all": "Сбросить всё",
-@@ -79,6 +80,7 @@
+     "look.foot.reset_default": "Сброс по умолч.",
++    "look.foot.restart": "Перезапустить и применить",
+     "look.foot.select": "Выбрать",
+     "look.foot.switch_tab": "Вкладка",
+     "look.heap.about": "Память драйвера под скомпилированные шейдеры. При стандартных 512 МиБ игра может вылетать с потерей устройства; 1024 или 2048 МиБ решают проблему.",
+@@ -67,6 +69,11 @@
+     "look.res.output": "Вывод: {0}. Рядом указан фактический размер рендера.",
+     "look.res.unused_upscaler": "Не используется: включён DLSS или FSR, размер рендера задаётся его режимом.",
+     "look.reset.no": "Нет",
++    "look.suggest.title": "Рекомендуемые настройки для этого ПК",
++    "look.suggest.text": "Измерено в вашей игре: самая чёткая картинка, которую тянет ваша видеокарта, генерация кадров включена и лимит кадров, который держит ваш ПК. Изменится:",
++    "look.suggest.yes": "Применить",
++    "look.suggest.no": "Не сейчас",
++    "look.suggest.toast": "Нажмите F10, чтобы увидеть рекомендуемые настройки для этого ПК",
+     "look.reset.text": "Все настройки на этой вкладке будут сброшены к значениям по умолчанию.",
+     "look.reset.title": "Сбросить настройки по умолчанию?",
+     "look.reset.yes": "Да",
+@@ -79,6 +86,7 @@
      "look.section.camera": "Камера",
      "look.section.compat": "Моды совместимости",
      "look.section.detail": "Детализация",
@@ -36820,7 +37591,7 @@ index d2950bdf..5be169e2 100644
      "look.section.generation": "Генерация кадров",
      "look.section.image": "Изображение",
      "look.section.indicators": "Индикаторы на экране",
-@@ -92,6 +94,7 @@
+@@ -92,6 +100,7 @@
      "look.section.pad": "Геймпад",
      "look.section.panel_small": "Малая панель",
      "look.section.panels": "Панели производительности",
@@ -36828,7 +37599,7 @@ index d2950bdf..5be169e2 100644
      "look.section.untested": "Не проверено: читается игрой, эффект здесь не гарантирован",
      "look.section.upscaler": "Апскейлер",
      "look.section.vehicle": "Транспорт",
-@@ -114,10 +117,10 @@
+@@ -114,10 +123,10 @@
      "look.start.display_mode.label": "Режим окна",
      "look.start.ds_triggers.about": "Передаёт эффекты и вибрацию курков игры на геймпад DualSense.",
      "look.start.ds_triggers.label": "Адаптивные курки DualSense",
@@ -36842,7 +37613,7 @@ index d2950bdf..5be169e2 100644
      "look.start.graphics_preset.about": "Применяет обратимый пресет производительности: апскейл ультра-производ. и текстуры на 2 уровня ниже. Разрешение, генерация кадров и память не меняются. Нажмите A для применения или отката.",
      "look.start.graphics_preset.label": "Пресет производительности",
      "look.start.invert_y.about": "Движение мыши вперёд опускает камеру вниз.",
-@@ -150,9 +153,11 @@
+@@ -150,9 +159,11 @@
      "look.start.vehicle_auto_center.label": "Автоцентр камеры в авто",
      "look.start.wheel_invert.about": "Инвертирует направление прокрутки колёсика мыши.",
      "look.start.wheel_invert.label": "Инверсия колеса мыши",
@@ -36854,7 +37625,7 @@ index d2950bdf..5be169e2 100644
      "look.tab.hud": "Интерфейс",
      "look.tab.memory": "Память",
      "look.tab.quality": "Качество",
-@@ -160,15 +165,17 @@
+@@ -160,15 +171,17 @@
      "look.tab.textures": "Текстуры",
      "look.tab.upscaling": "Апскейл",
      "look.tab.water": "Вода и объём",
@@ -36873,7 +37644,7 @@ index d2950bdf..5be169e2 100644
      "menu.choice.auto": "авто",
      "menu.choice.balanced": "баланс",
      "menu.choice.boost": "ускорение",
-@@ -180,18 +187,19 @@
+@@ -180,18 +193,19 @@
      "menu.choice.off": "выкл",
      "menu.choice.on": "вкл",
      "menu.choice.performance": "производ.",
@@ -36895,7 +37666,7 @@ index d2950bdf..5be169e2 100644
      "menu.page.picture": "Картинка",
      "menu.page.untested": "Прочие",
      "menu.page_about.picture": "Проверено в коде игры.",
-@@ -207,9 +215,16 @@
+@@ -207,9 +221,16 @@
      "menu.when.start": "перезапуск",
      "overlay.compiling_pipelines": "Компиляция шейдеров",
      "overlay.loading_pipelines": "Загрузка кэша шейдеров",
@@ -36912,7 +37683,7 @@ index d2950bdf..5be169e2 100644
      "perf.compiling_detail": "{0} сейчас, {1} в очер.",
      "perf.heaps_free": "свободно в кучах",
      "perf.longest": "макс. кадр",
-@@ -352,6 +367,7 @@
+@@ -352,6 +373,7 @@
      "setting.ssro_sample_count.label": "Сэмплы SSRO",
      "setting.start_reason.no_update_hook": "нет хука обновления менеджера настроек",
      "setting.start_reason.no_upscaler_or_reset": "нет DLSS/FSR или нет хука сброса кадра",
@@ -36920,7 +37691,7 @@ index d2950bdf..5be169e2 100644
      "setting.start_reason.resolution": "игра создаёт окно и буферы этого размера 1 раз при запуске",
      "setting.subsurface_scatter_quality.about": "Качество подповерхностного рассеивания (кожа и др.).",
      "setting.subsurface_scatter_quality.label": "Рассеивание кожи (SSS)",
-@@ -403,7 +419,7 @@
+@@ -403,7 +425,7 @@
      "setting.tree_quality.label": "Качество деревьев",
      "setting.tree_tessellation_enabled.about": "Тесселяция стволов и веток деревьев.",
      "setting.tree_tessellation_enabled.label": "Тесселяция деревьев",
@@ -36930,7 +37701,7 @@ index d2950bdf..5be169e2 100644
      "setting.upscaler_mode.about": "Масштаб рендера для DLSS, FSR или DittoSR: натив 1.0 (только сглаживание), ультра кач. 0.77, качество 0.667, баланс 0.58, производ. 0.5, ультра произв. 0.333.",
      "setting.upscaler_mode.label": "Режим апскейлера",
 diff --git a/locales/tr.json b/locales/tr.json
-index 3ded35b4..80a0ff47 100644
+index 3ded35b4..6bb98119 100644
 --- a/locales/tr.json
 +++ b/locales/tr.json
 @@ -13,6 +13,7 @@
@@ -36941,7 +37712,7 @@ index 3ded35b4..80a0ff47 100644
          "look.color.brown": "Kahverengi",
          "look.color.forest": "Orman yeşili",
          "look.color.graphite": "Grafit",
-@@ -32,13 +33,13 @@
+@@ -32,17 +33,18 @@
          "look.corner.bottom_right": "Sağ alt",
          "look.corner.top_left": "Sol üst",
          "look.corner.top_right": "Sağ üst",
@@ -36958,7 +37729,24 @@ index 3ded35b4..80a0ff47 100644
          "look.foot.back": "Geri",
          "look.foot.new": "Yeni menü",
          "look.foot.reset_all": "Tümünü sıfırla",
-@@ -82,6 +83,7 @@
+         "look.foot.reset_default": "Varsayılana döndür",
++        "look.foot.restart": "Yeniden başlat ve uygula",
+         "look.foot.select": "Seç",
+         "look.foot.switch_tab": "Sekme değiştir",
+         "look.heap.about": "Sürücünün derlenmiş gölgelendiriciler için belleği. Varsayılan 512 MiB ile oyun cihaz kaybıyla durabilir; 1024 veya 2048 MiB bunu önler.",
+@@ -70,6 +72,11 @@
+         "look.res.output": "Çıkış: {0}. Her değer verdiği işleme boyutunu gösterir.",
+         "look.res.unused_upscaler": "Etkisiz: DLSS veya FSR açık ve boyutu onun modu belirler.",
+         "look.reset.no": "Hayır",
++        "look.suggest.title": "Bu PC için önerilen ayarlar",
++        "look.suggest.text": "Oyununda ölçüldü: kartının kaldırabildiği en net görüntü, kare üretimi açık ve PC'nin tutabildiği kare sınırı. Şunlar değişir:",
++        "look.suggest.yes": "Uygula",
++        "look.suggest.no": "Şimdi değil",
++        "look.suggest.toast": "Bu PC için önerilen ayarlar için F10'a bas",
+         "look.reset.text": "Bu sekmedeki ayarlar varsayılan değerlerine döner.",
+         "look.reset.title": "Ayarlar varsayılana döndürülsün mü?",
+         "look.reset.yes": "Evet",
+@@ -82,6 +89,7 @@
          "look.section.camera": "Kamera",
          "look.section.compat": "Uyumluluk modları",
          "look.section.detail": "Ayrıntı",
@@ -36966,7 +37754,7 @@ index 3ded35b4..80a0ff47 100644
          "look.section.generation": "Kare üretimi",
          "look.section.image": "Görüntü",
          "look.section.indicators": "Ekran göstergeleri",
-@@ -95,6 +97,7 @@
+@@ -95,6 +103,7 @@
          "look.section.pad": "Oyun kumandası",
          "look.section.panel_small": "Küçük panel",
          "look.section.panels": "Performans panelleri",
@@ -36974,7 +37762,7 @@ index 3ded35b4..80a0ff47 100644
          "look.section.untested": "Test edilmedi: başlık okur, buradaki etkisi bilinmiyor",
          "look.section.upscaler": "Ölçekleyici",
          "look.section.vehicle": "Araç",
-@@ -117,10 +120,10 @@
+@@ -117,10 +126,10 @@
          "look.start.display_mode.label": "Pencere modu",
          "look.start.ds_triggers.about": "Oyunun tetik efektlerini ve titreşimini DualSense’e gönderir.",
          "look.start.ds_triggers.label": "DualSense uyarlanabilir tetikleri",
@@ -36988,7 +37776,7 @@ index 3ded35b4..80a0ff47 100644
          "look.start.graphics_preset.about": "Geri alınabilir bir grafik profili uygular: Ultra Performance yükseltme ve iki kademe düşük doku ayrıntısı. Çözünürlük, kare oluşturma, bellek bütçeleri ve diğer ayarlar değişmez. Uygulamak veya önceki değerleri geri yüklemek için A tuşuna basın.",
          "look.start.graphics_preset.label": "Performans profili",
          "look.start.invert_y.about": "Fareyi ileri itmek aşağı bakar.",
-@@ -153,9 +156,11 @@
+@@ -153,9 +162,11 @@
          "look.start.vehicle_auto_center.label": "Sürerken kamerayı otomatik ortala",
          "look.start.wheel_invert.about": "Tekerlek ters yönde kaydırır.",
          "look.start.wheel_invert.label": "Fare tekerleğini ters çevir",
@@ -37000,7 +37788,7 @@ index 3ded35b4..80a0ff47 100644
          "look.tab.hud": "HUD ve istatistik",
          "look.tab.memory": "Bellek",
          "look.tab.quality": "Kalite",
-@@ -163,15 +168,17 @@
+@@ -163,15 +174,17 @@
          "look.tab.textures": "Dokular",
          "look.tab.upscaling": "Ölçekleme",
          "look.tab.water": "Su ve hacimsel",
@@ -37019,7 +37807,7 @@ index 3ded35b4..80a0ff47 100644
          "menu.choice.auto": "oto",
          "menu.choice.balanced": "dengeli",
          "menu.choice.boost": "yükselt",
-@@ -183,18 +190,19 @@
+@@ -183,18 +196,19 @@
          "menu.choice.off": "kapalı",
          "menu.choice.on": "açık",
          "menu.choice.performance": "performans",
@@ -37041,7 +37829,7 @@ index 3ded35b4..80a0ff47 100644
          "menu.page.picture": "Görüntü",
          "menu.page.untested": "Test edilmedi",
          "menu.page_about.picture": "Oyun kodunda doğrulanmış ayarlar.",
-@@ -210,9 +218,16 @@
+@@ -210,9 +224,16 @@
          "menu.when.start": "sonraki açılış",
          "overlay.compiling_pipelines": "Ardışık düzenler derleniyor",
          "overlay.loading_pipelines": "Önbellekteki ardışık düzenler yükleniyor",
@@ -37058,7 +37846,7 @@ index 3ded35b4..80a0ff47 100644
          "perf.compiling_detail": "{0} şimdi, {1} sırada",
          "perf.heaps_free": "yığın boş alan",
          "perf.longest": "en uzun",
-@@ -355,6 +370,7 @@
+@@ -355,6 +376,7 @@
          "setting.ssro_sample_count.label": "SSRO örnekleri",
          "setting.start_reason.no_update_hook": "ayar yöneticisi güncelleme koşulu hook'u yok",
          "setting.start_reason.no_upscaler_or_reset": "DLSS ve FSR yok veya kare sıfırlama hook'u yok",
@@ -37067,7 +37855,7 @@ index 3ded35b4..80a0ff47 100644
          "setting.subsurface_scatter_quality.about": "Yüzey altı saçılım kalitesi (cilt vb.).",
          "setting.subsurface_scatter_quality.label": "Yüzey altı saçılım",
 diff --git a/locales/zh-CN.json b/locales/zh-CN.json
-index ddc89263..c49a0d64 100644
+index ddc89263..868d48ee 100644
 --- a/locales/zh-CN.json
 +++ b/locales/zh-CN.json
 @@ -16,6 +16,7 @@
@@ -37078,7 +37866,7 @@ index ddc89263..c49a0d64 100644
          "look.color.brown": "棕色",
          "look.color.forest": "森林绿",
          "look.color.graphite": "石墨灰",
-@@ -35,13 +36,13 @@
+@@ -35,17 +36,18 @@
          "look.corner.bottom_right": "右下",
          "look.corner.top_left": "左上",
          "look.corner.top_right": "右上",
@@ -37095,7 +37883,24 @@ index ddc89263..c49a0d64 100644
          "look.foot.back": "返回",
          "look.foot.new": "新菜单",
          "look.foot.reset_all": "全部重置",
-@@ -85,6 +86,7 @@
+         "look.foot.reset_default": "恢复默认值",
++        "look.foot.restart": "重启并应用",
+         "look.foot.select": "选择",
+         "look.foot.switch_tab": "切换标签页",
+         "look.heap.about": "驱动程序用于已编译着色器的内存。默认 512 MiB 时游戏可能因设备丢失而停止；1024 或 2048 MiB 可避免。",
+@@ -73,6 +75,11 @@
+         "look.res.output": "输出：{0}。每个值显示对应的渲染分辨率。",
+         "look.res.unused_upscaler": "无效：DLSS 或 FSR 已开启，渲染分辨率由其模式决定。",
+         "look.reset.no": "否",
++        "look.suggest.title": "为此电脑推荐的设置",
++        "look.suggest.text": "在你的游戏中测得：显卡能跟上的最清晰画面、开启帧生成，以及电脑能稳住的帧率上限。将更改：",
++        "look.suggest.yes": "应用",
++        "look.suggest.no": "暂不",
++        "look.suggest.toast": "按 F10 查看为此电脑推荐的设置",
+         "look.reset.text": "此标签页中的设置将恢复为默认值。",
+         "look.reset.title": "将设置恢复为默认值？",
+         "look.reset.yes": "是",
+@@ -85,6 +92,7 @@
          "look.section.camera": "镜头",
          "look.section.compat": "兼容性模组",
          "look.section.detail": "细节",
@@ -37103,7 +37908,7 @@ index ddc89263..c49a0d64 100644
          "look.section.generation": "帧生成",
          "look.section.image": "画面",
          "look.section.indicators": "屏幕指示",
-@@ -98,6 +100,7 @@
+@@ -98,6 +106,7 @@
          "look.section.pad": "手柄",
          "look.section.panel_small": "小面板",
          "look.section.panels": "性能面板",
@@ -37111,7 +37916,7 @@ index ddc89263..c49a0d64 100644
          "look.section.untested": "未测试：由游戏读取，在此的效果未知",
          "look.section.upscaler": "超分辨率方式",
          "look.section.vehicle": "车辆",
-@@ -120,10 +123,10 @@
+@@ -120,10 +129,10 @@
          "look.start.display_mode.label": "窗口模式",
          "look.start.ds_triggers.about": "将游戏的扳机效果和扳机震动发送到 DualSense。",
          "look.start.ds_triggers.label": "DualSense 自适应扳机",
@@ -37125,7 +37930,7 @@ index ddc89263..c49a0d64 100644
          "look.start.graphics_preset.about": "应用可撤销的图形性能预设：超高性能缩放，并将纹理细节降低两级。不会更改分辨率、帧生成、显存预算或其他设置。按 A 应用预设或恢复之前的数值。",
          "look.start.graphics_preset.label": "性能预设",
          "look.start.invert_y.about": "向前移动鼠标会向下看。",
-@@ -156,9 +159,11 @@
+@@ -156,9 +165,11 @@
          "look.start.vehicle_auto_center.label": "驾驶时镜头自动回正",
          "look.start.wheel_invert.about": "滚轮反向滚动。",
          "look.start.wheel_invert.label": "反转鼠标滚轮",
@@ -37137,7 +37942,7 @@ index ddc89263..c49a0d64 100644
          "look.tab.hud": "HUD 与统计",
          "look.tab.memory": "内存",
          "look.tab.quality": "质量",
-@@ -166,15 +171,17 @@
+@@ -166,15 +177,17 @@
          "look.tab.textures": "纹理",
          "look.tab.upscaling": "超分辨率",
          "look.tab.water": "水与体积效果",
@@ -37156,7 +37961,7 @@ index ddc89263..c49a0d64 100644
          "menu.choice.auto": "自动",
          "menu.choice.balanced": "平衡",
          "menu.choice.boost": "增强",
-@@ -186,18 +193,19 @@
+@@ -186,18 +199,19 @@
          "menu.choice.off": "关",
          "menu.choice.on": "开",
          "menu.choice.performance": "性能",
@@ -37178,7 +37983,7 @@ index ddc89263..c49a0d64 100644
          "menu.page.picture": "画面",
          "menu.page.untested": "未测试",
          "menu.page_about.picture": "已在游戏代码中核实效果。",
-@@ -213,9 +221,16 @@
+@@ -213,9 +227,16 @@
          "menu.when.start": "下次启动",
          "overlay.compiling_pipelines": "正在编译管线",
          "overlay.loading_pipelines": "正在加载管线缓存",
@@ -37195,7 +38000,7 @@ index ddc89263..c49a0d64 100644
          "perf.compiling_detail": "当前 {0}，队列 {1}",
          "perf.heaps_free": "堆空闲空间",
          "perf.longest": "最长帧",
-@@ -358,6 +373,7 @@
+@@ -358,6 +379,7 @@
          "setting.ssro_sample_count.label": "屏幕空间采样",
          "setting.start_reason.no_update_hook": "未挂钩设置管理器的更新条件",
          "setting.start_reason.no_upscaler_or_reset": "DLSS 和 FSR 均不可用，或未挂钩游戏帧重置",
@@ -37204,7 +38009,7 @@ index ddc89263..c49a0d64 100644
          "setting.subsurface_scatter_quality.about": "次表面散射品质（皮肤等材质）。",
          "setting.subsurface_scatter_quality.label": "次表面散射",
 diff --git a/locales/zh-TW.json b/locales/zh-TW.json
-index 1f37aba9..ca3c4b6a 100644
+index 1f37aba9..842117fe 100644
 --- a/locales/zh-TW.json
 +++ b/locales/zh-TW.json
 @@ -15,6 +15,7 @@
@@ -37215,7 +38020,7 @@ index 1f37aba9..ca3c4b6a 100644
          "look.color.brown": "棕色",
          "look.color.forest": "森林綠",
          "look.color.graphite": "石墨灰",
-@@ -34,13 +35,13 @@
+@@ -34,17 +35,18 @@
          "look.corner.bottom_right": "右下",
          "look.corner.top_left": "左上",
          "look.corner.top_right": "右上",
@@ -37232,7 +38037,24 @@ index 1f37aba9..ca3c4b6a 100644
          "look.foot.back": "返回",
          "look.foot.new": "新選單",
          "look.foot.reset_all": "全部重設",
-@@ -84,6 +85,7 @@
+         "look.foot.reset_default": "恢復預設值",
++        "look.foot.restart": "重新啟動並套用",
+         "look.foot.select": "選擇",
+         "look.foot.switch_tab": "切換分頁",
+         "look.heap.about": "驅動程式用於已編譯著色器的記憶體。預設 512 MiB 時遊戲可能因裝置遺失而停止；1024 或 2048 MiB 可避免。",
+@@ -72,6 +74,11 @@
+         "look.res.output": "輸出：{0}。每個值顯示對應的渲染解析度。",
+         "look.res.unused_upscaler": "無效：DLSS 或 FSR 已開啟，渲染解析度由其模式決定。",
+         "look.reset.no": "否",
++        "look.suggest.title": "為此電腦建議的設定",
++        "look.suggest.text": "在你的遊戲中測得：顯示卡跟得上的最清晰畫面、開啟畫格生成，以及電腦能穩住的畫格上限。將變更：",
++        "look.suggest.yes": "套用",
++        "look.suggest.no": "暫不",
++        "look.suggest.toast": "按 F10 查看為此電腦建議的設定",
+         "look.reset.text": "此分頁中的設定將恢復為預設值。",
+         "look.reset.title": "將設定恢復為預設值？",
+         "look.reset.yes": "是",
+@@ -84,6 +91,7 @@
          "look.section.camera": "鏡頭",
          "look.section.compat": "相容性模組",
          "look.section.detail": "細節",
@@ -37240,7 +38062,7 @@ index 1f37aba9..ca3c4b6a 100644
          "look.section.generation": "影格生成",
          "look.section.image": "畫面",
          "look.section.indicators": "螢幕指示",
-@@ -97,6 +99,7 @@
+@@ -97,6 +105,7 @@
          "look.section.pad": "手把",
          "look.section.panel_small": "小面板",
          "look.section.panels": "效能面板",
@@ -37248,7 +38070,7 @@ index 1f37aba9..ca3c4b6a 100644
          "look.section.untested": "未測試：由遊戲讀取，在此的效果未知",
          "look.section.upscaler": "超解析度方式",
          "look.section.vehicle": "車輛",
-@@ -119,10 +122,10 @@
+@@ -119,10 +128,10 @@
          "look.start.display_mode.label": "視窗模式",
          "look.start.ds_triggers.about": "將遊戲的扳機效果與扳機震動傳送到 DualSense。",
          "look.start.ds_triggers.label": "DualSense 自適應扳機",
@@ -37262,7 +38084,7 @@ index 1f37aba9..ca3c4b6a 100644
          "look.start.graphics_preset.about": "套用可復原的圖形效能預設：超高效能縮放，並將材質細節降低兩級。不會變更解析度、影格生成、記憶體預算或其他設定。按 A 套用預設或還原先前的數值。",
          "look.start.graphics_preset.label": "效能預設",
          "look.start.invert_y.about": "向前移動滑鼠會向下看。",
-@@ -155,9 +158,11 @@
+@@ -155,9 +164,11 @@
          "look.start.vehicle_auto_center.label": "駕駛時鏡頭自動回正",
          "look.start.wheel_invert.about": "滾輪反向捲動。",
          "look.start.wheel_invert.label": "反轉滑鼠滾輪",
@@ -37274,7 +38096,7 @@ index 1f37aba9..ca3c4b6a 100644
          "look.tab.hud": "HUD 與統計",
          "look.tab.memory": "記憶體",
          "look.tab.quality": "品質",
-@@ -165,15 +170,17 @@
+@@ -165,15 +176,17 @@
          "look.tab.textures": "材質",
          "look.tab.upscaling": "超解析度",
          "look.tab.water": "水與體積效果",
@@ -37293,7 +38115,7 @@ index 1f37aba9..ca3c4b6a 100644
          "menu.choice.auto": "自動",
          "menu.choice.balanced": "平衡",
          "menu.choice.boost": "增強",
-@@ -185,18 +192,19 @@
+@@ -185,18 +198,19 @@
          "menu.choice.off": "關",
          "menu.choice.on": "開",
          "menu.choice.performance": "效能",
@@ -37315,7 +38137,7 @@ index 1f37aba9..ca3c4b6a 100644
          "menu.page.picture": "畫面",
          "menu.page.untested": "未測試",
          "menu.page_about.picture": "已在遊戲程式碼中核實效果。",
-@@ -212,9 +220,16 @@
+@@ -212,9 +226,16 @@
          "menu.when.start": "下次啟動",
          "overlay.compiling_pipelines": "正在編譯管線",
          "overlay.loading_pipelines": "正在載入管線快取",
@@ -37332,7 +38154,7 @@ index 1f37aba9..ca3c4b6a 100644
          "perf.compiling_detail": "目前 {0}，佇列 {1}",
          "perf.heaps_free": "堆積可用空間",
          "perf.longest": "最長幀",
-@@ -357,6 +372,7 @@
+@@ -357,6 +378,7 @@
          "setting.ssro_sample_count.label": "螢幕空間取樣",
          "setting.start_reason.no_update_hook": "未掛鉤設定管理員的更新條件",
          "setting.start_reason.no_upscaler_or_reset": "DLSS 和 FSR 皆不可用，或未掛鉤遊戲幀重置",

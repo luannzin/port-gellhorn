@@ -3814,3 +3814,117 @@ upscaler rows were bright and marked for the next start, but the upscaler read "
 stand-in values ("AMD FSR"), never the file's. It now names products by their own names (AMD FSR, NVIDIA DLSS,
 DittoSR), and the second run shows "AMD FSR". The buttons at the menu's foot stayed a pad's: the test's start press
 comes from a pad, and the menu shows the last device's; a key press switches it to keys (read in the code, not seen).
+
+### Doubled pictures with frame generation (prediction)
+
+The owner sees doubled edges with frame generation while playing, strongest at the bottom and the screen's edges,
+not in cutscenes, as in every port with it. Two causes fit before any test: inputs that do not match the picture
+(motion vectors of another size or scale than the frame, or another frame's), or the presents: every picture goes to
+the screen at interval 0 with tearing allowed, so on a screen whose refresh is not variable a generated picture and
+the title's tear into each other, a band of the screen showing a picture half a frame apart. This boot reads the
+inputs as the generation gets them (the first frame's line at debug), on the player's path in City1.
+Prediction: render 960x544, motion vectors 960x544 with a scale of about 960 and 544 (pixels from the texture's
+units), the picture 1920x1080, no plane over it. If the vectors' size or scale disagree with the render size, they are
+the cause; if they agree, the presents are.
+
+First boot (larp-20261209-233830): the line came out at no level a release build shows; it is now info, and AMD's
+own pages settle the rest. FSR frame generation 3.1.6 "has been designed for an input framerate of at least 60
+FPS"; below it "generated frames may result in visual artifacts severe enough to negatively impact the user
+experience" (FSR SDK, frame interpolation swap chain). Its 4.0 for 30 needs a Radeon RX 9000. And without v-sync
+"noticeable tearing artifacts", "even with VRR enabled". larp presents every picture at once with tearing allowed;
+with frame generation on, its presents now wait for a refresh (`host::present_args`).
+Prediction for the second boot (`GELLHORN_PACING=1`, the player's path, City1): the inputs line shows the sizes
+above; about 60 pictures shown a second as before (none lost to the wait), the steps between them whole refreshes
+of the test screen; no ERRORs.
+
+Result (larp-20261209-234639, 0 ERRORs): inputs as predicted, so they are not the cause: render and motion vectors
+960x544 (the title's vectors are in pixels, scale 1), depth inverted with the planes swapped (10000, 0.15), field of
+view 37.8 degrees, the picture 1920x1080 with one plane over it, the interface, which frame generation never moves
+(it is copied apart and laid over each picture). With the wait: 60.0 pictures shown a second, none lost, each 2 or
+3 refreshes of the 155 Hz test screen (13.0 ms into a generated picture, 19.3 into the title's), as AMD describes
+for v-sync below half the refresh. On this screen the window is composed by Windows, so its pictures never tore:
+0.10.0's boots there show the same whole refreshes. Tearing comes where the picture goes to the screen directly,
+the whole screen (Alt+Enter, the launcher's Full screen).
+Prediction for a boot at the whole screen (`LARP_DISPLAY_MODE=borderless`): the same 60 a second, none lost, no ERRORs.
+
+Result (larp-20261209-235134, 0 ERRORs): 60.0 shown a second at the whole screen, 0 to 0.4 never shown.
+
+The owner's two pictures while driving (FG on, 25 and 26 a second) show what the doubling is: a band along the
+bottom, about 70 of 1080 rows, the road repeated under a straight line across the whole width, and a sign half seen
+at the left edge. Driving ahead, the road near the camera moves down and out of the picture: at the generated
+picture's time, the bottom rows hold road the title's newer picture no longer has (it went past the edge), only the
+older one. FSR's generation finds no motion there and fills the gap from its neighbours. The band is as tall as half
+a frame's motion at the bottom, so it grows as the frame rate falls. The PS5 port's generator, ported into larp as
+MVFG, names the same thing ("a line and a box along the bottom and right") and takes such texels from the picture
+that has them. A pass of that shader now does it after FSR's generation (`mvfg::border`): where the texel at the
+generated time has left the newer picture, the older one's moved half a step; where it was not in the older one yet,
+the newer one's. Elsewhere FSR's picture stays.
+Prediction for a boot on the player's path in City1 (standing, little moves): the pass compiles and runs (its line
+once), 60 shown a second as before, no ERRORs; nothing to see standing still. The band itself is for the owner's
+driving.
+
+The owner drove the build instead (gellhorn-20261210-001008, the launcher's own settings: High, FSR at 1472x832 for
+1920x1080, 2x): the pass compiled and ran ("edges mended ... first time"), 0 ERRORs, 35 to 48 shown a second; the band
+still showed (a picture at 19 a second). Card memory in the same run: up to 7,692 MB of a budget of 7,238 MB, and
+1,478 MB of the PC's memory in the card's use: High's full texture detail does not fit 8 GB.
+A second build painted the generated pictures with the title's motion (LARP_FG_LOOK=1: red across, green up or down,
+blue where mended). The owner's three pictures while driving: the motion is there up to every edge (no empty rows),
+and the part mended is a band about 60 rows high along the bottom and 30 to 50 columns at each side, where the band
+showed. So the place was right and the content wrong: it was moved by the motion of the texel at p in the newer
+picture, while the texel there at the generated time is one that has since gone past the edge, nearer the camera and
+faster (the road's speed on screen grows with the square of its height under the horizon: a quarter more 30 rows
+further down). And the part ended in a line 4 pixels wide.
+Now the texel's place in the newer picture is found along that picture's own motion (four steps), carried on past the
+edge along its slope there; and the mended part fades in from 8 pixels inside the edge to 8 past it.
+Prediction for the owner's drive: no straight line along the bottom, no repeated road or sign at the edges; 35 to 48
+shown a second as before; 0 ERRORs.
+
+### Settings suggested from the world's own measure (prediction)
+
+The owner's word of 2026-12-10: F10 suggests settings, from High with FSR at its sharpest ("ultra quality") and
+frame generation 2x, as the owner plays on an RX 7600. Suggested from what the world measures, not from a table: the
+host's frame lines with a thousand draws or more (the world; loading screens draw fewer) give the title's frames a
+second on average and the most of the card's own memory in use against its budget. Changes: FSR where no upscaler
+runs, FSR at ultra quality, frame generation 2x where it is off, textures a level further down while the card's
+memory went past its budget (the owner's High run: 7,692 of 7,238 MB), and the cap at 30, 40 or 60 by the rate the
+PC holds (55 and 38 a second the steps). The toast says once a run, after the pipelines' toast, to press F10; the
+first F10 asks; the answer is kept in the menu file. F10's restart (R, R3 on a pad) under the launcher: the game
+leaves with code 82 and the launcher starts it again.
+
+**Gate for 0.10.2** (FSR generation's edges, its presents on the vertical blank, F10's restart and suggestions).
+Prediction: frame rates as 0.10.1 within the spread (profile City1 about 30.5 fps), no error lines; the boots open no
+menu, so the prompt and the restart are for the owner's hands and the menu pictures.
+
+Result (gate, 0 errors in each): profile City1 32.3 fps (0.10.1: 31.8), own detail 28.1 (29.2), house 32.5 (32.4),
+cell 35.1 (32.4); world in 116 s for the first boot (the others 64 to 83 s). Within the spread between boots but for
+the cell, which has moved between 31 and 37.6 before.
+
+### The title's list calls only written down (prediction)
+
+The owner's word of 2026-12-10: no more small cuts in someone else's translation; the game should run as a native PC
+version would. Our own map says where that is: of the processor's path, larp's translation of each list call is
+48.9 % (about 17 ms of 34.6, `State::bind` and `execute_indirect`'s preparation), the title's own code 22.1 %, the
+driver 13.5 % (gpc-20261209-014544). A native renderer records a call in a few instructions; on the console a call
+writes a few words into the list's memory and the card reads them when the list runs. A survey of the other ports
+(C:\vt-pr\notes, private) found the same done for larp: PR #2837 on our exact base and its continuation #3863
+(JonasGMorsch), where the title's list calls only write their arguments into a stream of words and eight threads of
+ours translate the streams in order, beginning while the title still records; a submission waits only for its own
+lists. Its measure on the nearest processor to ours (a Xeon E5-2696 v3, Haswell, 18 cores, with an RX 6800, 720p):
+15.5 to 36.6 frames a second, the 99th percentile 92 to 42 ms. Taken into our engine from those commits (source read,
+nothing of theirs run; their lighter heap feed left out, ours has queues per thread), with #3863's fixes: a lock per
+persistent global table while the title rewrites it, upload blocks never null, the streams' pool at 8 MiB. On by
+`LARP_DEFER_LISTS=1`; `auto` tries both ways while the game runs.
+Prediction for one boot of the profile in City1, 180 s (against this gate's profile boot, the same evening): the title's
+recording threads fall from about 30 ms of running a frame to under 15; the frame from about 32.8 ms (30.5 fps) to 24
+to 28 ms (36 to 41 fps), where the card's own work (about 24 ms) takes over as the limit; no error lines. If the frame
+moves less than 2 ms, the translating threads are the new limit (eight threads against the title's eight), and their
+count or placement on the processor is the next cut.
+
+Two of the survey's memory items for 8 GB cards come in the same build. AMD's driver gives each committed buffer at
+least 256 KiB, so the 64 KiB host copies of title memory took four times their size (about 1 GB on an 8 GB card);
+larp's ea37180b (#3169) places copies of up to 192 KiB four to a 256 KiB heap on AMD cards under 10 GB (measured
+there: an RX 6600 XT 8 GB, 407 MB less card memory, the 99th percentile 67 to 53 ms). And the alias pool's heap, the
+title's render targets and depth buffers, gets their residency priority (#4650: an 8 GB card while driving fell to
+7.7 frames a second without it, 18 to 20 with it). So the boot runs two arms, `LARP_DEFER_LISTS=0` and `1`.
+Prediction for arm 0 against the gate's profile boot: card memory in use 300 to 900 MB lower, the frame the same or
+up to 1 ms shorter (the profile was near its budget); arm 1 as above.

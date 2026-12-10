@@ -16,6 +16,9 @@ use crate::work::clean;
 
 /// Logs of the game that are kept.
 const KEEP_LOGS: usize = 10;
+/// The exit code with which the game asks to be started again (F10's "start again"; larp's own way would end with
+/// the group the game runs in, [`win::Group`]).
+const RESTART: u32 = 82;
 
 fn larp(dirs: &Dirs, own: &File, pc: &Pc) -> Command {
     let exe = dirs.exe();
@@ -30,6 +33,7 @@ fn larp(dirs: &Dirs, own: &File, pc: &Pc) -> Command {
     out.env("LARP_DATA_DIR", dirs.larp().join("data"));
     // A log without the colours of a terminal.
     out.env("NO_COLOR", "1");
+    out.env("GELLHORN_RESTART_EXIT", RESTART.to_string());
     out
 }
 
@@ -80,22 +84,28 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     // A backup that cannot be made is no reason not to play; the page says it.
     let before = saves::back_up(dirs, Kind::Automatic, "").err();
     fs::create_dir_all(dirs.logs()).map_err(|e| e.to_string())?;
-    for old in logs(dirs).into_iter().skip(KEEP_LOGS - 1) {
-        let _ = fs::remove_file(old);
-    }
-    // larp writes no log file of its own: what it prints is the log.
-    let log = dirs.logs().join(format!("gellhorn-{}.log", win::stamp()));
-    let output = fs::File::create(&log).map_err(|e| e.to_string())?;
-    let errors = output.try_clone().map_err(|e| e.to_string())?;
-    let menu = fs::read_to_string(dirs.menu_file()).unwrap_or_default();
-    let mut cmd = larp(dirs, &own, &pc);
-    cmd.arg("run").arg(&game).arg("--execute").args(settings::arguments(&own.text, &menu, profile));
-    cmd.stdin(Stdio::null()).stdout(output).stderr(errors);
-    let mut child = cmd.creation_flags(CREATE_NO_WINDOW).spawn().map_err(|e| e.to_string())?;
-    // Ended together with this process, so that no game stays behind that nobody waits for.
-    let group = win::Group::new();
-    group.add(&child);
-    let code = child.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1) as u32;
+    // F10's "start again" ends the game with RESTART; it starts again here, with what F10 chose since.
+    let (code, log) = loop {
+        for old in logs(dirs).into_iter().skip(KEEP_LOGS - 1) {
+            let _ = fs::remove_file(old);
+        }
+        // larp writes no log file of its own: what it prints is the log.
+        let log = dirs.logs().join(format!("gellhorn-{}.log", win::stamp()));
+        let output = fs::File::create(&log).map_err(|e| e.to_string())?;
+        let errors = output.try_clone().map_err(|e| e.to_string())?;
+        let menu = fs::read_to_string(dirs.menu_file()).unwrap_or_default();
+        let mut cmd = larp(dirs, &own, &pc);
+        cmd.arg("run").arg(&game).arg("--execute").args(settings::arguments(&own.text, &menu, profile));
+        cmd.stdin(Stdio::null()).stdout(output).stderr(errors);
+        let mut child = cmd.creation_flags(CREATE_NO_WINDOW).spawn().map_err(|e| e.to_string())?;
+        // Ended together with this process, so that no game stays behind that nobody waits for.
+        let group = win::Group::new();
+        group.add(&child);
+        let code = child.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1) as u32;
+        if code != RESTART {
+            break (code, log);
+        }
+    };
     let after = saves::back_up(dirs, Kind::Automatic, "").err();
     let failed = before.or(after).unwrap_or_default();
     let change = change_after(code, &pc, &log, &own.text);
