@@ -3928,3 +3928,55 @@ title's render targets and depth buffers, gets their residency priority (#4650: 
 7.7 frames a second without it, 18 to 20 with it). So the boot runs two arms, `LARP_DEFER_LISTS=0` and `1`.
 Prediction for arm 0 against the gate's profile boot: card memory in use 300 to 900 MB lower, the frame the same or
 up to 1 ms shorter (the profile was near its budget); arm 1 as above.
+
+Result, arm 0 (larp-20261210-092716, 0 errors): card memory in use 6,308 MB against the gate's 6,702 (−394 MB, the
+packed copies' line in the log); the middle frame 32.0 ms (31.3 fps), but the release's signing step compiled the
+launcher's tests during this boot (my mistake: it ran outside the lock), and its second half fell to 9 to 12 frames
+a second, so its frame is not a measure; it is run again. Arm 1 (larp-20261210-093205) never reached the world: about
+50 s in, right after ray tracing's start lines, the title stopped at 11 draws a frame (the presenter alone) for 17
+minutes, the process holding 8,184 MB against arm 0's 5,598 at that point. Killed by hand.
+
+Next boot, a diagnosis: `LARP_DEFER_LISTS=1` with every thread's stack printed at 90 s (`LARP_STACKS`), the run
+ended at 120 s. Prediction: the title's submitting thread waits at a submission for lists no thread of ours can
+finish, because a translating thread waits on something one of our own hooks holds (the fed heap's per-thread
+queues, the phase-order hook on the title's lock, or frame generation's `submitted_as`), or the reverse.
+
+Result (larp-20261210-095411): this time the world came, after 67 s, 0 errors, and the stacks did not print before
+the run's end. In the world: 31.3 to 32.2 frames a second, middle 31.2 ms (32.1 fps), the same as without the
+deferral (arm 0's clean first half, 31.0 to 32.2; the gate's 32.3). Card memory 6,316 MB (the packed copies). So on
+this PC, at 1920x1080 with AMD FSR at quality, the recording threads are not the frame's limit any more: larp counts
+the card busy 91% of the time. The deferral is dropped (no gain here, and one boot of two hung before the world);
+its port is kept outside the tree for a weaker processor later. The packed copies and the pool's residency stay.
+
+### The title's async compute back, its five threads freed by the deferral (prediction)
+
+Read again from 2026-12-09's card times at the profile: with larp's eight recording threads (async compute off,
+larp-20261209-114219) the graphics queue ran 32.0 ms a frame, about 4.4 of it between lists, so about 27.6 ms of work;
+with the title's own five threads and its async compute (larp-20261209-114939) the graphics queue ran 27.4 ms with 7.8
+between lists, about 19.6 ms of work, and the compute queue 3.7 ms beside it. The compute moved off the graphics queue
+was 3.7 ms, yet the graphics queue's work fell by about 8: run in line, the compute also cost the graphics work around
+it (each turn between drawing and compute drains the card). The card's whole work went from about 27.6 to 23.3 ms; the
+frame did not follow only because five threads recording and translating could not keep up (35.6 ms).
+
+The deferral takes the translation off the recording threads, which then only write down words. So the two together:
+`LARP_SUBRENDER_WORKERS=5` (the title's five threads, its async compute on) with `LARP_DEFER_LISTS=1`, the profile,
+City1, no timestamps. Prediction: the frame 25 to 28 ms (36 to 40 frames a second) against the gate's 31 ms, the card
+then the limit at its new 23 to 25 ms of work plus gaps; if the frame stays at or over 31 ms, the five threads still
+hold it even writing words, or the deferral's translating threads do. A hang before the world, as in the arm above,
+ends the boot at 300 s and is looked for in that log.
+
+Gate for 0.10.3 (packed copies, the alias pool at its targets' residency; nothing else changed in the engine).
+Prediction: City1 profile 32 to 33 fps, card memory in use 300 to 500 MB under the 0.10.2 gate's 6,702 MB, own
+detail, house and cell as in 0.10.2 within a frame a second; no error lines.
+
+Result (0 errors in each; card memory in use at the run's end against the 0.10.2 gate's same boot):
+
+| Boot | 0.10.2 | 0.10.3 |
+|---|---|---|
+| City1, profile | 32.3 fps, 6,702 MB, 10 frames over 50 ms | 32.1 fps, **6,125 MB**, 17 |
+| City1, the game's own detail | 28.1 fps, 6,785 MB, **168** over 50 ms | **28.9** fps, **6,383 MB**, **18** |
+| House1 | 32.5 fps, 6,626 MB, 70 over 50 ms | 32.6 fps, **6,266 MB**, 42 |
+| Cell1 | 35.1 fps, 6,670 MB, 114 over 50 ms, 13 over 100 | **37.3** fps, **6,335 MB**, 45, **0** over 100 |
+
+290 to 580 MB less of the card in use; where the card was nearest its budget (the own detail, 93 %), nine in ten of
+the frames over 50 ms are gone. Released as 0.10.3.

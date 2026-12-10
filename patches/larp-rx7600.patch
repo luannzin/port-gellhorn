@@ -11655,7 +11655,7 @@ index 1b6f636d..286fec13 100644
              tracing::debug!(format = f.Format.0, ?resource, "capture: a target not dumped, for its format");
          }
 diff --git a/crates/larp-gpu/src/cardmem.rs b/crates/larp-gpu/src/cardmem.rs
-index 073a3f81..910e148b 100644
+index 073a3f81..121ed59b 100644
 --- a/crates/larp-gpu/src/cardmem.rs
 +++ b/crates/larp-gpu/src/cardmem.rs
 @@ -182,7 +182,7 @@ pub(crate) fn figures() -> Option<Figures> {
@@ -11683,6 +11683,65 @@ index 073a3f81..910e148b 100644
  
  /// The levels below the title's choice; read at every band the title
  /// chooses.
+@@ -269,6 +272,36 @@ pub(crate) fn share_pool() -> bool {
+     })
+ }
+ 
++/// Whether the small host copies are packed into heaps they share
++/// (`crate::copyheaps`): on an AMD card whose budget is under
++/// [`SHARE_UNDER`] ([`packs_on`]), where a committed buffer of 64 KiB takes
++/// 256 KiB. Packing saves memory and nothing else, so other cards make each
++/// copy committed. `LARP_PACK_COPIES=1` or `0` says it for the run, whatever
++/// the card.
++pub(crate) fn pack_copies() -> bool {
++    static ASKED: std::sync::LazyLock<Option<bool>> =
++        std::sync::LazyLock::new(|| match std::env::var("LARP_PACK_COPIES").as_deref() {
++            Ok("1") => Some(true),
++            Ok("0") => Some(false),
++            _ => None,
++        });
++    // By the first figures there are, and then for the run, as
++    // [`share_pool`].
++    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    ASKED.unwrap_or_else(|| match BY_CARD.get() {
++        Some(&pack) => pack,
++        None => figures().is_some_and(|f| {
++            *BY_CARD.get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
++        }),
++    })
++}
++
++/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
++/// [`SHARE_UNDER`].
++fn packs_on(amd: bool, budget: u64) -> bool {
++    amd && budget < SHARE_UNDER
++}
++
+ /// The budget under which the alias pool's host copies share memory
+ /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
+ /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
+@@ -352,3 +385,21 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
+         mb(c[PLACED_SMALL_SAVED]),
+     )
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::packs_on;
++
++    #[test]
++    fn copies_are_packed_only_on_an_amd_card_short_of_memory() {
++        let gb = |n: u64| n << 30;
++        // An 8 GB AMD card (a budget of about 6.5 to 7.4 GB): packed.
++        assert!(packs_on(true, gb(6) + (512 << 20)));
++        assert!(packs_on(true, gb(10) - 1));
++        // A larger AMD card, and any other vendor's: as before.
++        assert!(!packs_on(true, gb(10)));
++        assert!(!packs_on(true, gb(15)));
++        assert!(!packs_on(false, gb(6)));
++        assert!(!packs_on(false, gb(23)));
++    }
++}
 diff --git a/crates/larp-gpu/src/copyback/readbacks.rs b/crates/larp-gpu/src/copyback/readbacks.rs
 index 0ca109f7..4b276b23 100644
 --- a/crates/larp-gpu/src/copyback/readbacks.rs
@@ -12064,6 +12123,209 @@ index 0c5b405c..7c9140ab 100644
 +        not_judged_count.load(Relaxed)
 +    );
 +    assert!(equal_count.load(Relaxed) > 0);
++}
+diff --git a/crates/larp-gpu/src/copyheaps.rs b/crates/larp-gpu/src/copyheaps.rs
+new file mode 100644
+index 00000000..fc69a47a
+--- /dev/null
++++ b/crates/larp-gpu/src/copyheaps.rs
+@@ -0,0 +1,197 @@
++//! The small host copies of `crate::shadow` packed into heaps they share.
++//!
++//! A copy of memory the GPU owns and a buffer object's copy (`Shadow`'s
++//! `owned_copy` and `uploaded_copy`) are buffers of their bytes on 64 KiB,
++//! most of them 64 KiB. Made committed, each takes an allocation of its own
++//! on an AMD card of at least [`SLAB`] bytes: a Radeon Memory Visualizer
++//! trace of a 6-minute drive (RX 6600 XT, 8 GB, driver 26.11.2) had 5,770
++//! such copies alive in 256 KiB allocations each, 1.4 GB of the card's
++//! memory for 361 MB of copies. Their pool counts them at 64 KiB
++//! (`crate::hostmem`), so the rest was memory nothing named.
++//!
++//! Here a copy of up to [`MOST`] bytes is placed in a heap of [`SLAB`]
++//! bytes of the card's memory, buffers only, from the heap's first byte up:
++//! four copies of 64 KiB to a heap. A place is used once. The heap is new
++//! and made zeroed, so a copy placed in it is zeroed as a committed one is,
++//! with no clear. A heap a copy no longer fits into is let go here; each
++//! copy placed in it holds it (private data), so it goes with the last of
++//! them, and the pool counts it whole until then.
++//!
++//! Copies come and go by the thousand a minute, and a heap stays as long as
++//! any of its copies: replaying the trace's copies, heaps of 256 KiB held
++//! 421 MB at its end, of 1 MiB 530, of 16 MiB 1,264 (1,488 committed).
++//!
++//! Packing saves memory and nothing else, so it is for a card short of it
++//! (`crate::cardmem::pack_copies`); elsewhere every copy is made committed
++//! as before. A copy that cannot be placed is made committed too.
++//!
++//! Lock order: [`FILLING`] is taken with no lock of `crate::shadow`'s held,
++//! and under it only the host device is called, to make a heap.
++
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++
++use windows::Win32::Graphics::Direct3D12::{ID3D12Heap, ID3D12Resource};
++
++use crate::hostmem::Pool;
++
++/// A heap's bytes: what an AMD driver gives a committed buffer of 64 KiB.
++pub(crate) const SLAB: u64 = 256 << 10;
++/// The largest copy packed. One of a whole heap's bytes saves nothing.
++pub(crate) const MOST: u64 = SLAB - STEP;
++/// The step a buffer is placed on in a heap
++/// (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
++const STEP: u64 = 64 << 10;
++
++/// Where the next copy goes in the heap being filled.
++#[derive(Debug, Default)]
++struct Cutter {
++    used: u64,
++}
++
++impl Cutter {
++    /// The offset of a copy of `size` bytes in the heap, from where the
++    /// last copy ended; `None` where it does not fit (a new heap is due).
++    fn cut(&mut self, size: u64) -> Option<u64> {
++        let size = size.max(1).next_multiple_of(STEP);
++        let at = self.used;
++        if size > MOST || at + size > SLAB {
++            return None;
++        }
++        self.used = at + size;
++        Some(at)
++    }
++}
++
++/// Whether a copy of `size` bytes is one to pack.
++fn packed(size: u64) -> bool {
++    size.max(1).next_multiple_of(STEP) <= MOST
++}
++
++/// The heap being filled.
++struct Filling {
++    heap: ID3D12Heap,
++    cutter: Cutter,
++}
++
++static FILLING: Mutex<Option<Filling>> = Mutex::new(None);
++
++/// Copies placed in heaps here, heaps made, and copies made committed for a
++/// place refused.
++static PLACED: AtomicU64 = AtomicU64::new(0);
++static HEAPS: AtomicU64 = AtomicU64::new(0);
++static REFUSED: AtomicU64 = AtomicU64::new(0);
++
++/// A place for a copy of `size` bytes: a heap and the offset in it. A new
++/// heap where the one being filled has no room.
++fn place(size: u64) -> Option<(ID3D12Heap, u64)> {
++    let mut filling = FILLING.lock().unwrap_or_else(|e| e.into_inner());
++    if let Some(f) = filling.as_mut()
++        && let Some(offset) = f.cutter.cut(size)
++    {
++        return Some((f.heap.clone(), offset));
++    }
++    let heap = crate::host::host()?.buffer_heap(Pool::Copies, SLAB)?;
++    crate::host::name(&heap, || "small host copies, a heap of them".to_owned());
++    if HEAPS.fetch_add(1, Relaxed) == 0 {
++        tracing::info!(
++            slab = SLAB,
++            most = MOST,
++            "host copies: copies of up to {} KiB packed into heaps of {} KiB of the card's memory they share \
++             (an AMD card with a budget under 10 GB, or LARP_PACK_COPIES=1)",
++            MOST >> 10,
++            SLAB >> 10
++        );
++    }
++    let mut cutter = Cutter::default();
++    let offset = cutter.cut(size)?;
++    *filling = Some(Filling { heap: heap.clone(), cutter });
++    Some((heap, offset))
++}
++
++/// The buffer of a copy of `size` bytes, placed by `make` in a heap shared
++/// with other copies at the offset given, where copies are packed
++/// (`crate::cardmem::pack_copies`) and it is small enough. `None` where it
++/// is not packed: the caller makes it committed.
++pub(crate) fn buffer(size: u64, make: impl FnOnce(&ID3D12Heap, u64) -> Option<ID3D12Resource>) -> Option<ID3D12Resource> {
++    if !packed(size) || !crate::cardmem::pack_copies() {
++        return None;
++    }
++    let placed = place(size).and_then(|(heap, offset)| make(&heap, offset).filter(|buffer| hold(buffer, &heap)));
++    match placed {
++        Some(_) => PLACED.fetch_add(1, Relaxed),
++        None => REFUSED.fetch_add(1, Relaxed),
++    };
++    placed
++}
++
++/// Copies placed, heaps made and places refused, since the start (for the
++/// copies' lines).
++#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++pub(crate) fn counts() -> [u64; 3] {
++    [PLACED.load(Relaxed), HEAPS.load(Relaxed), REFUSED.load(Relaxed)]
++}
++
++/// `buffer`, placed in `heap`, holds it until the host destroys it.
++/// `false` where it cannot be made to (said once): the caller lets the
++/// buffer go and makes the copy committed.
++fn hold(buffer: &ID3D12Resource, heap: &ID3D12Heap) -> bool {
++    // {3C7B1E52-9A40-4F0D-8B6E-2D5A91C0F7A3}
++    const KEY: windows::core::GUID = windows::core::GUID::from_u128(0x3c7b1e52_9a40_4f0d_8b6e_2d5a91c0f7a3);
++    // SAFETY: a plain call on a live object; the host takes a reference of
++    // its own to the heap and releases it when it destroys the buffer.
++    match unsafe { buffer.SetPrivateDataInterface(&KEY, heap) } {
++        Ok(()) => true,
++        Err(e) => {
++            static SAID: std::sync::Once = std::sync::Once::new();
++            SAID.call_once(|| {
++                tracing::warn!(error = %e, "host copies: a copy placed in a shared heap could not be made to hold it: made committed (said once)")
++            });
++            false
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Cutter, MOST, SLAB, packed};
++
++    const K64: u64 = 64 << 10;
++
++    #[test]
++    fn four_copies_of_64_kib_fill_a_heap_and_a_fifth_needs_another() {
++        let mut c = Cutter::default();
++        assert_eq!(c.cut(K64), Some(0));
++        assert_eq!(c.cut(K64), Some(K64));
++        assert_eq!(c.cut(K64), Some(2 * K64));
++        assert_eq!(c.cut(K64), Some(3 * K64));
++        assert_eq!(c.cut(K64), None);
++    }
++
++    #[test]
++    fn copies_are_placed_on_64_kib_and_never_past_the_heap() {
++        let mut c = Cutter::default();
++        // A copy's size is on 64 KiB; anything less takes a whole step.
++        assert_eq!(c.cut(1), Some(0));
++        assert_eq!(c.cut(K64 + 1), Some(K64));
++        assert_eq!(c.cut(K64), Some(3 * K64));
++        assert_eq!(c.cut(1), None);
++
++        let mut c = Cutter::default();
++        assert_eq!(c.cut(3 * K64), Some(0));
++        assert_eq!(c.cut(2 * K64), None, "no room left: a new heap");
++        assert_eq!(c.cut(K64), Some(3 * K64), "what fits still goes in");
++        assert_eq!(c.cut(K64), None);
++    }
++
++    #[test]
++    fn only_copies_smaller_than_a_heap_are_packed() {
++        assert!(packed(0));
++        assert!(packed(K64));
++        assert!(packed(MOST));
++        assert!(!packed(MOST + 1));
++        assert!(!packed(SLAB));
++        assert!(!packed(16 << 20));
++        assert_eq!(Cutter::default().cut(SLAB), None);
++    }
 +}
 diff --git a/crates/larp-gpu/src/copystat.rs b/crates/larp-gpu/src/copystat.rs
 index 3fd5a5c3..daf6875c 100644
@@ -19157,7 +19419,7 @@ index b29efb8b..a5a14442 100644
      let mut free = BTreeMap::new();
      if HEAP > len {
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index bee38bd0..aa70e562 100644
+index bee38bd0..5e5b6f18 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -297,6 +297,34 @@ struct GenSpans {
@@ -21326,7 +21588,7 @@ index bee38bd0..aa70e562 100644
                          note_buffer("unordered access", buffer, size);
                      }
                  })
-@@ -15118,6 +16272,7 @@ impl Host {
+@@ -15118,11 +16272,47 @@ impl Host {
              }
          };
          crate::hostmem::heap(pool, &heap);
@@ -21334,6 +21596,46 @@ index bee38bd0..aa70e562 100644
          let buffer = self.uav_buffer_from(&heap, lead, size)?;
          note_buffer("unordered access, over a heap of its own", &buffer, size);
          Some((buffer, heap))
+     }
+ 
++    /// A heap of `bytes` in the card's memory for buffers only, made zeroed,
++    /// counted in `pool` (`crate::hostmem`) until the host destroys it: for
++    /// buffers placed in it by its maker ([`Host::uav_buffer_from`],
++    /// [`Host::owned_title_buffer`]).
++    #[track_caller]
++    pub(crate) fn buffer_heap(&self, pool: Pool, bytes: u64) -> Option<ID3D12Heap> {
++        crate::made::at("card heap", bytes);
++        MADE[4].fetch_add(1, Ordering::Relaxed);
++        MADE[5].fetch_add(bytes, Ordering::Relaxed);
++        let desc = D3D12_HEAP_DESC {
++            SizeInBytes: bytes.max(1),
++            Properties: D3D12_HEAP_PROPERTIES {
++                Type: D3D12_HEAP_TYPE_DEFAULT,
++                ..Default::default()
++            },
++            Alignment: 0,
++            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
++        };
++        let mut heap: Option<ID3D12Heap> = None;
++        // SAFETY: plain creation.
++        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
++        match made.as_ref().ok().and(heap) {
++            Some(heap) => {
++                crate::hostmem::heap(pool, &heap);
++                // As the shader-writable buffers placed in it would be, committed.
++                crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
++                Some(heap)
++            }
++            None => {
++                tracing::warn!(error = ?made.err(), bytes, "host buffers: no heap in the card's memory for buffers");
++                None
++            }
++        }
++    }
++
+     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes placed at byte
+     /// `from` (a multiple of 64 KiB) of `heap`, a heap of
+     /// [`Host::uav_buffer_in_heap`]'s: it takes no memory of its own and
 diff --git a/crates/larp-gpu/src/hostmem.rs b/crates/larp-gpu/src/hostmem.rs
 index f9c2b06c..5a0c841e 100644
 --- a/crates/larp-gpu/src/hostmem.rs
@@ -21639,18 +21941,19 @@ index f9c2b06c..5a0c841e 100644
 +    )
  }
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 3d61fe0a..b35ce04f 100644
+index 3d61fe0a..f0988732 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -31,6 +31,7 @@ mod sparse;
+@@ -31,6 +31,8 @@ mod sparse;
  pub mod cardmem;
  mod hostmem;
  mod poolheap;
 +mod ownedslab;
++mod copyheaps;
  pub mod heapfeed;
  /// What ends the host's render passes, counted.
  #[cfg(feature = "diagnostics")]
-@@ -91,6 +92,7 @@ mod loopreport;
+@@ -91,6 +93,7 @@ mod loopreport;
  pub mod object;
  pub mod overlay;
  mod output_mode;
@@ -21658,7 +21961,7 @@ index 3d61fe0a..b35ce04f 100644
  pub mod pipeline;
  mod primitive;
  pub mod query;
-@@ -98,6 +100,7 @@ pub mod queue;
+@@ -98,6 +101,7 @@ pub mod queue;
  mod queues;
  pub mod reflex;
  pub mod regions;
@@ -26818,6 +27121,21 @@ index fd0b51a9..d6cdab89 100644
          assert_eq!(hold_workers_for(32, Some(63)), 16);
          assert_eq!(hold_workers_for(64, Some(255)), 24);
          assert_eq!(hold_workers_for(1, None), 2);
+diff --git a/crates/larp-gpu/src/poolheap.rs b/crates/larp-gpu/src/poolheap.rs
+index 6c907ff1..443d2af9 100644
+--- a/crates/larp-gpu/src/poolheap.rs
++++ b/crates/larp-gpu/src/poolheap.rs
+@@ -405,6 +405,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement:
+             return Err(Why::NoHeap);
+         };
+         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
++        // port-gellhorn: the pool's members are the title's render targets and depth buffers, so its heap has their
++        // priority; at the system's default it is what Windows moves off an 8 GB card first while driving (larp
++        // #4650: an RTX 3070 Ti fell from 25.9 to 7.7 frames a second without it, to 18 to 20 with it).
++        crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
+         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
+         held += desc.SizeInBytes;
+         heaps.push(heap);
 diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
 index 5f65ad9b..3a083175 100644
 --- a/crates/larp-gpu/src/queue.rs
@@ -27079,6 +27397,24 @@ index d7332488..9d7e841d 100644
      if crate::slfg::reflex_ready() {
          unsafe extern "C" fn unused_mode(_: *mut c_void, _: *mut SleepMode) -> i32 {
              -1
+diff --git a/crates/larp-gpu/src/regions.rs b/crates/larp-gpu/src/regions.rs
+index ba0ea6d1..d3838174 100644
+--- a/crates/larp-gpu/src/regions.rs
++++ b/crates/larp-gpu/src/regions.rs
+@@ -1377,10 +1377,12 @@ pub(crate) fn log(frames: f64) {
+             .map(|(n, w)| format!("{} {w}", n.load(Relaxed)))
+             .collect();
+         let [taken, taken_bytes] = taken_now();
++        let [packed, packed_heaps, packed_refused] = crate::copyheaps::counts();
+         tracing::debug!(
+             "  memory the GPU owns: {} alias pool ranges ({}) and {taken} taken buffers of the write-combined heap \
+              ({:.1} MB); {copies} host copies alive in the card's memory ({:.1} MB), {windows} of them windows \
+-             outside buffers; since the start: {}",
++             outside buffers; small copies (theirs and buffer objects') packed in heaps they share since the start: \
++             {packed} in {packed_heaps} heaps, {packed_refused} refused; since the start: {}",
+             owned.len(),
+             owned.iter().map(|(b, n)| format!("{b:#x}+{n:#x}")).collect::<Vec<_>>().join(", "),
+             taken_bytes as f64 / 1e6,
 diff --git a/crates/larp-gpu/src/residency.rs b/crates/larp-gpu/src/residency.rs
 new file mode 100644
 index 00000000..1ad9591a
@@ -27547,7 +27883,7 @@ index 9a19f773..4fcaddf4 100644
          return false;
      }
 diff --git a/crates/larp-gpu/src/shadow.rs b/crates/larp-gpu/src/shadow.rs
-index caf3753f..44ba326b 100644
+index caf3753f..194ae1a3 100644
 --- a/crates/larp-gpu/src/shadow.rs
 +++ b/crates/larp-gpu/src/shadow.rs
 @@ -128,6 +128,12 @@ pub(crate) struct Shadow {
@@ -27683,7 +28019,7 @@ index caf3753f..44ba326b 100644
      fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
          let size = len.next_multiple_of(1 << 16);
          let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
-@@ -2022,6 +2077,17 @@ impl Shadow {
+@@ -2022,9 +2077,21 @@ impl Shadow {
              }
              buffer
          });
@@ -27700,8 +28036,13 @@ index caf3753f..44ba326b 100644
 +        });
          let buffer = match pooled {
              Some(buffer) => buffer,
-             None => host()?.owned_title_buffer(size, None)?,
-@@ -2033,6 +2099,7 @@ impl Shadow {
+-            None => host()?.owned_title_buffer(size, None)?,
++            None => crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset))))
++                .or_else(|| host()?.owned_title_buffer(size, None))?,
+         };
+         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
+         // SAFETY: a live buffer.
+@@ -2033,6 +2100,7 @@ impl Shadow {
          *shadow.watched.get_mut() = NOT_WATCHED;
          shadow.window = window;
          shadow.owned = true;
@@ -27709,7 +28050,17 @@ index caf3753f..44ba326b 100644
          shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
          OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
          OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
-@@ -3771,12 +3838,13 @@ pub(crate) enum Upload {
+@@ -2188,7 +2256,8 @@ impl Shadow {
+     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
+         let (start, len) = (object.start as u64, object.len as u64);
+         let size = len.next_multiple_of(1 << 16);
+-        let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
++        let buffer = crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size))
++            .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?;
+         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
+         // SAFETY: a live buffer.
+         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+@@ -3771,12 +3840,13 @@ pub(crate) enum Upload {
  
  /// An upload of title memory to a copy in the card's memory, waiting for
  /// the next submission ([`owned_sends`]): the caller copies `len` bytes
@@ -27725,7 +28076,7 @@ index caf3753f..44ba326b 100644
      pub(crate) len: u64,
      /// The upload arena it was cut from (`crate::staging::Piece`); none for
      /// a buffer of its own, which the caller retires once it is on the queue.
-@@ -3866,13 +3934,81 @@ fn first_sends(
+@@ -3866,13 +3936,81 @@ fn first_sends(
  /// queued in one section of [`OWNED_SENDS`]: a later upload holds later
  /// bytes, whichever threads make them. Upload memory is made with the lock
  /// let go (`crate::staging`): the submitting thread waits for this lock.
@@ -27808,7 +28159,7 @@ index caf3753f..44ba326b 100644
                  // (Made for another length: dropped unlocked.)
                  drop(made);
                  return;
-@@ -3892,6 +4028,60 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+@@ -3892,6 +4030,60 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
      }
  }
  
@@ -27869,7 +28220,7 @@ index caf3753f..44ba326b 100644
  /// No upload memory could be made for the copy `shadow`'s upload: its bytes
  /// did not go up (counted; said once).
  fn no_upload(shadow: &Shadow) {
-@@ -3908,12 +4098,14 @@ fn no_upload(shadow: &Shadow) {
+@@ -3908,12 +4100,14 @@ fn no_upload(shadow: &Shadow) {
  
  /// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
  /// piece of upload memory cut in that same section (`piece`, of
@@ -27885,7 +28236,7 @@ index caf3753f..44ba326b 100644
  ) {
      let len = shadow.len;
      let crate::staging::Piece { buffer: upload, offset, data, arena } = piece;
-@@ -3938,10 +4130,24 @@ fn owned_upload_held(
+@@ -3938,10 +4132,24 @@ fn owned_upload_held(
              }
              #[cfg(not(feature = "diagnostics"))]
              {
@@ -27913,7 +28264,7 @@ index caf3753f..44ba326b 100644
              }
          }
          None => {
-@@ -3965,7 +4171,7 @@ fn owned_upload_held(
+@@ -3965,7 +4173,7 @@ fn owned_upload_held(
              }
          }
      }
@@ -27922,7 +28273,7 @@ index caf3753f..44ba326b 100644
      OWNED_WAITING.store(true, Ordering::Release);
  }
  
-@@ -4372,7 +4578,7 @@ fn windows_in_heaps() -> (u64, u64) {
+@@ -4372,7 +4580,7 @@ fn windows_in_heaps() -> (u64, u64) {
  
  /// Small copies asked for this frame, by placement ([`SMALL`]).
  fn note_small(shadow: &Shadow) {
@@ -27931,7 +28282,7 @@ index caf3753f..44ba326b 100644
          // Read first: most asks find it noted (a store each time made
          // every binding thread write the copy's line).
          let frame = crate::frame::current();
-@@ -4593,7 +4799,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
+@@ -4593,7 +4801,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
              entry.shadow = Some(copy.clone());
              drop(map);
              match sends {
@@ -27940,7 +28291,7 @@ index caf3753f..44ba326b 100644
                  None if first => no_upload(&copy),
                  None => {}
              }
-@@ -4691,7 +4897,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
+@@ -4691,7 +4899,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
      }
      let mut shadow = Shadow::new(buffer, data, gpu, start, len);
      // A small one in the PC's memory alone: counted alive until its drop.
@@ -27949,7 +28300,7 @@ index caf3753f..44ba326b 100644
          SMALL[0].fetch_add(1, Ordering::Relaxed);
      }
      shadow.card = card;
-@@ -4792,7 +4998,6 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
+@@ -4792,7 +5000,6 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
  
  #[track_caller]
  fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
@@ -27957,7 +28308,7 @@ index caf3753f..44ba326b 100644
      let (start, len) = window_of(address, end, WINDOW);
      // A window that would begin in the first 64 KiB, for an ask above it
      // ([`NULL_PAGE`]): none either. One run refused every ask below
-@@ -4805,7 +5010,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
+@@ -4805,7 +5012,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
      // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
      // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
      if start < NULL_PAGE {
@@ -27965,7 +28316,7 @@ index caf3753f..44ba326b 100644
          #[cfg(feature = "diagnostics")]
          say_null_ask(address, end - address, std::panic::Location::caller());
          NULL_ASKS.fetch_add(1, Ordering::Relaxed);
-@@ -4820,87 +5024,103 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
+@@ -4820,87 +5026,103 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
              shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
          }
      };
@@ -28139,7 +28490,7 @@ index caf3753f..44ba326b 100644
  }
  
  /// For device-removed reports: the copy of title memory whose host range
-@@ -5206,4 +5426,24 @@ mod grid_start_tests {
+@@ -5206,4 +5428,24 @@ mod grid_start_tests {
      fn no_element_no_grid() {
          assert_eq!(grid_start(100, 0, LEAD), None);
      }
@@ -36224,10 +36575,10 @@ index 00000000..5842841d
 +}
 diff --git a/gellhorn/run-pc.ps1 b/gellhorn/run-pc.ps1
 new file mode 100644
-index 00000000..22e6f917
+index 00000000..d8b8f9ea
 --- /dev/null
 +++ b/gellhorn/run-pc.ps1
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,40 @@
 +param(
 +    [string]$Save = 'City1',     # a save copy in C:\vt-pr\updata\7952987A\save-profiles
 +    [int]$InWorld = 150,         # seconds from the world's first frame line to the end
@@ -36235,7 +36586,8 @@ index 00000000..22e6f917
 +    [string]$Step = '',          # GELLHORN_STEP: seconds an arm runs[,arms] ('' for none)
 +    [switch]$CardTimes,          # LARP_CARD_TIMES: the card's time by what ran (costs about 1 ms a frame)
 +    [int]$StreamBudget = 2500,   # --stream-budget, MB (the release preset's)
-+    [hashtable]$More = @{}       # more variables, set last
++    [hashtable]$More = @{},      # more variables, set last
++    [int]$Seconds = 3600         # the whole run at most (a boot that never reaches the world ends here)
 +)
 +# port-gellhorn: one boot of the gellhorn-pc build (C:\vt-pr\larp-pc-target) through C:\vt-pr\tools\run-larp.ps1,
 +# with the release preset's engine lines (presets\larp-rx7600.txt, the processor and memory ones), the card's time
@@ -36256,7 +36608,7 @@ index 00000000..22e6f917
 +if ($CardTimes) { $vars.LARP_CARD_TIMES = '1' }
 +if (-not $Step) { $vars.Remove('GELLHORN_STEP') }
 +foreach ($k in $More.Keys) { $vars[$k] = $More[$k] }
-+& C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-pc-target' -Source 'C:\vt-pr\larp-050' -Save $Save -InWorld $InWorld -StreamBudget $StreamBudget -More $vars
++& C:\vt-pr\tools\run-larp.ps1 -Target 'C:\vt-pr\larp-pc-target' -Source 'C:\vt-pr\larp-050' -Save $Save -Seconds $Seconds -InWorld $InWorld -StreamBudget $StreamBudget -More $vars
 +"GELLHORN $out"
 +$log = (Get-ChildItem 'C:\vt-pr\larp-run\logs\larp-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
 +# The map names larp's functions from the larp.exe and larp.pdb beside it: a copy of the build that ran, kept with
