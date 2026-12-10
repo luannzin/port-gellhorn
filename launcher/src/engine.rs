@@ -60,6 +60,35 @@ fn recipe() -> String {
     format!("commit={COMMIT}\npatch={}\nagility={AGILITY}\nfsr={FSR}\n", net::hex(&Sha256::digest(patch())))
 }
 
+/// What larp's translations depend on in the patch: its changes to the translator (`crates/larp-shader/src`) and to
+/// the shader cache's own file, both of which the key of every cached translation takes (`build` in
+/// `shader_cache.rs`). Another one means that no translation in the cache is read again.
+fn translator(patch: &str) -> String {
+    let mut hash = Sha256::new();
+    for file in format!("\n{patch}").split("\ndiff --git ").skip(1) {
+        if file.starts_with("a/crates/larp-shader/src/") || file.starts_with("a/crates/larp-gpu/src/shader_cache.rs ") {
+            hash.update(file);
+        }
+    }
+    net::hex(&hash.finalize())
+}
+
+/// Since when (seconds since 1970) the translations in the cache are this launcher's translator's: as the engine in
+/// use says when it has the same translator, now when it has another. One of a launcher that did not write it down is
+/// taken for the same, since the time it was put in place: whatever it is, what was translated before it is older
+/// still. With none in use, 0: a cache that is there may be this translator's. No translation is taken for dead that
+/// may be this translator's.
+fn translations_since(current: &Path, mine: &str) -> u64 {
+    let seconds = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let stamp = current.join("engine.txt");
+    let text = fs::read_to_string(&stamp).unwrap_or_default();
+    match get(&text, "translator") {
+        Some(id) if id == mine => get(&text, "translations_since").and_then(|s| s.parse().ok()).unwrap_or(0),
+        Some(_) => seconds(std::time::SystemTime::now()),
+        None => fs::metadata(&stamp).and_then(|m| m.modified()).map_or(0, seconds),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
     Missing,
@@ -446,7 +475,10 @@ fn use_new(dirs: &Dirs, from: &str) -> Result<(), String> {
     if !first_line(ask).is_some_and(|l| l.starts_with("larp")) {
         return Err(t("The new engine does not start. The old one stays."));
     }
-    let stamp = format!("{}made={}\nfrom={from}\n", recipe(), win::stamp());
+    let mine = translator(&patch());
+    let since = translations_since(&current, &mine);
+    let stamp =
+        format!("{}made={}\nfrom={from}\ntranslator={mine}\ntranslations_since={since}\n", recipe(), win::stamp());
     settings::write(&new.join("engine.txt"), &stamp).map_err(io(&new))?;
     remove(&previous)?;
     if current.exists() {
@@ -518,6 +550,34 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+    }
+
+    /// Only the translator's files and the cache's own make another translator; an engine says since when its own
+    /// translations are, and carries the time over to the next one of the same translator.
+    #[test]
+    fn the_translator_and_since_when_its_translations_are() {
+        let fake = |shader: &str, other: &str| {
+            format!(
+                "diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs\n+{shader}\n\
+                 diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs\n+{other}\n"
+            )
+        };
+        assert_eq!(translator(&fake("a", "b")), translator(&fake("a", "c")));
+        assert_ne!(translator(&fake("a", "b")), translator(&fake("x", "b")));
+        assert_ne!(translator(&patch()), translator(""));
+        let dir = folder("since");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        // None in use: nothing is taken for dead.
+        assert_eq!(translations_since(&dir, "mine"), 0);
+        fs::write(dir.join("engine.txt"), "translator=mine\ntranslations_since=1000\n").unwrap();
+        assert_eq!(translations_since(&dir, "mine"), 1000);
+        assert!(translations_since(&dir, "another") >= now);
+        // Of a launcher that did not write it down: since it was put in place.
+        fs::write(dir.join("engine.txt"), "made=20261210-120000\n").unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        fs::File::options().write(true).open(dir.join("engine.txt")).unwrap().set_modified(past).unwrap();
+        assert!((now - 7201..=now - 7199).contains(&translations_since(&dir, "mine")));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

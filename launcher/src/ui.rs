@@ -777,7 +777,7 @@ impl App {
 
     fn get_engine(&mut self, ui: &mut Ui) {
         let make = self.way == What::Build;
-        let disk = pc::gb(self.pc.disk_free) >= pc::DISK_GB;
+        let disk = pc::gb(self.pc.disk_free) >= pc::needed_gb(make);
         let older = self.engine == Status::Older;
         let (title, lede) = if make {
             (
@@ -803,7 +803,7 @@ impl App {
             }
         });
         if !disk {
-            let (has, needs) = (tenth(pc::gb(self.pc.disk_free)), format!("{:.0}", pc::DISK_GB));
+            let (has, needs) = (tenth(pc::gb(self.pc.disk_free)), format!("{:.0}", pc::needed_gb(make)));
             let text = tf("Only {} GB are free on this disk. {} GB are needed.", &[&has, &needs]);
             section(ui, "", |ui| {
                 ui.label(fault(text));

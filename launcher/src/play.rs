@@ -66,6 +66,7 @@ pub fn run_game(dirs: &Dirs) -> Result<u32, String> {
     if saves::busy() {
         return Err(t("The game is running already."));
     }
+    crate::cache::tidy(dirs, &mut own, &pc.driver);
     // The saves of ReVIctory come along as copies, before larp makes empty ones.
     saves::carry_over(dirs)?;
     // No game runs, so the file the menu in the game shares with us is ours for now.

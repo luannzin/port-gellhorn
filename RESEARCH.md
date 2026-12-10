@@ -4185,3 +4185,76 @@ back each time; a compare by what was sent cannot know they changed. The card's 
 programs 0.3 to 0.4 ms longer) fits that too. Refuted and taken out; nothing of it is in any release. The fed heap's
 bytes stay whole. (Larp's own `LARP_HEAP_DEDUP` of ranges of 1 MB and more rests on the same premise; its pictures
 have been right since 0.8.x, so its ranges are not of that kind, but it is the first suspect if a picture breaks.)
+
+### Sixty locked at 1440p after 0.11.0 (prediction)
+
+Before 0.11.0 the owner's screen size was 1.5 to 2 ms of the card's frame short of the goal (larp-20261209-192621:
+the title 34.6 ms in the middle with frame generation, 55 to 58 pictures shown a second). 0.11.0 took about 4.5 ms
+of the card's frame in the city. The same case: City1, the RX 7600's profile, 2560x1440, FSR performance (render
+1280x720), frame generation 2x, the title capped at 30, three minutes, no timestamps. Prediction: 59.5 to 60
+pictures shown a second, none lost, 95 % or more of the gaps within 2 ms of 16.7. If so, the goal's first row holds
+at the profile on the owner's screen, and the next step is the same at the title's own detail (High); if under 59,
+the card's frame at 1440p is measured with the timestamps to see what is still short.
+
+Result (larp-20261210-154124, 0 errors): the title 36.5 ms in the middle (27.4 frames a second), 53.6 to 55.2
+pictures shown a second, none lost, 18.3 to 19.1 ms between them in the middle, 19.4 to 20.3 at the 95th; card busy
+99 %. Missed, and further from the goal than 0.10.x's 34.6 (another evening, another scene at the spot). Against the
+same profile at 1080p with no generation (26.5 ms this afternoon) the owner's screen with generation adds about 10 ms
+of the card's frame. Next boot: the same with the timestamps, to see how much of that is the generation, the
+upscaler's larger output and the title's passes at the output size.
+
+Result (larp-20261210-154624, the timestamps on, 37.9 ms): the graphics queue 33.2 ms a frame against 24.5 to 25.3
+at 1080p with no generation. Of the 8 ms more: FSR's upscaling 1.21 ms (0.60), about 1.5 ms of the title's programs
+that run at the output size, and the rest where the queue had work and did not run it: 2.67 ms "a submission sent
+and not begun, no wait put on the queue" (0.18 at 1080p) and 2.80 ms after the layer's copies back (1.04). FSR's
+frame generation is recorded on the graphics queue at the title's present, in a list with no timestamps, so its
+work lands in those two stretches: about 3 to 4 ms a frame, in line with the title's work.
+
+One boot to price the generators (prediction): the same case, the profile with `frame_generation = 2x` in the file,
+the stepper's arms of 20 s three times: arm 0 FSR's generation, arm 11 none (`frame_generation=off`), arm 12 the
+layer's own from the title's motion vectors (`frame_generator=mvfg`, no optical flow). Prediction: none 32 to 33.5
+ms, FSR 36 to 37.5, MVFG 1 to 2 ms under FSR. If MVFG is that much cheaper and its pictures hold, it is the
+generator for this card's profile; if FSR costs over 3 ms and MVFG as much, the generation's work is the target.
+
+Result (larp-20261210-160609; the stepper moved only while the trace recorded, so it now reads the clock itself and
+runs without a trace): FSR 37.1 ms in the middle (8 lines of 5 s), none 33.1 (12), MVFG 36.8 (9); 49.8 to 55.2 shown
+a second with either generator. MVFG is not cheaper: the generation costs about 4 ms of the title's frame at 1440p
+whichever makes it. With its list now timed (`layer: frame generation`, larp-20261210-161522): 2.46 ms of the
+graphics queue a frame for FSR's (the title's picture copied in, FSR's preparation and generation, the edges
+mended), the rest the shows on their own queue. Even run beside the title's work on the compute queue, it would leave
+1440p at about 35 ms, short of 30 locked; at 1080p the profile already holds its 30 with generation. Not built now.
+
+### The views every compute program with group barriers makes coherent (prediction)
+
+The translator marks every unordered-access view of a compute program that writes views, reads them and has group
+barriers as globally coherent on AMD cards (`LARP_COHERENT_VIEWS`, larp's #1119: mouths tearing in 0aa7934094794dbf,
+since a work group runs on a WGP of two CUs with separate vector caches). Coherent, each read of those views skips
+the CU's vector cache, also of views the program only reads. One boot with it off, City1, the profile, 180 s, the
+timestamps on, against larp-20261210-144528 (the same build's card times, 24.5 to 25.3 ms of graphics queue). The
+first start translates again (the switch is in the cache's key; most programs' DXIL is unchanged, so the driver
+compiles only the changed ones). Prediction: the graphics queue 0.3 to 1.5 ms shorter, from the compute programs
+with group barriers; if 0.5 ms or more, the marking is narrowed to the views a program writes (a translator change,
+batched with the next); if under 0.3, the marking stays as it is.
+
+Result (larp-20261210-162710, `LARP_COHERENT_VIEWS=0`, 0 errors): the graphics queue 24.8 to 25.3 ms a frame, 25.04
+on average over the last six counts against 24.86 with the marking; the frame 28.7 ms against 28.6. Nothing to take:
+the coherent views cost the card nothing measurable here, and they stay.
+
+### The shader cache only grows
+
+A player's word: the launcher's engine page would not get the new engine with 7.7 GB free, since it asked for 10.
+This PC's cache (larp's test runs): translations 7.4 GB in 157,228 files, of which those written from 6 to 9 December
+are 3.6 GB and no engine reads them now; pipelines 0.72 GB, 0.48 of it the driver's blobs. larp keys each translation
+on its translator (`build` in `shader_cache.rs`: the translator's sources, that file, the switches) and never deletes
+one, so every release that changes the translator leaves its translations behind (0.86 GB for the City1 runs here, 1 to
+2.5 GB for a player who has been further), and a driver update leaves its whole folder of blobs
+(`blobs-windows-v1-<adapter>-<driver>-<mode>`; the host refuses another driver's blob).
+
+Built in the launcher (0.11.1): the engine's stamp names its translator (a hash of the patch's changes to
+`crates/larp-shader/src` and `shader_cache.rs`) and since when its translations are (kept over an engine of the same
+translator; for one of an older launcher, the time it was put in place, so nothing that may be this translator's is
+taken for dead). Before a start the launcher deletes, once for each such time, the translations written before it, and
+the blob folders of other drivers once the driver in use has one. The ready-made engine asks for 3 GB free (an engine
+is 0.13 GB, three while one is put in place, and a new translator's first start writes up to 2.5 GB); a build still
+asks for 10. Two tests check it; not yet run on a player's PC. The gate of this release's engine (only instruments changed
+since 0.11.0, off for players), City1 at the profile, 180 s (larp-20261210-164734): 26.4 ms (37.9 fps), 13 frames over 50 ms, none over 100, no errors.

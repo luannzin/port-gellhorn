@@ -247,6 +247,59 @@ fn remove(path: &Path) -> std::io::Result<()> {
     if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
 }
 
+/// Sheds what larp never reads again from the cache in use, before a start: the translations made before those of
+/// the engine's translator (`translations_since` in its engine.txt), once for each such time, and the pipelines made
+/// for the card under another driver, once the driver in use (`driver`, as Windows names its version) has a folder of
+/// its own there. Each costs nothing to make again, and both only grow: a translator's ~1 to 2.5 GB, a driver's ~0.5.
+/// Returns the bytes freed.
+pub fn tidy(dirs: &Dirs, own: &mut File, driver: &str) -> u64 {
+    let cache = dirs.cache(&own.text);
+    let mut freed = 0;
+    let since = crate::engine::said(dirs, "translations_since");
+    if let Ok(seconds) = since.parse::<u64>()
+        && get(&own.text, "tidied") != Some(&since)
+    {
+        let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        freed += shed(&cache.join("shaders"), before);
+        let _ = own.set("tidied", &since);
+    }
+    // larp's folder for a driver: blobs-windows-v1-<adapter>-<driver, 16 hex digits>-<mode>.
+    let parts: Vec<u64> = driver.split('.').filter_map(|p| p.parse().ok()).collect();
+    if let [a, b, c, d] = parts[..] {
+        let mine = format!("{:016x}", a << 48 | b << 32 | c << 16 | d);
+        let of = |name: &str| name.strip_prefix("blobs-windows-v1-")?.split('-').nth(1).map(str::to_owned);
+        let blobs: Vec<(PathBuf, String)> = fs::read_dir(cache.join("pipelines"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some((e.path(), of(&e.file_name().to_string_lossy())?)))
+            .collect();
+        if blobs.iter().any(|(_, driver)| *driver == mine) {
+            for (dir, _) in blobs.iter().filter(|(_, driver)| *driver != mine) {
+                let bytes = size(dir);
+                if fs::remove_dir_all(dir).is_ok() {
+                    freed += bytes;
+                }
+            }
+        }
+    }
+    freed
+}
+
+/// Deletes the files below `dir` written before `before`. Returns their bytes.
+fn shed(dir: &Path, before: std::time::SystemTime) -> u64 {
+    let mut freed = 0;
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            freed += shed(&entry.path(), before);
+        } else if meta.modified().is_ok_and(|m| m < before) && fs::remove_file(entry.path()).is_ok() {
+            freed += meta.len();
+        }
+    }
+    freed
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::windows::fs::OpenOptionsExt;
@@ -296,6 +349,38 @@ mod tests {
             looks.set(looks.get() + 1);
             looks.get() > 1
         }
+    }
+
+    /// Old translations go once for each translator's start, pipelines only for another driver than the one in use and
+    /// only once that one has its own folder.
+    #[test]
+    fn tidy_sheds_old_translations_and_other_drivers() {
+        let (dirs, cache) = home("tidy");
+        let now = std::time::SystemTime::now();
+        let since = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 60;
+        let engine = dirs.engine().join("current");
+        fs::create_dir_all(&engine).unwrap();
+        fs::write(engine.join("engine.txt"), format!("translations_since={since}\n")).unwrap();
+        let old = cache.join(r"shaders\ab\cdef.dxil");
+        let past = now - std::time::Duration::from_secs(3600);
+        fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
+        fs::write(cache.join(r"shaders\ab\new.dxil"), "new").unwrap();
+        let blobs = |driver: &str| cache.join(format!(r"pipelines\blobs-windows-v1-card-{driver}-plain"));
+        fs::create_dir_all(blobs("001f00007d0007d0")).unwrap();
+        let mut own = File::open(dirs.own_file());
+        // No folder of the driver in use yet: the other drivers' stay.
+        tidy(&dirs, &mut own, "32.0.32029.2010");
+        assert!(!old.exists() && cache.join(r"shaders\ab\new.dxil").exists());
+        assert!(blobs("001f00007d0007d0").exists());
+        fs::create_dir_all(blobs("002000007d1d07da")).unwrap();
+        // Once for this time: what is older now stays.
+        fs::write(&old, "shader").unwrap();
+        fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
+        tidy(&dirs, &mut own, "32.0.32029.2010");
+        assert!(old.exists() && blobs("002000007d1d07da").exists());
+        assert!(!blobs("001f00007d0007d0").exists() && !cache.join(r"pipelines\blobs-windows-v1-card-driver-plain").exists());
+        assert!(cache.join(r"pipelines\created-pipelines.bin").exists());
+        fs::remove_dir_all(dirs.local).unwrap();
     }
 
     #[test]

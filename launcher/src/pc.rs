@@ -12,6 +12,14 @@ pub const FREE_RAM_GB: f64 = 12.5;
 const PAGE_FILE_GB: f64 = 32.0;
 /// Measured: 1.2 GB of build, 3.9 GB of caches, and room for the source and the libraries.
 pub const DISK_GB: f64 = 10.0;
+/// For the ready-made engine: 0.13 GB an engine, three of them while one is put in place, and up to 2.5 GB that the
+/// first start of a new translator writes (the old translations go before it, `cache::tidy`).
+pub const GET_GB: f64 = 3.0;
+
+/// What getting the engine takes of the disk: building it, or getting it ready-made.
+pub fn needed_gb(build: bool) -> f64 {
+    if build { DISK_GB } else { GET_GB }
+}
 
 pub fn gb(bytes: u64) -> f64 {
     bytes as f64 / GB
@@ -151,12 +159,14 @@ impl Pc {
                 t("It was tested with 32 GB beside 16 GB of memory. You can change it in Windows: About, Advanced system settings, Performance, Advanced."),
             ),
         ));
-        let disk = gb(self.disk_free) >= DISK_GB;
+        // The ready-made engine where there is one.
+        let need = needed_gb(!crate::update::on());
+        let disk = gb(self.disk_free) >= need;
         out.push(row(
             l("Free disk"),
             size(self.disk_free),
             or(disk, State::Doubt),
-            unless(disk, tf("{} GB are needed to get ready.", &[&format!("{DISK_GB:.0}")])),
+            unless(disk, tf("{} GB are needed to get ready.", &[&format!("{need:.0}")])),
         ));
         out
     }
