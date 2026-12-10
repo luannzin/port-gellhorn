@@ -4285,6 +4285,52 @@ frames over 50 ms, the card 87 % busy; 2560x1440 (larp-20261210-173536, 1280x720
 processor's (the card idles 13 %), so the 1440p picture costs 1 ms, not a fifth. The launcher now takes 2560x1440 by
 itself on Series S where the main monitor has it, from the RX 7600's profile up (0.12.0), and offers both sizes.
 
+### FSR's generation beside the title's next frame (prediction)
+
+At 2560x1440 FSR's generation holds 2.46 ms of the graphics queue a frame, and the house and the cell miss the
+held 30 by 1 to 2 ms of the card's frame. By the time it runs, all it reads is ours: the title's picture copied in,
+our copies of depth and motion vectors. `GELLHORN_FG_BESIDE` (on unless 0): the graphics queue copies the picture
+in and turns the generated picture to be written; a compute queue of ours waits for that and runs FSR's preparation,
+its generation and the edges' mend; the queue the pictures are shown on puts them back to rest once made. The
+title's next frame meanwhile runs on the graphics queue. Two boots of House1, 180 s each, 2560x1440, FSR
+performance, generation 2x, cap 60 (uncapped base), one with it off and one on.
+
+Prediction: on, the title's frame 1.0 to 2.0 ms shorter in the middle than off (2.2 ms leave the graphics queue;
+half or more of it fits in the card's idle units), as many pictures shown a second as frames made twice, no error,
+and the generated pictures as right as before (the last picture of each boot compared).
+
+Result, House1, both 0 errors: off (larp-20261210-175814) 33.5 ms in the middle, 29.0 a second on average, 104
+frames over 50 ms, card busy 99 %, shown 56.1 to 59.3 with 95 % of the gaps under 19.6 ms; on (larp-20261210-180310)
+33.1 ms in the middle but 27.9 on average, 1,291 frames over 50 ms, card busy 94 %, shown 53.9 to 57.4 with the
+95th percentile of the gaps at 37 to 40 ms. Wrong as built. In both, the first generated picture is made 36 to 37
+ms after the title's present: the card runs a whole frame behind, so the generation starts as late either way. The
+fall of the card's busy share says the graphics queue waited: at the usual priority the compute queue's lists are
+starved by the title's frame, and the next graphics list of ours waits for the last of them. Next: the compute queue
+at high priority, one boot, the same case. Prediction: the frames over 50 ms back near 100, the middle 0.5 to 1.5 ms
+under off's 33.5.
+
+Result: wrong. High priority (larp-20261210-181005) 32.9 ms in the middle, 28.2 a second on average, 1,434 frames
+over 50 ms; off again (larp-20261210-181451) 33.5, 28.3, 141. The host's present times tell why: on, the times
+between presents go 8.5 to 65 ms, one to the next changing by 20 to 25 ms in the middle; off, 22 to 67 and 0.7 to 1.0
+ms. Short and long frames in turn: the list that put the pictures back to rest went on the queue the pictures are
+shown on at the title's present, ahead of the last frame's own picture, still to show; that picture waited behind it
+for this frame's generation, and the title's frames with it. Next: the pictures put back to rest in the first list
+that shows one of them, which waits for the generation anyway. Prediction: present times as steady as off's (change
+from one to the next under 2 ms in the middle), the middle 0.4 to 1.0 ms under off's, frames over 50 ms near off's.
+
+Result: held. On (larp-20261210-182439) 32.8 ms in the middle, 28.9 a second on average, 92 frames over 50 ms, card
+busy 96 %, 57.7 to 59.2 pictures shown a second with 95 % of the gaps under 18.6 to 20.3 ms, present times changing by
+0.8 to 1.2 ms one to the next; off (larp-20261210-182919) 33.6, 28.8, 89, 99 %, 57.1 to 57.3 shown, 19.3 to 19.6,
+0.7 to 1.0. Both 0 errors, the last pictures alike. The generation beside the title's frame takes 0.8 ms off its
+middle and gives 1.5 more pictures shown a second; the card's busy share falls by 3 points, room the title's frame
+does not yet use. On by default. Check before release, City1 and Cell1 at the same settings, 180 s each.
+Prediction: City1 30 held, 60 shown, as at 0.12.0; Cell1's average 28.8 or better and no error in either.
+
+Result: held. City1 (larp-20261210-183435) 33.3 ms in the middle, 30.0 a second on average, 9 frames over 50 ms (12
+at 0.12.0), card busy 90 % (93), 60.0 shown a second; Cell1 (larp-20261210-183925) 33.3, 29.3 on average (28.8), 99
+over 50 ms and 1 over 100 (100 and 14), 58.3 to 58.9 shown (54.2 to 60.3). 0 errors; the one warning in each is the
+swap chain refusing to move back at the window's close, as before. Released as 0.12.1.
+
 ### The shader cache only grows
 
 A player's word: the launcher's engine page would not get the new engine with 7.7 GB free, since it asked for 10.
