@@ -29633,6 +29633,184 @@ index 004299d2..36d038ea 100644
  # File dialog (`settings/share.rs`) and DualSense audio/haptics (`gameinput/haptics.rs`).
  windows = { workspace = true, features = [
      "Win32_Foundation",
+diff --git a/crates/larp-hle/src/achievements.rs b/crates/larp-hle/src/achievements.rs
+new file mode 100644
+index 00000000..8271c53a
+--- /dev/null
++++ b/crates/larp-hle/src/achievements.rs
+@@ -0,0 +1,160 @@
++//! port-gellhorn: achievements, kept on this PC.
++//!
++//! Offline no service takes them, but before each progress update the title
++//! asks `XUserGetTokenAndSignatureAsync` (`modules::xuser`) for that
++//! request's token and hands it the request's method, URL and body. The
++//! body of a `POST` to
++//! `https://achievements.xboxlive.com/users/<user>/achievements/<scid>/update`
++//! lists each achievement it moves, `{"id":"12","percentComplete":100}`
++//! (the title builds it at title+0x561_7a10, where its "progressUpdate" and
++//! "percentComplete" are). The highest percentage per id is kept in
++//! `achievements.txt` beside `settings.ini`, a line `<id> <percent>` each,
++//! and an achievement that reaches 100 % for the first time is said in the
++//! toast at the top. Only the numbers the title sends: no names, no network,
++//! and the token request still fails as before. (The same request was found
++//! by larpcity/larp issue 3188; this is our own reading of it.)
++
++use std::collections::BTreeMap;
++use std::sync::{Mutex, PoisonError};
++
++/// The file's name, beside `settings.ini`.
++const FILE: &str = "achievements.txt";
++
++/// The largest body read; the title's updates are a few hundred bytes.
++pub(crate) const MOST_BODY: usize = 64 << 10;
++
++/// How long the toast stays.
++const TOAST: std::time::Duration = std::time::Duration::from_secs(6);
++
++/// Progress by id, each percentage 0 to 100.
++type Progress = BTreeMap<u32, u8>;
++
++/// What is kept, read from the file at the first update.
++static KEPT: Mutex<Option<Progress>> = Mutex::new(None);
++
++/// Whether a token request is the progress update: `POST` to the
++/// achievements service's `.../achievements/<scid>/update`.
++pub(crate) fn is_update(method: &str, url: &str) -> bool {
++    let url = url.to_ascii_lowercase();
++    let Some(path) = url.strip_prefix("https://achievements.xboxlive.com/") else { return false };
++    method.eq_ignore_ascii_case("POST")
++        && path.starts_with("users/")
++        && path.contains("/achievements/")
++        && path.ends_with("/update")
++}
++
++/// The body of an update, as the title hands it: its progress kept, and the
++/// achievements it brings to 100 % said in the toast.
++pub(crate) fn noted(body: &[u8]) {
++    let Ok(body) = std::str::from_utf8(body) else { return };
++    let moved = progress(body);
++    if moved.is_empty() {
++        tracing::debug!("achievements: an update with nothing read in it");
++        return;
++    }
++    let path = crate::runtime::title().settings_file().with_file_name(FILE);
++    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
++    let kept = kept.get_or_insert_with(|| read(&std::fs::read_to_string(&path).unwrap_or_default()));
++    let Some(done) = merge(kept, &moved) else { return };
++    let tmp = path.with_extension("txt.new");
++    if let Err(e) = std::fs::write(&tmp, write(kept)).and_then(|()| std::fs::rename(&tmp, &path)) {
++        tracing::warn!(error = %e, "achievements: {} not written", path.display());
++    }
++    if !done.is_empty() {
++        let ids = done.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
++        tracing::info!("achievements: {ids} unlocked ({} of those reported at 100 %)", kept.values().filter(|&&p| p == 100).count());
++        larp_gpu::overlay::note_for(larp_core::i18n::format("achievements.unlocked", &[&ids]), TOAST);
++    }
++}
++
++/// Each achievement's id and percentage in an update's body: the objects of
++/// its "achievements" list, each with an "id" and a "percentComplete" (a
++/// number or a string of digits), the percentage at most 100.
++fn progress(body: &str) -> Vec<(u32, u8)> {
++    let Some((_, list)) = body.split_once("\"achievements\"") else { return Vec::new() };
++    let list = list.split_once(']').map_or(list, |(list, _)| list);
++    list.split('{')
++        .skip(1)
++        .filter_map(|object| {
++            let object = object.split_once('}').map_or(object, |(object, _)| object);
++            Some((number(object, "id")?, number(object, "percentComplete")?.min(100) as u8))
++        })
++        .collect()
++}
++
++/// The whole number after `"key":` in a flat JSON object, quoted or not.
++fn number(object: &str, key: &str) -> Option<u32> {
++    let rest = object.split_once(&format!("\"{key}\""))?.1.trim_start().strip_prefix(':')?.trim_start();
++    let rest = rest.strip_prefix('"').unwrap_or(rest);
++    rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
++}
++
++/// `moved` into `kept`, the highest per id: `None` when nothing rose, else
++/// the ids that reached 100 % now.
++fn merge(kept: &mut Progress, moved: &[(u32, u8)]) -> Option<Vec<u32>> {
++    let mut rose = false;
++    let mut done = Vec::new();
++    for &(id, percent) in moved {
++        let was = kept.get(&id).copied();
++        if was.is_none_or(|was| percent > was) {
++            rose = true;
++            kept.insert(id, percent);
++            if percent == 100 {
++                done.push(id);
++            }
++        }
++    }
++    rose.then_some(done)
++}
++
++/// The file's lines, `<id> <percent>`; others are passed over.
++fn read(text: &str) -> Progress {
++    text.lines()
++        .filter_map(|line| {
++            let (id, percent) = line.split_once(char::is_whitespace)?;
++            Some((id.parse().ok()?, percent.trim().parse::<u8>().ok()?.min(100)))
++        })
++        .collect()
++}
++
++fn write(kept: &Progress) -> String {
++    let mut out = String::from("# Port Gellhorn: each achievement's number and the most percent the game reported\n");
++    for (id, percent) in kept {
++        out.push_str(&format!("{id} {percent}\n"));
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_update_and_only_it() {
++        let url = "https://achievements.xboxlive.com/users/xuid(2533274800000000)/achievements/00000000-0000-0000-0000-000072a1d3f2/update";
++        assert!(is_update("POST", url));
++        assert!(is_update("post", &url.replace("xboxlive.com/", "XBOXLIVE.com/")));
++        assert!(!is_update("GET", url));
++        assert!(!is_update("POST", &url.replace("/update", "")));
++        assert!(!is_update("POST", &url.replace("achievements.", "userpresence.")));
++        assert!(!is_update("POST", &url.replace("https", "http")));
++    }
++
++    #[test]
++    fn the_body_gives_ids_and_percentages() {
++        let body = r#"{"action":"progressUpdate","serviceConfigId":"00000000-1234","titleId":"1923617778","userId":"2533274800000000","achievements":[{"id":"12","percentComplete":100},{"percentComplete":"40","id":3},{"id":"7"},{"id":"9","percentComplete":250}]}"#;
++        assert_eq!(progress(body), [(12, 100), (3, 40), (9, 100)]);
++        assert!(progress("{}").is_empty());
++        assert!(progress("not json \"achievements\": [{").is_empty());
++    }
++
++    #[test]
++    fn the_highest_is_kept_and_an_unlock_said_once() {
++        let mut kept = read("# a note\n3 40\n12 100\nbad line\n");
++        assert_eq!(kept, Progress::from([(3, 40), (12, 100)]));
++        assert_eq!(merge(&mut kept, &[(12, 100), (3, 20)]), None, "nothing rose");
++        assert_eq!(merge(&mut kept, &[(3, 100), (5, 10), (6, 100)]), Some(vec![3, 6]));
++        assert_eq!(merge(&mut kept, &[(5, 60)]), Some(vec![]));
++        assert_eq!(read(&write(&kept)), kept);
++    }
++}
+diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
+index ded7883d..d91c03d0 100644
+--- a/crates/larp-hle/src/lib.rs
++++ b/crates/larp-hle/src/lib.rs
+@@ -28,6 +28,7 @@ macro_rules! assert_layout {
+     }};
+ }
+ 
++mod achievements;
+ pub mod firstperson;
+ mod host;
+ pub mod mousehook;
 diff --git a/crates/larp-hle/src/modules/apu.rs b/crates/larp-hle/src/modules/apu.rs
 index 7ccd5be9..94168258 100644
 --- a/crates/larp-hle/src/modules/apu.rs
@@ -31147,6 +31325,44 @@ index 643a2545..89c2e689 100644
  /// Logs the largest free gap and large occupied regions (>= 32 MiB) below 4 GiB
  /// when a 32-bit `XMemVirtualAlloc` fails.
  fn log_low4g_map() {
+diff --git a/crates/larp-hle/src/modules/xuser.rs b/crates/larp-hle/src/modules/xuser.rs
+index 87cd0e6f..4d1328bc 100644
+--- a/crates/larp-hle/src/modules/xuser.rs
++++ b/crates/larp-hle/src/modules/xuser.rs
+@@ -219,18 +219,26 @@ extern "system" fn token_async(
+     _: This,
+     _: Handle,
+     _options: u32,
+-    _method: *const c_char,
++    method: *const c_char,
+     url: *const c_char,
+     _header_count: usize,
+     _headers: *const c_void,
+-    _body_size: usize,
+-    _body: *const c_void,
++    body_size: usize,
++    body: *const c_void,
+     block: *mut AsyncBlock,
+ ) -> HRESULT {
+-    tracing::debug!(
+-        url = text(url).unwrap_or_default(),
+-        "token and signature: offline"
+-    );
++    let url = text(url).unwrap_or_default();
++    tracing::debug!(url, "token and signature: offline");
++    // port-gellhorn: an achievements update carries the progress in its body
++    // (`crate::achievements`); the answer to the title stays the same.
++    if crate::achievements::is_update(&text(method).unwrap_or_default(), &url)
++        && !body.is_null()
++        && (1..=crate::achievements::MOST_BODY).contains(&body_size)
++    {
++        // SAFETY: the title hands a body of `body_size` bytes, valid for the
++        // call; it is only read, and only here.
++        crate::achievements::noted(unsafe { std::slice::from_raw_parts(body.cast::<u8>(), body_size) });
++    }
+     xasync::finished(block, (&raw const TOKEN).cast(), FAILED_TO_GET_TOKEN)
+ }
+ extern "system" fn token_size(_: This, block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
 diff --git a/crates/larp-hle/src/runtime.rs b/crates/larp-hle/src/runtime.rs
 index 4d6ce34f..6ccfc7a6 100644
 --- a/crates/larp-hle/src/runtime.rs
@@ -37757,7 +37973,7 @@ index 83535b3c..caf4815e 100644
          "setting.subsurface_scatter_quality.about": "Qualität der Subsurface Scattering (Haut usw.).",
          "setting.subsurface_scatter_quality.label": "Subsurface Scattering",
 diff --git a/locales/en.json b/locales/en.json
-index 97c57b3f..9c696aa1 100644
+index 97c57b3f..e9b1316a 100644
 --- a/locales/en.json
 +++ b/locales/en.json
 @@ -13,6 +13,7 @@
@@ -37799,7 +38015,7 @@ index 97c57b3f..9c696aa1 100644
          "look.foot.select": "Select",
          "look.foot.switch_tab": "Switch tab",
          "look.heap.about": "The driver’s memory for compiled shaders. At its default of 512 MiB the game can stop with a lost device; 1024 or 2048 MiB avoids it.",
-@@ -70,6 +72,11 @@
+@@ -70,6 +72,12 @@
          "look.res.output": "Output: {0}. Each value shows the render size it gives.",
          "look.res.unused_upscaler": "Not used: DLSS or FSR is on and its mode sets the render size.",
          "look.reset.no": "No",
@@ -37808,10 +38024,11 @@ index 97c57b3f..9c696aa1 100644
 +        "look.suggest.yes": "Apply",
 +        "look.suggest.no": "Not now",
 +        "look.suggest.toast": "Press F10 for settings suggested for this PC",
++        "achievements.unlocked": "Achievement unlocked: no. {0}",
          "look.reset.text": "The settings in this tab will be set back to their defaults.",
          "look.reset.title": "Reset settings to default?",
          "look.reset.yes": "Yes",
-@@ -82,6 +89,7 @@
+@@ -82,6 +90,7 @@
          "look.section.camera": "Camera",
          "look.section.compat": "Compatibility mods",
          "look.section.detail": "Detail",
@@ -37819,7 +38036,7 @@ index 97c57b3f..9c696aa1 100644
          "look.section.generation": "Frame generation",
          "look.section.image": "Picture",
          "look.section.indicators": "On-screen indicators",
-@@ -95,7 +103,8 @@
+@@ -95,7 +104,8 @@
          "look.section.pad": "Controller",
          "look.section.panel_small": "Small panel",
          "look.section.panels": "Performance panels",
@@ -37829,7 +38046,7 @@ index 97c57b3f..9c696aa1 100644
          "look.section.upscaler": "Upscaler",
          "look.section.vehicle": "Vehicle",
          "look.see.about": "How much of the game shows through the menu's background. The text and the controls stay solid.",
-@@ -109,18 +118,18 @@
+@@ -109,18 +119,18 @@
          "look.share.import.value": "Choose file...",
          "look.start.advisor.about": "The advisor’s checks at the start (shader heap, memory speed) in the log.",
          "look.start.advisor.label": "Start-up advice",
@@ -37853,7 +38070,7 @@ index 97c57b3f..9c696aa1 100644
          "look.start.graphics_preset.about": "Applies a reversible graphics preset: ultra-performance upscaling and textures two levels down. It leaves resolution, frame generation, memory budgets and other settings unchanged. Press A to apply or restore the previous values.",
          "look.start.graphics_preset.label": "Performance preset",
          "look.start.invert_y.about": "Moving the mouse forward looks down.",
-@@ -143,7 +152,7 @@
+@@ -143,7 +153,7 @@
          "look.start.perf_overlay.label": "Performance panel at start (F9)",
          "look.start.prompts.about": "Which buttons the game shows: chosen by the controller connected (auto), Xbox, PlayStation or keyboard keys.",
          "look.start.prompts.label": "Button icons",
@@ -37862,7 +38079,7 @@ index 97c57b3f..9c696aa1 100644
          "look.start.sensitivity.label": "Mouse sensitivity",
          "look.start.stream_budget.about": "Memory the game streams textures and geometry into, in place of the console’s: lower it for a card with less memory.",
          "look.start.stream_budget.label": "Streaming budget",
-@@ -153,9 +162,11 @@
+@@ -153,9 +163,11 @@
          "look.start.vehicle_auto_center.label": "Auto-center the camera when driving",
          "look.start.wheel_invert.about": "The wheel scrolls the other way.",
          "look.start.wheel_invert.label": "Invert mouse wheel",
@@ -37874,7 +38091,7 @@ index 97c57b3f..9c696aa1 100644
          "look.tab.hud": "HUD and stats",
          "look.tab.memory": "Memory",
          "look.tab.quality": "Quality",
-@@ -163,15 +174,17 @@
+@@ -163,15 +175,17 @@
          "look.tab.textures": "Textures",
          "look.tab.upscaling": "Upscaling",
          "look.tab.water": "Water and volumetrics",
@@ -37893,7 +38110,7 @@ index 97c57b3f..9c696aa1 100644
          "menu.choice.auto": "auto",
          "menu.choice.balanced": "balanced",
          "menu.choice.boost": "boost",
-@@ -183,61 +196,69 @@
+@@ -183,61 +197,69 @@
          "menu.choice.off": "off",
          "menu.choice.on": "on",
          "menu.choice.performance": "performance",
@@ -37981,7 +38198,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.async_compute_enabled.label": "Asynchronous compute",
          "setting.bvh_quality.about": "Quality of the ray-tracing structures.",
          "setting.bvh_quality.label": "Ray-tracing structure quality",
-@@ -249,7 +270,7 @@
+@@ -249,7 +271,7 @@
          "setting.decoration_resolution_shift.label": "Decoration texture shift",
          "setting.deepsurface_quality.about": "Quality of deep surfaces (snow, mud, sand that deforms).",
          "setting.deepsurface_quality.label": "Deep surface quality",
@@ -37990,7 +38207,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.desired_fps.label": "Desired frame rate",
          "setting.directional_screen_space_shadow_quality.about": "Quality of the sun's screen-space shadows.",
          "setting.directional_screen_space_shadow_quality.label": "Sun screen-space shadows",
-@@ -257,21 +278,21 @@
+@@ -257,21 +279,21 @@
          "setting.directional_shadow_quality.label": "Sun shadow quality",
          "setting.exposure.about": "Live brightness offset in EV for the finished picture (-2.0 to +2.0 EV). Works immediately without restarting.",
          "setting.exposure.label": "Exposure (EV)",
@@ -38018,7 +38235,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.graphics_quality_preset.label": "Graphics quality preset",
          "setting.grass_lod.about": "Distance scale of grass detail.",
          "setting.grass_lod.label": "Grass detail distance",
-@@ -303,11 +324,11 @@
+@@ -303,11 +325,11 @@
          "setting.max_tex_upgrades_per_frame.label": "Texture upgrades a frame",
          "setting.mirror_quality.about": "Quality of mirror reflections.",
          "setting.mirror_quality.label": "Mirror quality",
@@ -38033,7 +38250,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.motion_blur_scale.label": "Motion blur scale",
          "setting.nvapi_cvv.about": "Opt-in NVIDIA NVAPI CPU-visible VRAM for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 GPU_UPLOAD is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50). Off by default; takes effect on next start.",
          "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
-@@ -323,7 +344,7 @@
+@@ -323,7 +345,7 @@
          "setting.reflection_quality.label": "Reflection quality",
          "setting.reflex.about": "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.",
          "setting.reflex.label": "NVIDIA Reflex",
@@ -38042,7 +38259,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.resolution.label": "Resolution",
          "setting.rt_directional_shadows.about": "Ray-traced shadows of the sun.",
          "setting.rt_directional_shadows.label": "Ray-traced sun shadows",
-@@ -333,8 +354,8 @@
+@@ -333,8 +355,8 @@
          "setting.rt_local_shadows.label": "Ray-traced local shadows",
          "setting.rt_lod_light_shadows.about": "Ray-traced shadows of distant lights.",
          "setting.rt_lod_light_shadows.label": "Ray-traced distant lights",
@@ -38053,7 +38270,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.shadow_alpha_shadow_quality.about": "Quality of shadows of see-through surfaces.",
          "setting.shadow_alpha_shadow_quality.label": "See-through shadow quality",
          "setting.shadow_alpha_tinted_shadows.about": "Tinted shadows of see-through surfaces.",
-@@ -354,13 +375,14 @@
+@@ -354,13 +376,14 @@
          "setting.ssro_sample_count.about": "Samples of the screen-space reflection and occlusion.",
          "setting.ssro_sample_count.label": "Screen-space samples",
          "setting.start_reason.no_update_hook": "no hook of the condition of the settings manager's update",
@@ -38071,7 +38288,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.taa.label": "Temporal anti-aliasing",
          "setting.tessellation.about": "Tessellation level.",
          "setting.tessellation.label": "Tessellation",
-@@ -392,7 +414,7 @@
+@@ -392,7 +415,7 @@
          "setting.tex_lod_scale_slod3.label": "Texture distance, far 3",
          "setting.tex_lod_scale_slod4.about": "Texture detail distance scale, far models, level 4.",
          "setting.tex_lod_scale_slod4.label": "Texture distance, far 4",
@@ -38080,7 +38297,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.texture_detail.label": "Texture detail",
          "setting.texture_quality.about": "Texture quality; no reader of it was found.",
          "setting.texture_quality.label": "Texture quality",
-@@ -400,17 +422,17 @@
+@@ -400,17 +423,17 @@
          "setting.texture_streaming_quality.label": "Texture streaming quality",
          "setting.timecycle_quality.about": "Quality of the time-of-day effects.",
          "setting.timecycle_quality.label": "Time-of-day quality",
@@ -38102,7 +38319,7 @@ index 97c57b3f..9c696aa1 100644
          "setting.upscaler_sharpening.label": "Upscaler sharpening",
          "setting.vehicle_hd_count.about": "Vehicles in high detail at once.",
          "setting.vehicle_hd_count.label": "High-detail vehicles",
-@@ -454,7 +476,7 @@
+@@ -454,7 +477,7 @@
          "share.imported": "Imported: {0} applied, {1} skipped, {2} ignored.",
          "share.restart": "Some need a restart.",
          "status.antilag2_frame_generation": "Off while frame generation runs.",
@@ -38111,7 +38328,7 @@ index 97c57b3f..9c696aa1 100644
          "status.ditto_answers": "DittoSR answers.",
          "status.ditto_version_answers": "{0} answers.",
          "status.dlss_answers": "DLSS answers.",
-@@ -464,13 +486,13 @@
+@@ -464,13 +487,13 @@
          "status.fg_fsr_active": "FSR generates {0} to each frame ({1}x), by {2}.",
          "status.fg_most": "Its most is {0}x.",
          "status.fg_mvfg_active": "MVFG generates {0} to each frame ({1}x).",
@@ -38128,7 +38345,7 @@ index 97c57b3f..9c696aa1 100644
          "status.reflex_refused": "The driver refused the mode.",
          "status.sharpen_fsr": "FSR's own sharpening (RCAS).",
          "status.sharpen_mode_hdr": "linear HDR",
-@@ -478,10 +500,10 @@
+@@ -478,10 +501,10 @@
          "status.sharpen_nis_failed": "NVIDIA Image Scaling failed: {0}.",
          "status.sharpen_nis_mode": "NVIDIA Image Scaling on DLSS's picture ({0}).",
          "status.sharpen_off": "Off.",
@@ -38614,7 +38831,7 @@ index bc358a6a..70eb5ee7 100644
          "setting.upscaler_mode.about": "Rozmiar renderowania, gdy skaluje DLSS, FSR lub DittoSR, każdy bok jako część boku wyjścia: natywna 1 (samo wygładzanie krawędzi), ultra jakość 0,77, jakość 0,667, zrównoważony 0,58, wydajność 0,5, ultra wydajność 0,333, zaokrąglone do najbliższej wielokrotności 16 pikseli.",
          "setting.upscaler_mode.label": "Tryb skalera",
 diff --git a/locales/pt-BR.json b/locales/pt-BR.json
-index 292bdc1e..7c744851 100644
+index 292bdc1e..6b7cd0db 100644
 --- a/locales/pt-BR.json
 +++ b/locales/pt-BR.json
 @@ -12,6 +12,7 @@
@@ -38647,7 +38864,7 @@ index 292bdc1e..7c744851 100644
          "look.foot.select": "Selecionar",
          "look.foot.switch_tab": "Trocar aba",
          "look.heap.about": "A memória do driver para shaders compilados. No padrão de 512 MiB o jogo pode parar com o dispositivo perdido; 1024 ou 2048 MiB evitam isso.",
-@@ -69,6 +71,11 @@
+@@ -69,6 +71,12 @@
          "look.res.output": "Saída: {0}. Cada valor mostra o tamanho de renderização resultante.",
          "look.res.unused_upscaler": "Sem efeito: DLSS ou FSR está ativado e o modo dele define o tamanho de renderização.",
          "look.reset.no": "Não",
@@ -38656,10 +38873,11 @@ index 292bdc1e..7c744851 100644
 +        "look.suggest.yes": "Aplicar",
 +        "look.suggest.no": "Agora não",
 +        "look.suggest.toast": "Aperte F10 para ver as configurações sugeridas para este PC",
++        "achievements.unlocked": "Conquista desbloqueada: n.º {0}",
          "look.reset.text": "As configurações desta aba voltarão aos valores padrão.",
          "look.reset.title": "Restaurar as configurações padrão?",
          "look.reset.yes": "Sim",
-@@ -81,6 +88,7 @@
+@@ -81,6 +89,7 @@
          "look.section.camera": "Câmera",
          "look.section.compat": "Mods de compatibilidade",
          "look.section.detail": "Detalhe",
@@ -38667,7 +38885,7 @@ index 292bdc1e..7c744851 100644
          "look.section.generation": "Geração de quadros",
          "look.section.image": "Imagem",
          "look.section.indicators": "Indicadores na tela",
-@@ -94,6 +102,7 @@
+@@ -94,6 +103,7 @@
          "look.section.pad": "Controle",
          "look.section.panel_small": "Painel pequeno",
          "look.section.panels": "Painéis de desempenho",
@@ -38675,7 +38893,7 @@ index 292bdc1e..7c744851 100644
          "look.section.untested": "Não testadas: lidas pelo jogo, o efeito aqui é desconhecido",
          "look.section.upscaler": "Upscaler",
          "look.section.vehicle": "Veículo",
-@@ -108,18 +117,18 @@
+@@ -108,18 +118,18 @@
          "look.share.import.value": "Escolher arquivo...",
          "look.start.advisor.about": "As verificações do advisor na inicialização (shader heap, velocidade da memória) no log.",
          "look.start.advisor.label": "Avisos na inicialização",
@@ -38699,7 +38917,7 @@ index 292bdc1e..7c744851 100644
          "look.start.graphics_preset.about": "Aplica um perfil gráfico reversível: upscaling Ultra Performance e texturas dois níveis abaixo. Resolução, geração de quadros, limites de memória e outras configurações permanecem inalterados. Pressione A para aplicar ou restaurar os valores anteriores.",
          "look.start.graphics_preset.label": "Perfil de desempenho",
          "look.start.invert_y.about": "Mover o mouse para frente olha para baixo.",
-@@ -142,7 +151,7 @@
+@@ -142,7 +152,7 @@
          "look.start.perf_overlay.label": "Painel de desempenho ao iniciar (F9)",
          "look.start.prompts.about": "Quais botões o jogo mostra: conforme o controle conectado (automático), Xbox, PlayStation ou teclas do teclado.",
          "look.start.prompts.label": "Ícones de botões",
@@ -38708,7 +38926,7 @@ index 292bdc1e..7c744851 100644
          "look.start.sensitivity.label": "Sensibilidade do mouse",
          "look.start.stream_budget.about": "Memória onde o jogo carrega texturas e geometria por streaming, no lugar da do console: reduza para uma placa com menos memória.",
          "look.start.stream_budget.label": "Limite de streaming",
-@@ -152,9 +161,11 @@
+@@ -152,9 +162,11 @@
          "look.start.vehicle_auto_center.label": "Centralizar a câmera ao dirigir",
          "look.start.wheel_invert.about": "A roda rola no sentido contrário.",
          "look.start.wheel_invert.label": "Inverter roda do mouse",
@@ -38720,7 +38938,7 @@ index 292bdc1e..7c744851 100644
          "look.tab.hud": "HUD e estatísticas",
          "look.tab.memory": "Memória",
          "look.tab.quality": "Qualidade",
-@@ -162,15 +173,17 @@
+@@ -162,15 +174,17 @@
          "look.tab.textures": "Texturas",
          "look.tab.upscaling": "Upscaling",
          "look.tab.water": "Água e volumétricos",
@@ -38739,7 +38957,7 @@ index 292bdc1e..7c744851 100644
          "menu.choice.auto": "automático",
          "menu.choice.balanced": "balanceado",
          "menu.choice.boost": "boost",
-@@ -182,18 +195,19 @@
+@@ -182,18 +196,19 @@
          "menu.choice.off": "desativado",
          "menu.choice.on": "ativado",
          "menu.choice.performance": "desempenho",
@@ -38761,7 +38979,7 @@ index 292bdc1e..7c744851 100644
          "menu.page.picture": "Imagem",
          "menu.page.untested": "Não testadas",
          "menu.page_about.picture": "Lidas no código do jogo.",
-@@ -209,29 +223,36 @@
+@@ -209,29 +224,36 @@
          "menu.when.start": "próx. início",
          "overlay.compiling_pipelines": "Compilando pipelines",
          "overlay.loading_pipelines": "Carregando cache de pipelines",
@@ -38809,7 +39027,7 @@ index 292bdc1e..7c744851 100644
          "setting.alpha_transmission.about": "Qualidade da luz através de superfícies finas (folhas, tecido).",
          "setting.alpha_transmission.label": "Luz em superfícies finas",
          "setting.antilag2.about": "Inicia a lógica de cada quadro o mais tarde possível para reduzir a latência de entrada. Desliga sozinho enquanto a geração de quadros roda (AMD).",
-@@ -354,6 +375,7 @@
+@@ -354,6 +376,7 @@
          "setting.ssro_sample_count.label": "Amostras em espaço de tela",
          "setting.start_reason.no_update_hook": "sem hook da condição de atualização do gerenciador de configurações",
          "setting.start_reason.no_upscaler_or_reset": "não há DLSS nem FSR, ou não há hook de reinício de quadros do jogo",
@@ -38817,7 +39035,7 @@ index 292bdc1e..7c744851 100644
          "setting.start_reason.resolution": "o jogo cria a janela e os back buffers neste tamanho uma vez, na inicialização",
          "setting.subsurface_scatter_quality.about": "Qualidade do espalhamento subsuperficial (pele e semelhantes).",
          "setting.subsurface_scatter_quality.label": "Espalhamento subsuperficial",
-@@ -463,7 +485,7 @@
+@@ -463,7 +486,7 @@
          "status.fg_fsr_active": "FSR gera {0} para cada quadro ({1}x), por {2}.",
          "status.fg_most": "O máximo é {0}x.",
          "status.fg_mvfg_active": "MVFG gera {0} para cada quadro ({1}x).",

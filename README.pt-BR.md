@@ -248,6 +248,8 @@ Desde a 0.10.1 o motor fala o visual do launcher também (a 0.10.0 desenhava, ma
 na hora ou no próximo início. O **F9** passa pelos tamanhos do painel de desempenho: quadros por segundo, o tempo dos
 últimos quadros, o 1% e o 0,1% low, o processador, a placa, a memória do PC e a da placa pelo que a ocupa. Enquanto os
 shaders carregam ou são montados, um aviso no alto mostra quanto falta.
+Desde a 0.13.0 o aviso também diz quando uma conquista é desbloqueada, pelo número dela (o jogo não manda nomes). O
+progresso fica no PC, em `achievements.txt` ao lado do `settings.ini`. Ainda não foi visto numa partida.
 
 | | |
 |---|---|

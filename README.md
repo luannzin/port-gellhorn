@@ -114,6 +114,7 @@ larp, as of 2026-12-08. Rows not measured on larp yet give release 0.2.0's engin
 | The prologue's cutscene | Works, slow | 8 to 16 frames a second, the cast and the sound right (0.2.0's engine) |
 | The first playable room | Works | About 27 frames a second rendered (0.2.0's engine); not measured on larp yet |
 | Sound | Works | 97 to 100 % of real time in the cutscene (0.2.0's engine) |
+| Achievements | Kept on the PC (0.13.0), not yet seen in a game run | No Xbox service takes them offline, but before each update the game hands the engine the achievement's number and its percent. The engine keeps the highest of each in `achievements.txt` beside `settings.ini`, and a toast at the top says "Achievement unlocked: no. 12" the first time one reaches 100 %. Numbers only: no names or icons, and nothing leaves the PC |
 | Saves | Works | The game's own; larp keeps them in `%LOCALAPPDATA%\larp`, and the launcher copies ReVIctory's there. From 0.9.0 the Saves page finds other ports' saves on this PC and brings them in with one button, after a backup |
 | The card's memory on an 8 GB card | 290 to 580 MB back in 0.10.3 | An AMD driver gives every buffer at least 256 KiB, so the game's small copies took four times their size; 0.10.3 packs them four to a heap (larp's own fix), and keeps the game's render targets resident first. At the game's own detail in the city, 6,383 MB in use against 6,785, and 18 frames over 50 ms in five minutes against 168; the prologue's cell 37.3 frames a second against 35.1 |
 | Memory | 832 MB back in 0.9.0 | larp holds 15.3 GB of private memory at the city's load and 17.0 GB at most, no leak. Of it, the translated shaders' code was 0.84 GB, needed only to make pipelines: 0.9.0 reads it back from the shader cache on disk instead (process heap 2,488 MB against 3,320). The AMD driver's own pipelines hold 0.95 GB more |
@@ -285,6 +286,7 @@ settings suggested for the PC from what the game measured there: FSR at its shar
 level down when the card's memory is full, and a frame cap the PC holds; a toast says so once. **F9** goes through the
 performance panel's sizes: frames a second, the last frames' times, the 1% and 0.1% lows, the processor, the card, the
 PC's memory and the card's by what holds it. While the shaders load or are made, a toast at the top says how far it is.
+From 0.13.0 the toast also says when an achievement is unlocked, by its number (the game sends no names).
 
 | | |
 |---|---|
