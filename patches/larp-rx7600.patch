@@ -26800,6 +26800,93 @@ index 00000000..e9dcff36
 +    // Nothing presented: no line.
 +    assert!(Window::new(0).line(1_000_000, f).is_none());
 +}
+diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
+index 211e3b22..dca53c85 100644
+--- a/crates/larp-gpu/src/pager.rs
++++ b/crates/larp-gpu/src/pager.rs
+@@ -165,10 +165,16 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
+     ASKED.store(budget.unwrap_or(0), Relaxed);
+ }
+ 
+-/// The pool budget to lower the title's to: the launch's own where it asked
+-/// for one, else — on a card whose dedicated memory is under 10 GiB — a
+-/// third of the smaller of that and the process's current card budget,
+-/// else none (the title's stands). The classification is by the adapter's
++/// The pool budget to lower the title's to: on a card whose dedicated
++/// memory is under 10 GiB, a third of the smaller of that and the process's
++/// current card budget, or the launch's own where it asked for less; on a
++/// larger card the launch's own, else none (the title's stands).
++///
++/// port-gellhorn: the third caps an asked-for budget too. The release asks
++/// 2500 MB on an 8 GB card; a player's RX 7600 on Windows 11 got a budget of
++/// 6,456 MB and used 6,805 MB of it (port-gellhorn issue 4). A third of 6,456
++/// MB is 2,152 MB, about the excess less. Windows 10's 7,365 MB here gives
++/// 2,455 MB. The classification is by the adapter's
+ /// physical memory, not the process budget (which moves with other
+ /// processes and `--card-budget`): a large card under pressure is not a
+ /// small card. The title's budgets are sized for a console's memory and
+@@ -178,13 +184,15 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
+ /// staying near the 2500 MB the setup guide recommends there.
+ /// [`lower_budget`] still only ever lowers.
+ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
+-    if asked != 0 {
++    if physical == 0 || physical >= (10 << 30) {
+         return asked;
+     }
+-    if physical == 0 || physical >= (10 << 30) {
+-        return 0;
++    let third = (process_budget.min(physical) / 3) & !0xFFFF;
++    match (asked, third) {
++        (0, third) => third,
++        (asked, 0) => asked,
++        (asked, third) => asked.min(third),
+     }
+-    (process_budget.min(physical) / 3) & !0xFFFF
+ }
+ 
+ /// Where the title's pool budget came from: [`BUDGET_TITLES`] until
+@@ -227,12 +235,15 @@ fn budget_from(from: u8) -> &'static str {
+ /// refused where the use equals the budget). Only lower: one at or above
+ /// the title's leaves the title's.
+ fn lower_budget() {
+-    let asked = ASKED.load(Relaxed) & !0xFFFF;
+-    let from = if asked != 0 { BUDGET_ASKED } else { BUDGET_AUTO };
+-    let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
++    let launch = ASKED.load(Relaxed) & !0xFFFF;
+     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
+     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
+-    let asked = auto_stream_budget(asked, process, physical);
++    let asked = auto_stream_budget(launch, process, physical);
++    let (from, source) = if launch != 0 && asked == launch {
++        (BUDGET_ASKED, "--stream-budget")
++    } else {
++        (BUDGET_AUTO, "a third of this card's budget")
++    };
+     if asked == 0 {
+         return;
+     }
+@@ -1264,11 +1275,19 @@ mod tests {
+     use std::time::{Duration, Instant};
+ 
+     #[test]
+-    fn auto_stream_budget_only_lowers_small_cards_without_an_asked_budget() {
++    fn auto_stream_budget_holds_small_cards_to_a_third_of_their_budget() {
+         const MIB: u64 = 1 << 20;
+-        // An asked-for budget always stands, whatever the card.
++        // An asked-for budget under the third stands, and any on a large card.
+         assert_eq!(auto_stream_budget(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
+         assert_eq!(auto_stream_budget(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
++        assert_eq!(auto_stream_budget(5000 * MIB, 8 << 30, 16 << 30), 5000 * MIB);
++        // The release's 2500 MB on an 8 GB card: kept where a third is more
++        // (a 7,680 MB budget), 2,455 MB on Windows 10's 7,365 MB, 2,152 MB on
++        // Windows 11's 6,456 MB (issue 4), and kept where the budget is unknown.
++        assert_eq!(auto_stream_budget(2500 * MIB, 7680 * MIB, 8 << 30), 2500 * MIB);
++        assert_eq!(auto_stream_budget(2500 * MIB, 7365 * MIB, 8 << 30), (7365 * MIB / 3) & !0xFFFF);
++        assert_eq!(auto_stream_budget(2500 * MIB, 6456 * MIB, 8 << 30), (6456 * MIB / 3) & !0xFFFF);
++        assert_eq!(auto_stream_budget(2500 * MIB, 0, 8 << 30), 2500 * MIB);
+         // No ask: a third of the smaller of process budget and the adapter's
+         // physical memory, gated on the physical size being under 10 GiB.
+         assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
 diff --git a/crates/larp-gpu/src/perf_flags.rs b/crates/larp-gpu/src/perf_flags.rs
 index 8712b007..4cdb4f66 100644
 --- a/crates/larp-gpu/src/perf_flags.rs
@@ -30848,6 +30935,86 @@ index 9621e1c1..906a390d 100644
      ];
      let mut held = KEYS
          .iter()
+diff --git a/crates/larp-hle/src/modules/gameinput/mouse.rs b/crates/larp-hle/src/modules/gameinput/mouse.rs
+index e330aead..2d450780 100644
+--- a/crates/larp-hle/src/modules/gameinput/mouse.rs
++++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
+@@ -2070,6 +2070,11 @@ struct MapRoute {
+ /// `LARP_MAP_MOUSE=wheel` (`wheel_only`) the mouse is never let go and the
+ /// map gets the wheel alone: moves, raw input and the buttons stay on the
+ /// captured path, as in play.
++///
++/// Otherwise the mouse is let go only when it is used: raw input (it moved)
++/// or a button or the wheel. A captured cursor cannot move, so a
++/// `WM_MOUSEMOVE` then is Windows' own and lets nothing go. A player on a pad
++/// who opens the map sees no Windows cursor.
+ #[cfg(windows)]
+ fn map_route(wheel_only: bool, message: u32) -> MapRoute {
+     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+@@ -2079,6 +2084,7 @@ fn map_route(wheel_only: bool, message: u32) -> MapRoute {
+             to_map: message == wm::WM_MOUSEWHEEL,
+         };
+     }
++    let let_go = message == wm::WM_INPUT || (wm::WM_LBUTTONDOWN..=wm::WM_MOUSEHWHEEL).contains(&message);
+     let to_map = matches!(
+         message,
+         wm::WM_MOUSEMOVE
+@@ -2091,7 +2097,7 @@ fn map_route(wheel_only: bool, message: u32) -> MapRoute {
+             | wm::WM_XBUTTONDOWN
+             | wm::WM_MOUSEWHEEL
+     );
+-    MapRoute { let_go: true, to_map }
++    MapRoute { let_go, to_map }
+ }
+ 
+ #[cfg(windows)]
+@@ -2148,9 +2154,13 @@ pub fn handle_window_message(
+         if route.let_go && CAPTURED.load(Ordering::Relaxed) {
+             set_capture(hwnd, false);
+             MAP_RELEASED.store(true, Ordering::Relaxed);
++            tracing::info!(message = format_args!("{message:#x}"), "mouse: let go on the world map, where it was used");
+         }
+         if route.to_map {
+-            crate::mapmouse::on_message(hwnd, message, wparam, lparam);
++            // Still captured: a move Windows made; the map's cursor stays where the pad put it.
++            if !CAPTURED.load(Ordering::Relaxed) {
++                crate::mapmouse::on_message(hwnd, message, wparam, lparam);
++            }
+             return false;
+         }
+     } else if MAP_RELEASED.load(Ordering::Relaxed)
+@@ -2159,6 +2169,7 @@ pub fn handle_window_message(
+     {
+         MAP_RELEASED.store(false, Ordering::Relaxed);
+         set_capture(hwnd, true);
++        tracing::info!("mouse: taken back after the world map");
+     }
+ 
+     match message {
+@@ -3116,13 +3127,20 @@ mod tests {
+         {
+             assert_eq!(map_route(true, m), MapRoute { let_go: false, to_map: false }, "message {m:#x}");
+         }
+-        // The full map mouse, as before: let go, and the map takes the moves,
+-        // the buttons (not an X button's up) and the wheel.
+-        for m in [wm::WM_MOUSEMOVE, wm::WM_MOUSEWHEEL].into_iter().chain(buttons) {
++        // The full map mouse: a button or the wheel lets go, and the map
++        // takes the buttons (not an X button's up) and the wheel.
++        for m in [wm::WM_MOUSEWHEEL].into_iter().chain(buttons) {
+             let to_map = m != wm::WM_XBUTTONUP;
+             assert_eq!(map_route(false, m), MapRoute { let_go: true, to_map }, "message {m:#x}");
+         }
++        // The mouse moved (raw input): let go.
+         assert_eq!(map_route(false, wm::WM_INPUT), MapRoute { let_go: true, to_map: false });
++        // A move while captured is Windows' own; the map takes it once let go.
++        assert_eq!(map_route(false, wm::WM_MOUSEMOVE), MapRoute { let_go: false, to_map: true });
++        // A pad player's map: no mouse message, no Windows cursor.
++        for m in [wm::WM_KILLFOCUS, wm::WM_SETFOCUS, wm::WM_ACTIVATE, wm::WM_SETCURSOR, wm::WM_TIMER, wm::WM_KEYDOWN] {
++            assert_eq!(map_route(false, m), MapRoute { let_go: false, to_map: false }, "message {m:#x}");
++        }
+     }
+ 
+     #[test]
 diff --git a/crates/larp-hle/src/modules/gameinput/script.rs b/crates/larp-hle/src/modules/gameinput/script.rs
 index 15602865..21df43cc 100644
 --- a/crates/larp-hle/src/modules/gameinput/script.rs
