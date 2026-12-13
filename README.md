@@ -68,7 +68,9 @@ How a play starts here:
    its reason. The
    four that the menu in the game (F10) changes too are kept in larp's `settings.ini`, the others are environment
    variables. On an RX 7600 it adds `--stream-budget 2500`, 2,500 MB for streamed textures and geometry, which is
-   larp's own advice for 8 GB cards.
+   larp's own advice for 8 GB cards. Since 0.13.1 the engine holds it to a third of the card's budget from Windows on
+   cards under 10 GB: 2,455 MB on this PC's Windows 10, 2,152 MB on a player's Windows 11 that gave the card 6,456 MB
+   and went over it at 2,500 (issue #4).
 3. The first start is slow: larp makes the card's pipelines at the game's menu and keeps them in its cache. There is no
    shader step and no warm-up before it, as there was with ReVIctory.
 4. larp keeps its caches, saves and settings in `%LOCALAPPDATA%\larp`. On the first play the launcher copies

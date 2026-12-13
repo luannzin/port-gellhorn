@@ -50,7 +50,9 @@ Como um jogo começa aqui:
    desligada, limite de 30 frames por segundo, sem mods, o detalhe do mundo do jogo pela metade e mantido assim, e as
    chaves do patch, cada linha com o seu motivo. Os quatro que o menu no jogo (F10) também muda ficam no `settings.ini` do larp, os outros vão como
    variáveis de ambiente. Numa RX 7600 ele soma `--stream-budget 2500`, 2.500 MB pra texturas e geometria carregadas
-   aos poucos, que é o conselho do próprio larp pra placas de 8 GB.
+   aos poucos, que é o conselho do próprio larp pra placas de 8 GB. Desde a 0.13.1 o motor limita isso a um terço do
+   orçamento que o Windows dá à placa, em placas com menos de 10 GB: 2.455 MB no Windows 10 deste PC, 2.152 MB no
+   Windows 11 de um jogador que deu 6.456 MB à placa e passou disso com 2.500 (issue #4).
 3. A primeira vez que abre é lenta: o larp monta os pipelines da placa no menu do jogo e guarda no cache dele. Não tem
    passo de shaders nem aquecimento antes, como tinha com o ReVIctory.
 4. O larp guarda caches, saves e configurações em `%LOCALAPPDATA%\larp`. No primeiro jogo o launcher copia os saves do
